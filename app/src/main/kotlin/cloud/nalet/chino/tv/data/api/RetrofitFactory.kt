@@ -24,7 +24,9 @@ object RetrofitFactory {
     /**
      * @param tokenProvider returns the current valid access token (auto-refreshed when close to expiry).
      * @param forceRefresh called by the Authenticator on a 401 — returns a freshly minted token, or
-     *        null if the refresh failed (server returns 401, the caller drops to AUTH).
+     *        null if the refresh failed (server returns 401, the caller drops to AUTH). A refresh
+     *        the provider gave no answer to is no such failure: it throws an IOException, and the
+     *        request ends as one that did not reach the server.
      * @param accounts the bearer of the account a request carries ([RequestAccount]), in place
      *        of the active account's. Always given: a client without it sends no such request
      *        ([AccountBearers.None], for one that never makes any).

@@ -5,10 +5,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -105,10 +107,11 @@ class OidcDeviceClient(
     /**
      * Trades a refresh_token for a fresh access_token (+ rotated refresh_token).
      * Keycloak's access token TTL is 5 min by default; without this every API call
-     * past that boundary will 401. Returns null on any error so the caller can
-     * decide whether to drop to the AUTH screen or retry later.
+     * past that boundary will 401. What it came to is its [Renewal], and a
+     * request that got no answer is one of them, never an exception: the
+     * caller tells a provider that refused from one that was not reached.
      */
-    suspend fun refresh(refreshToken: String): Tokens? = withContext(Dispatchers.IO) {
+    suspend fun refresh(refreshToken: String): Renewal = withContext(Dispatchers.IO) {
         val body = FormBody.Builder()
             .add("client_id", clientId)
             .add("grant_type", "refresh_token")
@@ -118,13 +121,25 @@ class OidcDeviceClient(
             .url(tokenEndpoint)
             .post(body)
             .build()
-        val (code, text) = http.newCall(req).execute().use { it.code to (it.body?.string().orEmpty()) }
-        if (code !in 200..299) return@withContext null
-        val tok = json.decodeFromString(TokenResponse.serializer(), text)
-        Tokens(
-            accessToken = tok.accessToken,
-            refreshToken = tok.refreshToken ?: refreshToken,
-            expiresAtEpochMillis = System.currentTimeMillis() + tok.expiresIn * 1000L,
+        val (code, text) = try {
+            http.newCall(req).execute().use { it.code to (it.body?.string().orEmpty()) }
+        } catch (e: IOException) {
+            return@withContext Renewal.NoAnswer(e)
+        }
+        if (code !in 200..299) return@withContext Renewal.Refused
+        val tok = try {
+            json.decodeFromString(TokenResponse.serializer(), text)
+        } catch (e: SerializationException) {
+            // A success that carries no tokens is not the provider's answer:
+            // a page something on the way put in its place.
+            return@withContext Renewal.NoAnswer(IOException("the token endpoint's answer is no token response", e))
+        }
+        Renewal.Renewed(
+            Tokens(
+                accessToken = tok.accessToken,
+                refreshToken = tok.refreshToken ?: refreshToken,
+                expiresAtEpochMillis = System.currentTimeMillis() + tok.expiresIn * 1000L,
+            ),
         )
     }
 
@@ -184,6 +199,21 @@ class OidcDeviceClient(
         private const val DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
         private const val DEFAULT_SCOPE = "openid profile email offline_access"
     }
+}
+
+/** What a renewal of the sign-in came to ([OidcDeviceClient.refresh]). */
+sealed interface Renewal {
+    /** The provider gave fresh tokens. */
+    data class Renewed(val tokens: Tokens) : Renewal
+
+    /** The provider answered, and gave none: the refresh token no longer
+     *  holds, and the sign-in lapsed. */
+    data object Refused : Renewal
+
+    /** No answer: the provider was not reached - an unknown host, no
+     *  connection, a timeout - or what came back was not its answer. Nothing
+     *  is known of the sign-in, which stands. */
+    data class NoAnswer(val cause: IOException) : Renewal
 }
 
 @Serializable

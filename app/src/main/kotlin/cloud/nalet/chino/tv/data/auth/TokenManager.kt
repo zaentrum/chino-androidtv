@@ -17,6 +17,13 @@ import kotlinx.coroutines.sync.withLock
  * - [tokenOf] and [forceRefreshOf] do the same for the account a request was made
  *   under, whether or not it is the active one; a lapse is said only where it is.
  *
+ * A renewal the provider gave no answer to ([Renewal.NoAnswer]: an unknown host, no
+ * connection, a timeout) is no lapse, and the account stays signed in as it is. Asked
+ * for a token then, [validAccessTokenBlocking] and [tokenOf] give the one the account
+ * has and let no exception out: the request goes out with it, and the next call tries
+ * the renewal again. After a 401 nothing mends the request: [forceRefreshBlocking] and
+ * [forceRefreshOf] end it as one that did not reach the server (see [unanswered]).
+ *
  * When the user switches accounts via the picker, [AccountStore.setActive] flips the
  * active id and subsequent calls here naturally read tokens for the new account —
  * no rewiring of the OkHttpClient needed.
@@ -25,8 +32,7 @@ class TokenManager(
     private val accounts: AccountStore,
     private val oidc: OidcDeviceClient,
     /** The account's sign-in lapsed: no refresh token, or the provider refused
-     *  it. Not where the provider could not be reached - the refresh throws
-     *  then, the connection's failure. */
+     *  it. Not where the provider gave no answer: the sign-in stands then. */
     private val onLapsed: (accountId: String) -> Unit = {},
 ) : cloud.nalet.chino.tv.data.api.AccountBearers {
     private val mutex = Mutex()
@@ -50,9 +56,12 @@ class TokenManager(
                 return@runBlocking target.accessToken
             }
             val rt = target.refreshToken ?: return@runBlocking null
-            val refreshed = oidc.refresh(rt) ?: return@runBlocking null
-            accounts.updateTokensForBlocking(target.id, refreshed)
-            refreshed.accessToken
+            when (val renewal = oidc.refresh(rt)) {
+                is Renewal.Renewed -> kept(target, renewal)
+                // The 401 that follows says the lapse ([forceRefreshBlocking]).
+                Renewal.Refused -> null
+                is Renewal.NoAnswer -> target.accessToken
+            }
         }
     }
 
@@ -64,12 +73,14 @@ class TokenManager(
                 onLapsed(latest.id)
                 return@runBlocking null
             }
-            val refreshed = oidc.refresh(rt) ?: run {
-                onLapsed(latest.id)
-                return@runBlocking null
+            when (val renewal = oidc.refresh(rt)) {
+                is Renewal.Renewed -> kept(latest, renewal)
+                Renewal.Refused -> {
+                    onLapsed(latest.id)
+                    null
+                }
+                is Renewal.NoAnswer -> throw unanswered(renewal)
             }
-            accounts.updateTokensForBlocking(latest.id, refreshed)
-            refreshed.accessToken
         }
     }
 
@@ -78,7 +89,8 @@ class TokenManager(
      *  ([cloud.nalet.chino.tv.data.api.RequestAccount]). Null where it is no
      *  longer signed in on this device, or its sign-in lapsed: no refresh
      *  token, or the provider refused it - said where it is the active
-     *  account's ([lapsedIfActive]). */
+     *  account's ([lapsedIfActive]). The token it has where the provider gave
+     *  no answer. */
     override fun tokenOf(accountId: String): String? = runBlocking {
         val acct = accounts.accountBlocking(accountId) ?: return@runBlocking null
         if (System.currentTimeMillis() < acct.expiresAtEpochMillis - REFRESH_SLACK_MS) {
@@ -89,7 +101,7 @@ class TokenManager(
             if (System.currentTimeMillis() < latest.expiresAtEpochMillis - REFRESH_SLACK_MS) {
                 return@runBlocking latest.accessToken
             }
-            renewLocked(latest)
+            renewLocked(latest) { latest.accessToken }
         }
     }
 
@@ -98,7 +110,7 @@ class TokenManager(
     override fun forceRefreshOf(accountId: String): String? = runBlocking {
         mutex.withLock {
             val latest = accounts.accountBlocking(accountId) ?: return@runBlocking null
-            renewLocked(latest)
+            renewLocked(latest) { throw unanswered(it) }
         }
     }
 
@@ -107,16 +119,30 @@ class TokenManager(
 
     /** [account]'s access token renewed with its refresh token, and kept for
      *  it; null where it has none or the provider refused it: the sign-in
-     *  lapsed ([lapsedIfActive]). Must hold [mutex]. */
-    private suspend fun renewLocked(account: Account): String? {
-        val refreshed = account.refreshToken?.let { oidc.refresh(it) }
-        if (refreshed == null) {
-            lapsedIfActive(account.id)
-            return null
+     *  lapsed ([lapsedIfActive]). Where the provider gave no answer it is no
+     *  lapse, and [noAnswer] says what the caller gets. Must hold [mutex]. */
+    private suspend fun renewLocked(account: Account, noAnswer: (Renewal.NoAnswer) -> String?): String? =
+        when (val renewal = account.refreshToken?.let { oidc.refresh(it) } ?: Renewal.Refused) {
+            is Renewal.Renewed -> kept(account, renewal)
+            Renewal.Refused -> {
+                lapsedIfActive(account.id)
+                null
+            }
+            is Renewal.NoAnswer -> noAnswer(renewal)
         }
-        accounts.updateTokensForBlocking(account.id, refreshed)
-        return refreshed.accessToken
+
+    /** The renewed tokens kept for [account]: its fresh access token. */
+    private fun kept(account: Account, renewal: Renewal.Renewed): String {
+        accounts.updateTokensForBlocking(account.id, renewal.tokens)
+        return renewal.tokens.accessToken
     }
+
+    /** What ends a request that a 401 was answered to where the renewal got
+     *  no answer: the renewal's own failure, which the HTTP client takes as
+     *  the request's - it did not reach the server, and the screen says so.
+     *  Returning null there would hand the 401 on, and the screen would say
+     *  the person is signed out. */
+    private fun unanswered(renewal: Renewal.NoAnswer): java.io.IOException = renewal.cause
 
     /** The sign-in of [accountId] lapsed: said where it is the active
      *  account's, whose screens go to sign-in; another's is found out when

@@ -25,11 +25,14 @@ class AccountSignedOutException(accountId: String) :
 interface AccountBearers {
     /** [accountId]'s access token, renewed where it is close to expiry; null
      *  where it is no longer signed in on this device, or its sign-in lapsed
-     *  (no refresh token, or the provider refused it). Blocking. */
+     *  (no refresh token, or the provider refused it). The token it has
+     *  where the provider gave the renewal no answer. Blocking. */
     fun tokenOf(accountId: String): String?
 
     /** A fresh access token of [accountId] after chino-api refused one; null
-     *  where none can be had. Blocking. */
+     *  where none can be had. Where the provider gave the renewal no answer
+     *  it throws that failure, an IOException: the request ends as one that
+     *  did not reach the server. Blocking. */
     fun forceRefreshOf(accountId: String): String?
 
     /** chino-api refused [accountId]'s fresh token too. */
