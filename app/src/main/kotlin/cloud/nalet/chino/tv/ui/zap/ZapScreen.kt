@@ -91,12 +91,15 @@ fun ZapScreen(
     // One long-lived player reused across every channel — swapping the media
     // source (NOT rebuilding the player) avoids decoder churn while surfing.
     // Plays with sound by default (channel-surf); LEFT toggles mute.
+    // Built once the player before it is released (OnePlayer): back from a
+    // title, that title's screen is still up as this one starts again.
     val player = remember {
-        ExoPlayer.Builder(context)
+        val builder = ExoPlayer.Builder(context)
             // A card starts on the master's first variant: the one the
             // prefetch and chino-stream warmed.
             .setTrackSelector(firstVariantTrackSelector(context))
-            .build().apply {
+        container.onePlayer
+            .next(release = ExoPlayer::release) { builder.build() }.apply {
                 volume = 1f
                 playWhenReady = true
                 repeatMode = Player.REPEAT_MODE_OFF
@@ -146,7 +149,8 @@ fun ZapScreen(
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.release()
+            // Released already where the title's player was built first.
+            container.onePlayer.release(player)
         }
     }
 

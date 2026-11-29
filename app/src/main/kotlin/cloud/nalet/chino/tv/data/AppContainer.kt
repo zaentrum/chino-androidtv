@@ -46,6 +46,11 @@ class AppContainer internal constructor(
      *  the player, reads the position once they are answered. */
     val progressSaves = ProgressSaves()
 
+    /** The app's one player at a time: the player, a trailer and Zap build
+     *  theirs through it, so none is built while another still holds the
+     *  TV's decoders. */
+    val onePlayer = cloud.nalet.chino.tv.ui.player.OnePlayer()
+
     // Legacy single-account store, kept only so AccountStore can migrate
     // any in-place v0 tokens on first launch. Once the migration runs,
     // nothing reads from this any more — all auth state lives in

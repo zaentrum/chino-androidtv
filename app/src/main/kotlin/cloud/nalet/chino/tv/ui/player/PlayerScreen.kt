@@ -289,6 +289,11 @@ private fun ExoPlayback(
     barFocus: ControlBarFocus,
 ) {
     val context = LocalContext.current
+    val appContainer = remember(context) { (context.applicationContext as cloud.nalet.chino.tv.ChinoTvApp).container }
+    // One player at a time (OnePlayer.kt): this screen's is built once the
+    // one before it is released, the previous episode's too, whose screen
+    // is still up when auto play next opens this one (issue 19).
+    val onePlayer = appContainer.onePlayer
     // The player's .sup sidecars on disk, its own until it is released
     // (SupFiles.kt).
     val sidecarFiles = remember(ready.masterUrl, ready.reloadKey) { SupSidecarCache.of(context).session() }
@@ -301,7 +306,6 @@ private fun ExoPlayback(
         val qoe = viewModel.quality?.let { QoeAnalytics(it) }
         // OkHttp over the AppContainer's stream client, shared with every
         // segment fetch (streamDataSourceFactory, StreamPlayer.kt).
-        val appContainer = (context.applicationContext as cloud.nalet.chino.tv.ChinoTvApp).container
         val httpFactory = streamDataSourceFactory(appContainer).apply { qoe?.let { setTransferListener(it) } }
         // The subtitles, side-loaded (SubtitleChoices.kt): the sidecars of
         // /v1/items/{id}/subtitles, then the text streams of the original
@@ -389,9 +393,10 @@ private fun ExoPlayback(
                 .experimentalParseSubtitlesDuringExtraction(false)
         // A packaged ladder starts on its first variant, the one
         // chino-stream warmed when the master was fetched (streamPlayerBuilder).
-        streamPlayerBuilder(context, mediaSourceFactory)
-            .setLoadControl(loadControl)
-            .build().also {
+        // Built once the player before it is released (OnePlayer).
+        onePlayer.next(release = ExoPlayer::release) {
+            streamPlayerBuilder(context, mediaSourceFactory).setLoadControl(loadControl).build()
+        }.also {
             // Of a language's tracks Media3 picks the 5.1 one where the output
             // takes 5.1, else the stereo one; the other is the viewer's to
             // pick (SurroundAudio.kt). Without a DEFAULT among them (another
@@ -704,7 +709,12 @@ private fun ExoPlayback(
         }
         player.addListener(listener)
         viewModel.reportTelemetry("mount")
-        onDispose {
+        // What the screen does of its player as the player goes - its last
+        // save, "unmount" - once, ahead of the release: as this screen goes,
+        // or as the next player is about to be built, where that comes first
+        // (OnePlayer: the next episode's screen starts while this one is
+        // still up).
+        onePlayer.beforeRelease(player) {
             val pos = (player.currentPosition / 1000L).toInt()
             val dur = (player.duration.takeIf { it != C.TIME_UNSET } ?: 0).let { (it / 1000L).toInt() }
             saves.closeAfter(viewModel.reportProgress(pos, dur))
@@ -717,7 +727,11 @@ private fun ExoPlayback(
                 ),
             )
             player.removeListener(listener)
-            player.release()
+            // A player that is gone stalls no more: nothing recovers it.
+            rebufferSinceMs.value = 0L
+        }
+        onDispose {
+            onePlayer.release(player)
             sidecarFiles.release()
             // A player released while it played: its time counts until now.
             viewModel.advanceGuard.playing(false)
