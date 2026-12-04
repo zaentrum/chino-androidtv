@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed as lazyItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -157,10 +158,11 @@ internal fun SearchContent(
 ) {
     val q = query
     // DOWN from the search field goes to the first row of what was found:
-    // the first of the cast & crew where they show, else the first title;
-    // with no match, the first of the addons' buttons under the message, if
-    // any; else nowhere. Only LEFT leaves the field for the rail
-    // (SearchInput). A requester on the first chip or card.
+    // the first title, else the first of the cast & crew, who show after the
+    // titles and at the top only where no title matched; with no match, the
+    // first of the addons' buttons under the message, if any; else nowhere.
+    // Only LEFT leaves the field for the rail (SearchInput). A requester on
+    // the first card or chip.
     val firstResultFocus = remember { FocusRequester() }
     val firstSlotFocus = remember { FocusRequester() }
     // Integrated into the app shell — rail + top bar — with the LIVE search
@@ -336,11 +338,14 @@ private fun ResultsGrid(
     firstCardFocus: FocusRequester? = null,
 ) {
     val count = s.items.size
-    // DOWN from the search field lands on the first focusable element below it:
-    // the first PEOPLE chip when there are people, otherwise the first title
-    // card. The grid hosts the people row as a full-span header item so the
-    // whole results view scrolls as one and stays in a single DPAD focus flow.
+    // The titles first, then the cast & crew (9.C16): DOWN from the search
+    // field lands on the first title card. Where only people match, they
+    // stand at the top, and DOWN lands on the first person chip. The grid
+    // hosts the people row as a full-span item, so the whole results view
+    // scrolls as one and stays in a single DPAD focus flow: DOWN from the last
+    // row of titles to the row of people, UP from it back to the titles.
     val hasPeople = s.people.isNotEmpty()
+    val peopleFirst = count == 0
     LazyVerticalGrid(
         columns = GridCells.Fixed(6),
         modifier = Modifier.fillMaxSize(),
@@ -348,17 +353,21 @@ private fun ResultsGrid(
         verticalArrangement = Arrangement.spacedBy(24.dp),
         contentPadding = PaddingValues(end = Shell.Gutter, bottom = Shell.Gutter),
     ) {
-        if (hasPeople) {
+        val peopleRow: LazyGridScope.() -> Unit = {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 PeopleSection(
                     people = s.people,
                     baseUrl = s.baseUrl,
                     streamToken = s.streamToken,
                     onPersonSelected = onPersonSelected,
-                    firstChipFocus = firstCardFocus,
+                    firstChipFocus = firstCardFocus.takeIf { peopleFirst },
+                    // A little further from what stands next to it than
+                    // the rows of titles are apart.
+                    modifier = Modifier.padding(if (peopleFirst) PaddingValues(bottom = 8.dp) else PaddingValues(top = 8.dp)),
                 )
             }
         }
+        if (hasPeople && peopleFirst) peopleRow()
         item(span = { GridItemSpan(maxLineSpan) }) {
             Text(
                 text = if (count == 1) "1 result for “$query”" else "$count results for “$query”",
@@ -384,18 +393,19 @@ private fun ResultsGrid(
                 posterUrl = "${s.baseUrl}/v1/items/${item.id}/poster?stream=${s.streamToken}",
                 onClick = { onItemSelected(item.id) },
                 saved = item.id in watchlist,
-                // First title card only takes the DOWN-from-input focus when
-                // there are no people above it to receive it first.
-                focusRequester = firstCardFocus.takeIf { idx == 0 && !hasPeople },
+                // The first title card takes the DOWN-from-input focus.
+                focusRequester = firstCardFocus.takeIf { idx == 0 },
             )
         }
+        if (hasPeople && !peopleFirst) peopleRow()
     }
 }
 
-/** Search "Cast & crew" people row — server-ranked matching people above the
- *  title grid. Each entry is a focusable chip: the person's portrait (their
- *  initials without one), the name, and "· N titles". OK opens the Person
- *  surface. Fixed-width cards in a LazyRow so DPAD focus stays sane. */
+/** Search "Cast & crew" people row — server-ranked matching people below the
+ *  title grid, or above the count where no title matched. Each entry is a
+ *  focusable chip: the person's portrait (their initials without one), the
+ *  name, and "· N titles". OK opens the Person surface. Fixed-width cards in
+ *  a LazyRow so DPAD focus stays sane. */
 @Composable
 private fun PeopleSection(
     people: List<cloud.nalet.chino.tv.data.api.Person>,
@@ -403,9 +413,10 @@ private fun PeopleSection(
     streamToken: String,
     onPersonSelected: (String) -> Unit,
     firstChipFocus: FocusRequester? = null,
+    modifier: Modifier = Modifier,
 ) {
     Column(
-        modifier = Modifier.padding(bottom = 8.dp),
+        modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(

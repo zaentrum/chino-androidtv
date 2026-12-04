@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
@@ -30,8 +31,8 @@ import org.robolectric.annotation.Config
 
 /**
  * The search screen's focus order from its field: DOWN to the first row of
- * what was found - the cast & crew where they show, else the first title -
- * and only LEFT to the side rail.
+ * what was found - the first title, else the cast & crew, who show after the
+ * titles - and only LEFT to the side rail.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w960dp-h540dp-xhdpi")
@@ -97,10 +98,44 @@ class SearchFocusTest {
     }
 
     @Test
-    fun `DOWN goes to the cast and crew where they show`() {
-        show(results(people = listOf(Person(id = "p1", name = "Jack Haley")), items = listOf(Item(id = "i1", title = "Pioneer One"))))
+    fun `9_C16 DOWN goes to the first title where the cast and crew show too`() {
+        show(results(people = listOf(Person(id = "p1", name = "Ada Vale")), items = listOf(Item(id = "i1", title = "Pioneer One"))))
         press(Key.DirectionDown)
-        assertFocusOn("DOWN", "Jack Haley")
+        assertFocusOn("DOWN", "Pioneer One")
+    }
+
+    @Test
+    fun `9_C16 the cast and crew show after the titles - DOWN from the titles to them and UP back`() {
+        show(
+            results(
+                people = listOf(Person(id = "p1", name = "Ada Vale"), Person(id = "p2", name = "Ben Ash")),
+                items = listOf(Item(id = "i1", title = "Pioneer One"), Item(id = "i2", title = "Pioneer Two")),
+            ),
+        )
+        val castTop = compose.onNodeWithText("cast & crew").fetchSemanticsNode().boundsInRoot.top
+        val titlesBottom = compose.onAllNodesWithText("Pioneer Two", useUnmergedTree = true)
+            .fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
+        assertTrue("the cast & crew (top $castTop) are not below the titles (bottom $titlesBottom)", castTop >= titlesBottom)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "Pioneer One")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the titles", "Ada Vale")
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT along the cast & crew", "Ben Ash")
+        // UP to the title above the chip.
+        press(Key.DirectionUp)
+        val now = focused()
+        assertTrue("UP from the cast & crew: the focus is on $now, not a title", now.any { it.startsWith("Pioneer") })
+    }
+
+    @Test
+    fun `9_C16 where only people match they stand at the top and DOWN goes to them`() {
+        show(results(people = listOf(Person(id = "p1", name = "Ada Vale"))))
+        val castBottom = compose.onNodeWithText("cast & crew").fetchSemanticsNode().boundsInRoot.bottom
+        val countTop = compose.onNodeWithText("0 results for “pioneer”").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("the cast & crew (bottom $castBottom) are not above the count (top $countTop)", castBottom <= countTop)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "Ada Vale")
     }
 
     @Test
