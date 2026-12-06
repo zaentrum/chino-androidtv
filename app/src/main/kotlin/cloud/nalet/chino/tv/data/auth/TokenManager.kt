@@ -18,7 +18,8 @@ import kotlinx.coroutines.sync.withLock
  *   under, whether or not it is the active one; a lapse is said only where it is.
  *
  * A renewal the provider gave no answer to ([Renewal.NoAnswer]: an unknown host, no
- * connection, a timeout) is no lapse, and the account stays signed in as it is. Asked
+ * connection, a timeout, a server error - anything but its refusal of the grant) is no
+ * lapse, and the account stays signed in as it is. Asked
  * for a token then, [validAccessTokenBlocking] and [tokenOf] give the one the account
  * has and let no exception out: the request goes out with it, and the next call tries
  * the renewal again. After a 401 nothing mends the request: [forceRefreshBlocking] and

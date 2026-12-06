@@ -32,7 +32,9 @@ import kotlin.concurrent.thread
  * no longer on the device has none and nothing is asked; a sign-in that
  * lapsed is said only where it is the active account's. And a renewal the
  * provider gives no answer to (issue 18) lets no exception out and is no
- * lapse: the account stays signed in, and a later call renews.
+ * lapse: the account stays signed in, and a later call renews. A server
+ * error of the provider is no answer either (issue 22): only its refusal of
+ * the grant - a 401, a 400 `invalid_grant` - is a lapse.
  */
 @RunWith(RobolectricTestRunner::class)
 class TokenManagerTest {
@@ -52,6 +54,10 @@ class TokenManagerTest {
         /** The token endpoint answers 200 with a page that is no token
          *  response, as something between the TV and the provider may. */
         @Volatile var answersAPage = false
+
+        /** What the token endpoint answers, whatever it is asked: a status
+         *  line and a body; null: it renews, or refuses the [refused]. */
+        @Volatile var answers: Pair<String, String>? = null
         private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val thread = thread(isDaemon = true) {
             while (!socket.isClosed) {
@@ -73,8 +79,11 @@ class TokenManagerTest {
                     }
                     val form = CharArray(length).also { var read = 0; while (read < length) read += reader.read(it, read, length - read) }
                     if (path == "/token" && silent) return@use
+                    val answer = answers
                     val (status, body) = if (path == "/token" && answersAPage) {
                         "200 OK" to "<html>sign in to this network</html>"
+                    } else if (path == "/token" && answer != null) {
+                        answer
                     } else if (path == "/token") {
                         val rt = String(form).split('&')
                             .map { it.substringBefore('=') to URLDecoder.decode(it.substringAfter('='), "UTF-8") }
@@ -331,5 +340,96 @@ class TokenManagerTest {
         assertEquals(emptyList<String>(), lapses.toList())
         assertNull(manager.forceRefreshBlocking())
         assertEquals(listOf("parent"), lapses.toList())
+    }
+
+    /** A gateway's page, as one in front of a provider that restarts answers. */
+    private val gatewayPage = "<html><body>The service is unavailable.</body></html>"
+
+    @Test
+    fun `issue 22 a 503 from the token endpoint leaves the account signed in, and a later renewal that succeeds is kept`() {
+        activeParentRunOut()
+        val manager = manager()
+        provider.answers = "503 Service Unavailable" to gatewayPage
+        assertTrue(runBlocking { oidc().refresh("refresh-of-parent") } is Renewal.NoAnswer)
+        // Asked for a token, the manager gives the one the account has.
+        assertEquals("access-of-parent", manager.validAccessTokenBlocking())
+        assertEquals("access-of-parent", manager.tokenOf("parent"))
+        // After a 401 nothing mends the request, and it is no lapse either:
+        // it ends as one that did not reach the server.
+        assertTrue(runCatching { manager.forceRefreshBlocking() }.exceptionOrNull() is java.io.IOException)
+        assertTrue(runCatching { manager.forceRefreshOf("parent") }.exceptionOrNull() is java.io.IOException)
+        assertParentSignedInAsBefore()
+        // The provider is back: the next call renews, and the renewal is kept.
+        provider.answers = null
+        assertEquals("renewed-by-refresh-of-parent", manager.validAccessTokenBlocking())
+        assertEquals("renewed-by-refresh-of-parent", store.accountBlocking("parent")?.accessToken)
+        assertEquals("renewed-by-refresh-of-parent", manager.tokenOf("parent"))
+        assertEquals(listOf("refresh-of-parent"), provider.renewals.toList())
+        assertEquals(emptyList<String>(), lapses.toList())
+    }
+
+    @Test
+    fun `issue 22 every answer but a refusal of the grant is no answer - a server error, a timeout, too many requests, another status or another error`() {
+        activeParentRunOut()
+        val manager = manager()
+        val answers = listOf(
+            "500 Internal Server Error" to gatewayPage,
+            "502 Bad Gateway" to gatewayPage,
+            "504 Gateway Timeout" to gatewayPage,
+            "408 Request Timeout" to "",
+            "429 Too Many Requests" to """{"error":"slow_down"}""",
+            "403 Forbidden" to gatewayPage,
+            "404 Not Found" to gatewayPage,
+            "400 Bad Request" to """{"error":"invalid_request"}""",
+            "400 Bad Request" to gatewayPage,
+        )
+        for (answer in answers) {
+            provider.answers = answer
+            val renewal = runBlocking { oidc().refresh("refresh-of-parent") }
+            assertTrue("${answer.first} is no answer, not $renewal", renewal is Renewal.NoAnswer)
+            assertEquals("access-of-parent", manager.validAccessTokenBlocking())
+            assertTrue(runCatching { manager.forceRefreshBlocking() }.exceptionOrNull() is java.io.IOException)
+        }
+        assertParentSignedInAsBefore()
+    }
+
+    @Test
+    fun `issue 22 a 400 with invalid_grant and a 401 still lead to sign-in`() {
+        for (refusal in listOf("400 Bad Request" to """{"error":"invalid_grant"}""", "401 Unauthorized" to """{"error":"invalid_client"}""")) {
+            lapses.clear()
+            activeParentRunOut()
+            val manager = manager()
+            provider.answers = refusal
+            assertTrue("${refusal.first} is a refusal", runBlocking { oidc().refresh("refresh-of-parent") } is Renewal.Refused)
+            assertNull(manager.validAccessTokenBlocking())
+            assertNull(manager.forceRefreshBlocking())
+            assertEquals(listOf("parent"), lapses.toList())
+        }
+    }
+
+    @Test
+    fun `issue 22 through the client the app builds, a 401 while the provider answers 503 ends as no connection, and the same request is mended once it answers`() {
+        provider.stop()
+        provider = Provider(refused = emptySet(), apiRefuses = setOf("access-of-parent"))
+        signedIn("parent")
+        choose("parent")
+        val manager = manager()
+        val api = RetrofitFactory.create(
+            baseUrl = "${provider.base}/api/",
+            tokenProvider = manager::validAccessTokenBlocking,
+            forceRefresh = manager::forceRefreshBlocking,
+            accounts = manager,
+        ).create(ChinoApi::class.java)
+        val events = TelemetryBatch(sessionId = "session-1", events = emptyList())
+        provider.answers = "503 Service Unavailable" to gatewayPage
+        // What the screen says of it: "Can't reach the server.", not "you're signed out".
+        val failure = runCatching { runBlocking { api.postTelemetry(events) } }.exceptionOrNull()
+        assertEquals(LoadFailure.Kind.Connection, failure?.let(::loadFailureOf)?.kind)
+        assertParentSignedInAsBefore()
+        provider.answers = null
+        runBlocking { api.postTelemetry(events) }
+        assertEquals("/api/v1/play/events renewed-by-refresh-of-parent", provider.apiSeen.last())
+        assertEquals("renewed-by-refresh-of-parent", store.accountBlocking("parent")?.accessToken)
+        assertEquals(emptyList<String>(), lapses.toList())
     }
 }

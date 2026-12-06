@@ -110,6 +110,16 @@ class OidcDeviceClient(
      * past that boundary will 401. What it came to is its [Renewal], and a
      * request that got no answer is one of them, never an exception: the
      * caller tells a provider that refused from one that was not reached.
+     *
+     * Refused is the provider's word that the grant no longer holds, and
+     * nothing else ([refusesTheGrant]): a 401, or a 400 whose OAuth error is
+     * `invalid_grant`. Every other answer that carries no tokens is no answer
+     * (issue 22): a 5xx - a gateway answers 502, 503 or 504 while the
+     * provider restarts -, a 408 or a 429, a success that is no token
+     * response, and any other status too, a 400 of another error among
+     * them. Those say nothing of the refresh token, which still holds once
+     * the provider answers again; a sign-out for them would cost the person
+     * a new sign-in on the phone for an outage that passes by itself.
      */
     suspend fun refresh(refreshToken: String): Renewal = withContext(Dispatchers.IO) {
         val body = FormBody.Builder()
@@ -126,7 +136,13 @@ class OidcDeviceClient(
         } catch (e: IOException) {
             return@withContext Renewal.NoAnswer(e)
         }
-        if (code !in 200..299) return@withContext Renewal.Refused
+        if (code !in 200..299) {
+            return@withContext if (refusesTheGrant(code, text)) {
+                Renewal.Refused
+            } else {
+                Renewal.NoAnswer(IOException("the token endpoint answered HTTP $code, which refuses no grant"))
+            }
+        }
         val tok = try {
             json.decodeFromString(TokenResponse.serializer(), text)
         } catch (e: SerializationException) {
@@ -141,6 +157,16 @@ class OidcDeviceClient(
                 expiresAtEpochMillis = System.currentTimeMillis() + tok.expiresIn * 1000L,
             ),
         )
+    }
+
+    /** Whether the token endpoint's answer [code] with [text] says the
+     *  refresh token no longer holds: a 401, or a 400 whose OAuth error is
+     *  `invalid_grant` (RFC 6749, section 5.2). A 400 without that error -
+     *  another error, or a page of something on the way - refuses nothing. */
+    private fun refusesTheGrant(code: Int, text: String): Boolean = when (code) {
+        401 -> true
+        400 -> runCatching { json.decodeFromString(OauthError.serializer(), text) }.getOrNull()?.error == "invalid_grant"
+        else -> false
     }
 
     suspend fun pollForTokens(auth: DeviceAuthorization): Tokens = withContext(Dispatchers.IO) {
@@ -206,13 +232,15 @@ sealed interface Renewal {
     /** The provider gave fresh tokens. */
     data class Renewed(val tokens: Tokens) : Renewal
 
-    /** The provider answered, and gave none: the refresh token no longer
-     *  holds, and the sign-in lapsed. */
+    /** The provider answered that the refresh token no longer holds - a 401,
+     *  or a 400 `invalid_grant` -, and the sign-in lapsed. */
     data object Refused : Renewal
 
     /** No answer: the provider was not reached - an unknown host, no
-     *  connection, a timeout - or what came back was not its answer. Nothing
-     *  is known of the sign-in, which stands. */
+     *  connection, a timeout -, what came back was not its answer, or an
+     *  answer that says nothing of the grant - a 5xx, a 408, a 429, any
+     *  status but a refusal's. Nothing is known of the sign-in, which
+     *  stands. */
     data class NoAnswer(val cause: IOException) : Renewal
 }
 
