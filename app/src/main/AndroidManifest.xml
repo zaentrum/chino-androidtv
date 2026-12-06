@@ -25,9 +25,14 @@
         android:theme="@style/Theme.ChinoTv"
         tools:targetApi="34">
 
+        <!-- singleTask: one MainActivity, however the app is opened again
+             (issue 24). With the standard launch mode an intent other than
+             the one that started it put a second one on top of the first,
+             whose player stayed alive underneath. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:theme="@style/Theme.ChinoTv">
             <intent-filter>

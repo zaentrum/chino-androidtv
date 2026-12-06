@@ -555,21 +555,16 @@ private fun ExoPlayback(
     }
 
     // The app going to the background while the player is up - the
-    // activity's stop, not the screen's, which leaving it stops too: the
-    // quality reports say so (a stall ends, a start not made yet was hidden)
-    // and go.
-    val activity = remember(context) {
-        generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
-            .filterIsInstance<androidx.lifecycle.LifecycleOwner>()
-            .firstOrNull()
-    }
-    DisposableEffect(activity) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.onHidden()
-        }
-        activity?.lifecycle?.addObserver(observer)
-        onDispose { activity?.lifecycle?.removeObserver(observer) }
-    }
+    // activity's stop, not the screen's, which leaving it stops too
+    // (PlayerInTheBackground, issue 24): the quality reports say so (a stall
+    // ends, a start not made yet was hidden) and go, the player pauses and
+    // the place is saved. And the place saved every 10 s while the app is in
+    // front.
+    PlayerInTheBackground(
+        player = player,
+        onHidden = viewModel::onHidden,
+        save = { pos, dur -> viewModel.reportProgress(pos, dur) },
+    )
 
     // Track the player's tracks list so the side panel always has the latest set.
     DisposableEffect(player) {
@@ -735,15 +730,6 @@ private fun ExoPlayback(
             sidecarFiles.release()
             // A player released while it played: its time counts until now.
             viewModel.advanceGuard.playing(false)
-        }
-    }
-
-    LaunchedEffect(player) {
-        while (true) {
-            delay(10_000)
-            val pos = (player.currentPosition / 1000L).toInt()
-            val dur = (player.duration.takeIf { it != C.TIME_UNSET } ?: 0).let { (it / 1000L).toInt() }
-            if (pos > 0) viewModel.reportProgress(pos, dur)
         }
     }
 
