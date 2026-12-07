@@ -48,12 +48,16 @@ internal const val SAVE_EVERY_MS = 10_000L
  * it holds meanwhile Android can take back itself: a hardware decoder the
  * app in front needs, and the whole process where memory runs short. The
  * place is saved as the app stops, so neither loses it.
+ *
+ * Zap's player takes the same turn (issue 28) with nothing to save: Zap
+ * keeps no place (ZapViewModel), so it gives no [save], and nothing is saved
+ * as the app stops or while it is in front.
  */
 @Composable
 internal fun PlayerInTheBackground(
     player: Player,
-    onHidden: () -> Unit,
-    save: (positionSec: Int, durationSec: Int) -> Unit,
+    onHidden: () -> Unit = {},
+    save: ((positionSec: Int, durationSec: Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.lifecycleOwner() }
@@ -64,7 +68,7 @@ internal fun PlayerInTheBackground(
             if (event == Lifecycle.Event.ON_STOP) {
                 hidden()
                 player.pause()
-                saveNow.place(player)
+                saveNow?.place(player)
             }
         }
         val lifecycle = activity?.lifecycle
@@ -72,10 +76,10 @@ internal fun PlayerInTheBackground(
         if (lifecycle != null && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player.pause()
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    LaunchedEffect(player) {
+    if (save != null) LaunchedEffect(player) {
         while (true) {
             delay(SAVE_EVERY_MS)
-            if (activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) saveNow.place(player)
+            if (activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false) saveNow?.place(player)
         }
     }
 }

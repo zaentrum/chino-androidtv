@@ -54,6 +54,7 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.ChinoTvApp
+import cloud.nalet.chino.tv.ui.player.PlayerInTheBackground
 import cloud.nalet.chino.tv.ui.player.firstVariantTrackSelector
 import coil.compose.AsyncImage
 import com.composables.icons.lucide.Bookmark
@@ -119,6 +120,11 @@ fun ZapScreen(
     // Info overlay + dead-channel guard declared above the listener so it can drive them.
     var overlayVisible by remember { mutableStateOf(true) }
     var muted by remember { mutableStateOf(false) }
+    // The person turned the channel (DOWN, CH+, CH-): the channel that comes
+    // plays, also where the player waits paused since the app went to the
+    // background (issue 28). One that comes by itself - Zap's first, a dead
+    // channel skipped - plays only where the player was playing.
+    var turned by remember { mutableStateOf(false) }
     // Cold-start artwork gate: the item's backdrop fills the screen UNDER the
     // PlayerView until the decoder renders its first frame (web's ZapCard
     // cold-start). Reset on every channel change so the next channel shows its
@@ -154,6 +160,12 @@ fun ZapScreen(
         }
     }
 
+    // The app going to the background while Zap is up (issue 28), as with a
+    // title's player: its player pauses and is still paused when the person
+    // comes back, and one built while the app is in the background does not
+    // start. Zap keeps no place, so nothing is saved.
+    PlayerInTheBackground(player = player)
+
     val active = state as? ZapUiState.Active
 
     // Swap the source + client-side random-seek whenever the channel changes.
@@ -175,6 +187,10 @@ fun ZapScreen(
         player.setMediaSource(src)
         if (a.seekSec > 0) player.seekTo(a.seekSec * 1000L) // start mid-scene (before prepare)
         player.volume = if (muted) 0f else 1f
+        if (turned) {
+            turned = false
+            player.playWhenReady = true
+        }
         player.prepare()
     }
 
@@ -195,6 +211,13 @@ fun ZapScreen(
 
     BackHandler { onHome() }
 
+    /** The person turns the channel with [zap]: where another comes, it plays. */
+    fun turn(zap: () -> Unit) {
+        val before = viewModel.state.value
+        zap()
+        if (viewModel.state.value != before) turned = true
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -208,13 +231,13 @@ fun ZapScreen(
                     android.view.KeyEvent.KEYCODE_DPAD_DOWN,
                     android.view.KeyEvent.KEYCODE_CHANNEL_UP -> {
                         overlayVisible = false
-                        viewModel.zapNext()
+                        turn(viewModel::zapNext)
                         true
                     }
                     // Previous channel — CH- on the TV remote (history-backed).
                     android.view.KeyEvent.KEYCODE_CHANNEL_DOWN -> {
                         overlayVisible = false
-                        viewModel.zapPrev()
+                        turn(viewModel::zapPrev)
                         true
                     }
                     android.view.KeyEvent.KEYCODE_DPAD_UP -> {
