@@ -103,7 +103,16 @@ class AccountSettingsTest {
         }
         val baseUrl = "http://127.0.0.1:${socket.localPort}/api/"
 
-        fun stop() = socket.close()
+        /** Stopped: from here on a request gets no answer (issue 31). Closing
+         *  the socket alone is not that on Linux: the thread waiting in
+         *  accept() is woken by a signal, and a connection that reaches the
+         *  socket before that thread runs again is still accepted and
+         *  answered. So the stop waits for the thread to have ended. */
+        fun stop() {
+            socket.close()
+            thread.join(5_000)
+            check(!thread.isAlive) { "the server still answers" }
+        }
     }
 
     private val server = Server()
