@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.ui.library
 
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import cloud.nalet.chino.tv.ui.theme.ChinoSurfaceHi
@@ -1545,9 +1546,10 @@ internal fun PosterCard(
  */
 
 /** One row in [CardActionsMenu]: a Lucide glyph + label, plus the click
- *  handler. `destructive` paints the label red (the CW "Remove" row). */
+ *  handler. `destructive` paints the label red (the CW "Remove" row). An
+ *  addon's action has no glyph: its label alone. */
 internal data class CardAction(
-    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector?,
     val label: String,
     val destructive: Boolean = false,
     val onClick: () -> Unit,
@@ -1630,6 +1632,9 @@ internal fun CardActionsMenu(
     title: String,
     actions: List<CardAction>,
     onDismiss: () -> Unit,
+    /** What a screen reader calls the menu - "actions for Wing It!"; none
+     *  for its title alone. */
+    name: String? = null,
 ) {
     androidx.activity.compose.BackHandler { onDismiss() }
     val firstFocus = remember { FocusRequester() }
@@ -1651,6 +1656,7 @@ internal fun CardActionsMenu(
         // widest a label wraps. The focus stays inside while it is open.
         Column(
             modifier = Modifier
+                .then(if (name != null) Modifier.semantics { paneTitle = name } else Modifier)
                 .focusProperties { exit = { FocusRequester.Cancel } }
                 .focusGroup()
                 .widthIn(min = CARD_MENU_MIN_WIDTH, max = CARD_MENU_MAX_WIDTH)
@@ -1706,25 +1712,28 @@ private fun CardActionRow(
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusStyle(focus, FocusKind.Row, surface = Color.Transparent)
             .focusable()
+            // The OK that opened the menu by being held is still down: its
+            // repeats land here and pick nothing. Only a fresh press does.
             .onKeyEvent { e ->
-                if (e.type == KeyEventType.KeyDown &&
-                    (e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                        e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER)
-                ) {
+                val ok = e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                    e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                if (ok && e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
                     onSelected(); true
-                } else false
+                } else ok && e.type == KeyEventType.KeyDown
             }
             .clickable(onClick = onSelected)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
-            imageVector = action.icon,
-            contentDescription = null,
-            tint = fg,
-            modifier = Modifier.size(20.dp),
-        )
+        action.icon?.let { icon ->
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(20.dp),
+            )
+        }
         Text(
             text = action.label,
             // At rest fg-2, fg on focus; a destructive one's red label is fg

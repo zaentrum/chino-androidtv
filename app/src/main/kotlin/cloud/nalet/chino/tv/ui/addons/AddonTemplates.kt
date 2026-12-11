@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -34,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.data.addons.Card
@@ -59,6 +64,8 @@ import cloud.nalet.chino.tv.ui.theme.FocusKind
 import cloud.nalet.chino.tv.ui.theme.ReturnFocus
 import cloud.nalet.chino.tv.ui.theme.focusStyle
 import cloud.nalet.chino.tv.ui.theme.rememberItemFocus
+import com.composables.icons.lucide.LoaderCircle
+import com.composables.icons.lucide.Lucide
 import java.util.TimeZone
 
 /*
@@ -72,6 +79,13 @@ import java.util.TimeZone
 
 /** An action pressed, for the slot to run (19.7). */
 typealias OnAction = (ContentAction) -> Unit
+
+/** Whether an action is sent now: its button rests (19.7). */
+typealias Busy = (ContentAction) -> Boolean
+
+/** A list's row held: its actions, for the slot to open - [row] the row's
+ *  requester, for the focus to come back to; null where it has none. */
+typealias OnHold = (item: ListItem, row: FocusRequester?) -> Unit
 
 /** A fact's value: its text, or its time as a day ("28 Oct"). */
 fun factValue(fact: Fact, now: Long, zone: TimeZone = TimeZone.getDefault()): String =
@@ -347,7 +361,7 @@ fun ListTemplate(
     items: List<ListItem>,
     origin: String?,
     onOpen: OnOpen?,
-    onHold: ((ListItem) -> Unit)?,
+    onHold: OnHold?,
     modifier: Modifier = Modifier,
     first: FocusRequester? = null,
     now: Long = System.currentTimeMillis(),
@@ -362,11 +376,12 @@ fun ListTemplate(
         items.forEachIndexed { i, item ->
             val key = listBackKey(i)
             val opens: OnOpen? = if (back == null) onOpen else onOpen?.let { go -> { open -> back.opens(key); go(open) } }
+            val holds: ((ListItem) -> Unit)? = onHold?.let { h -> { held -> h(held, back?.requester(key)) } }
             ListRow(
                 item,
                 origin,
                 opens,
-                onHold,
+                holds,
                 now,
                 modifier = Modifier
                     .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
@@ -387,17 +402,27 @@ fun buttonLook(action: ContentAction, first: Boolean): ButtonLook = when {
     else -> ButtonLook.Default
 }
 
-/** An action as a button on a page for one thing, in the mono face: the
- *  danger button, the emphasized one, or the default one ([look]). */
+/**
+ * An action as a button on a page for one thing, in the mono face: the
+ * danger button, the emphasized one, or the default one ([look]). While it
+ * is sent it rests, as the design system's busy button: the spinner before
+ * the label, and a press sends nothing (19.7). It keeps the focus while it
+ * rests - a disabled button would give it up.
+ */
 @Composable
-fun AddonActionButton(action: ContentAction, look: ButtonLook, onAction: OnAction?, modifier: Modifier = Modifier) {
-    val press = { onAction?.invoke(action); Unit }
-    when (look) {
-        ButtonLook.Danger -> ChinoDangerButton(onClick = press, modifier = modifier) { Text(action.label) }
-        ButtonLook.Primary -> ChinoButton(onClick = press, modifier = modifier, container = ChinoAccent, content = ChinoBg, filled = true) {
-            Text(action.label)
+fun AddonActionButton(action: ContentAction, look: ButtonLook, onAction: OnAction?, modifier: Modifier = Modifier, busy: Boolean = false) {
+    val press = { if (!busy) onAction?.invoke(action); Unit }
+    val label: @Composable RowScope.() -> Unit = {
+        if (busy) {
+            Icon(Lucide.LoaderCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
         }
-        ButtonLook.Default -> ChinoButton(onClick = press, modifier = modifier) { Text(action.label) }
+        Text(action.label, modifier = Modifier.alpha(if (busy) 0.45f else 1f))
+    }
+    when (look) {
+        ButtonLook.Danger -> ChinoDangerButton(onClick = press, modifier = modifier, body = label)
+        ButtonLook.Primary -> ChinoButton(onClick = press, modifier = modifier, container = ChinoAccent, content = ChinoBg, filled = true, body = label)
+        ButtonLook.Default -> ChinoButton(onClick = press, modifier = modifier, body = label)
     }
 }
 
@@ -418,7 +443,8 @@ fun factsSaid(facts: List<Fact>, now: Long, zone: TimeZone = TimeZone.getDefault
  * four sections of cards. What the addon doesn't give is left out. [first]
  * goes on the first action, else on the first card, where the focus starts
  * (figure 19.16). [notice] stands under the addon's name: the banner of an
- * action that failed.
+ * action that failed. An action's button rests while [busy] says it is
+ * sent; [actionFocus] gives each its requester.
  */
 @Composable
 fun DetailTemplate(
@@ -430,6 +456,8 @@ fun DetailTemplate(
     modifier: Modifier = Modifier,
     first: FocusRequester? = null,
     notice: (@Composable () -> Unit)? = null,
+    busy: Busy? = null,
+    actionFocus: ((ContentAction) -> FocusRequester)? = null,
     end: Dp = 0.dp,
     now: Long = System.currentTimeMillis(),
     back: ReturnFocus? = null,
@@ -488,7 +516,10 @@ fun DetailTemplate(
                                 a,
                                 buttonLook(a, i == 0),
                                 onAction,
-                                modifier = if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier,
+                                modifier = Modifier
+                                    .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+                                    .then(actionFocus?.let { Modifier.focusRequester(it(a)) } ?: Modifier),
+                                busy = busy?.invoke(a) == true,
                             )
                         }
                     }

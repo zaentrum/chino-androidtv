@@ -173,6 +173,41 @@ class ContributionsHttpTest {
     }
 
     @Test
+    fun anActionIsPostedAtItsRouteWithItsValuesTheAccountsBearerAndTheLanguages() = runBlocking {
+        val server = server { Reply(200, """{"done":{"toast":"Kept Pioneer One"}}""") }
+        val action = ContentAction("let-go", "let go", mapOf("id" to kotlinx.serialization.json.JsonPrimitive(8)), danger = false, confirm = "")
+        val answer = http(server).action(actionPath(FIND, action.key), actionBody(action), "b")
+        val seen = server.seen.single()
+        assertEquals("POST", seen.method)
+        assertEquals("/api/portal/contributions/chino/sample/find/actions/let-go", seen.path)
+        assertEquals("Bearer b-bearer", seen.headers["authorization"])
+        assertTrue(seen.headers["content-type"].orEmpty().startsWith("application/json"))
+        assertEquals("de-CH,de;q=0.9,en;q=0.8", seen.headers["accept-language"])
+        assertEquals("""{"id":8}""", seen.body)
+        assertEquals(ActionOutcome.Done("Kept Pioneer One"), outcomeOf(answer.status, answer.body))
+        // Taken without a body to read: taken, without a toast.
+        assertEquals(ContentAnswer(204, null), http(server { Reply(204, "") }).action(actionPath(FIND, "let-go"), "{}", "a"))
+        assertEquals(ContentAnswer(200, null), http(server { Reply(200, "kept") }).action(actionPath(FIND, "let-go"), "{}", "a"))
+        // A refusal is an answer, its body unread.
+        assertEquals(ContentAnswer(409, null), http(server { Reply(409, """{"done":{"toast":"x"}}""") }).action(actionPath(FIND, "let-go"), "{}", "a"))
+    }
+
+    @Test
+    fun anActionRefused401IsRenewedOnceAndSentAgainWithItsValuesAndARedirectIsNotFollowed() = runBlocking {
+        val server = server { seen -> if (seen.headers["authorization"] == "Bearer a-renewed") Reply(200, "{}") else Reply(401) }
+        val bearers = Bearers()
+        val answer = http(server, bearers).action(actionPath(FIND, "let-go"), """{"id":8}""", "a")
+        assertEquals(200, answer.status)
+        assertEquals(listOf("a"), bearers.renewed)
+        assertEquals(listOf("""{"id":8}""", """{"id":8}"""), server.seen.map { it.body })
+
+        val elsewhere = server { Reply(200, "{}") }
+        val moved = server { Reply(307, "", mapOf("Location" to elsewhere.origin + "/collect")) }
+        assertEquals(ContentAnswer(307, null), http(moved).action(actionPath(FIND, "let-go"), "{}", "a"))
+        assertTrue("the bearer and the values went nowhere else", elsewhere.seen.isEmpty())
+    }
+
+    @Test
     fun aRefused401IsRenewedOnceAndSentAgainWithTheFreshBearer() = runBlocking {
         val server = server { seen -> if (seen.headers["authorization"] == "Bearer a-renewed") Reply(200, LIST) else Reply(401) }
         val bearers = Bearers()

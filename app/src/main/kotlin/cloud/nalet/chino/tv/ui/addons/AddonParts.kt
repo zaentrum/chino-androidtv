@@ -192,7 +192,7 @@ fun statusSaid(status: Status): String = when (status.state) {
 }
 
 /** A status's glyph, as the design system draws it in 12 units. */
-private fun DrawScope.stateGlyph(state: StatusState, color: Color) {
+internal fun DrawScope.stateGlyph(state: StatusState, color: Color) {
     val u = size.width / 12f
     val stroke = Stroke(width = 1.5f * u, cap = StrokeCap.Square)
     fun line(x1: Float, y1: Float, x2: Float, y2: Float, width: Float = 1.5f) =

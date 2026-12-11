@@ -19,13 +19,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import cloud.nalet.chino.tv.data.AppContainer
+import cloud.nalet.chino.tv.data.addons.ActionOutcome
+import cloud.nalet.chino.tv.data.addons.ContentAction
 import cloud.nalet.chino.tv.data.addons.ContentPlace
 import cloud.nalet.chino.tv.data.addons.ContentRead
 import cloud.nalet.chino.tv.data.addons.Contribution
 import cloud.nalet.chino.tv.data.addons.ContributionContent
 import cloud.nalet.chino.tv.data.addons.ContributionsStore
 import cloud.nalet.chino.tv.data.addons.ContributionsView
-import cloud.nalet.chino.tv.data.addons.ListItem
 import cloud.nalet.chino.tv.data.addons.NO_CONTRIBUTIONS
 import cloud.nalet.chino.tv.data.addons.Place
 import cloud.nalet.chino.tv.data.addons.ScopeTimers
@@ -36,6 +37,7 @@ import cloud.nalet.chino.tv.data.addons.contentPath
 import cloud.nalet.chino.tv.data.addons.keepReading
 import cloud.nalet.chino.tv.data.addons.reachableOpens
 import cloud.nalet.chino.tv.data.addons.readContent
+import cloud.nalet.chino.tv.data.addons.sendAction
 import cloud.nalet.chino.tv.data.serverOrigin
 import cloud.nalet.chino.tv.ui.theme.ReturnFocus
 import kotlinx.coroutines.CancellationException
@@ -74,6 +76,11 @@ interface AddonReads {
      *  throws but for cancellation. */
     suspend fun read(account: String, c: Contribution, values: Map<String, String>): ContentRead?
 
+    /** Sends [action] of [c] for [account]: what it came to - dropped where
+     *  that account isn't the one active any more, and nothing is sent.
+     *  Never throws but for cancellation. */
+    suspend fun act(account: String, c: Contribution, action: ContentAction): ActionOutcome
+
     /** Asks for the list again, beyond the place that asks and outliving it
      *  - a page found gone, so that it leaves **more** - and keeps what it
      *  answers. Never throws. */
@@ -101,11 +108,22 @@ fun containerAddonReads(container: AppContainer, account: () -> String?): AddonR
 
     override suspend fun read(account: String, c: Contribution, values: Map<String, String>): ContentRead? =
         readContent(
-            signedIn = { withContext(Dispatchers.IO) { container.accountStore.snapshotBlocking().activeAccount?.id == account } },
+            signedIn = { active(account) },
             fetch = { path -> container.contributionsHttp.content(path, account) },
             c = c,
             values = values,
         )
+
+    override suspend fun act(account: String, c: Contribution, action: ContentAction): ActionOutcome =
+        sendAction(
+            signedIn = { active(account) },
+            post = { path, body -> container.contributionsHttp.action(path, body, account) },
+            c = c,
+            action = action,
+        )
+
+    private suspend fun active(account: String): Boolean =
+        withContext(Dispatchers.IO) { container.accountStore.snapshotBlocking().activeAccount?.id == account }
 
     override fun askListAgain() {
         container.appScope.launch {
@@ -208,7 +226,7 @@ fun AddonContent(
     values: Map<String, String> = emptyMap(),
     onOpen: OnOpen? = null,
     onAction: OnAction? = null,
-    onHold: ((ListItem) -> Unit)? = null,
+    onHold: OnHold? = null,
     onGone: (() -> Unit)? = null,
     first: FocusRequester? = null,
     end: Dp = 0.dp,
@@ -237,7 +255,9 @@ fun AddonContent(
  * an open; else [onOpen] hears every open. A line of cards is drawn as
  * [line] says, its heading in [headingStyle]; a page's rows run [line]'s
  * runOn on to the screen's edge too. With [back], a page's card or row that
- * opened something has the focus again once the page comes back.
+ * opened something has the focus again once the page comes back. A page for
+ * one thing's buttons rest while [busy] says their action is sent, and take
+ * their requesters from [actionFocus].
  */
 @Composable
 fun AddonShown(
@@ -247,8 +267,10 @@ fun AddonShown(
     modifier: Modifier = Modifier,
     onOpen: OnOpen? = null,
     onAction: OnAction? = null,
-    onHold: ((ListItem) -> Unit)? = null,
+    onHold: OnHold? = null,
     notice: (@Composable () -> Unit)? = null,
+    busy: Busy? = null,
+    actionFocus: ((ContentAction) -> FocusRequester)? = null,
     first: FocusRequester? = null,
     end: Dp = 0.dp,
     opens: AddonOpens? = null,
@@ -298,6 +320,8 @@ fun AddonShown(
                     onAction = onAction,
                     first = first,
                     notice = notice,
+                    busy = busy,
+                    actionFocus = actionFocus,
                     end = end,
                     back = back,
                     runOn = line.runOn,

@@ -223,6 +223,78 @@ class ContentPlaceTest {
     }
 
     @Test
+    fun aReadAgainKeepsWhatShowsUntilItsAnswerAndOneThatFailedChangesNothing() = runTest {
+        val clock = HandClock()
+        val reads = Reads()
+        val page = place(Place.Page, Tv(), clock, reads)
+        page.open()
+        reads.answers[0].complete(answered)
+        // An action the addon took: read again, what shows stays meanwhile.
+        page.readAgain()
+        assertEquals(listOf("a", "a"), reads.asked)
+        clock.advance(1_000)
+        assertEquals(Shown.Drawn(answered.content), page.shown.value)
+        reads.answers[1].complete(ContentRead.Failed(502))
+        assertEquals(Shown.Drawn(answered.content), page.shown.value)
+        val now = ContentRead.Answered(ContributionContent.ListOf(emptyList(), ""))
+        page.readAgain()
+        reads.answers[2].complete(now)
+        assertEquals(Shown.Empty(""), page.shown.value)
+        assertEquals(0, clock.armed)
+    }
+
+    @Test
+    fun aReadAgainAnsweredForAnotherAccountChangesNothing() = runTest {
+        val clock = HandClock()
+        val reads = Reads()
+        val tv = Tv()
+        val page = place(Place.Page, tv, clock, reads)
+        page.open()
+        reads.answers[0].complete(answered)
+        // An action asked for the page to be read again; another account
+        // is active before the answer, which says the page is gone.
+        page.readAgain()
+        assertEquals(listOf("a", "a"), reads.asked)
+        tv.account = "b"
+        reads.answers[1].complete(ContentRead.Failed(404))
+        assertEquals(Shown.Drawn(answered.content), page.shown.value)
+        assertEquals(0, clock.armed)
+    }
+
+    @Test
+    fun aReadAskedAgainTwiceSettlesOnlyTheLater() = runTest {
+        val clock = HandClock()
+        val reads = Reads()
+        val page = place(Place.Page, Tv(), clock, reads)
+        page.open()
+        reads.answers[0].complete(answered)
+        page.readAgain()
+        page.readAgain()
+        // The first read again was stopped when the second was asked:
+        // its answer, that the page is gone, settles nothing.
+        assertEquals(1, reads.stopped)
+        reads.answers[1].complete(ContentRead.Failed(404))
+        assertEquals(Shown.Drawn(answered.content), page.shown.value)
+        reads.answers[2].complete(ContentRead.Failed(404))
+        assertEquals(Shown.Gone, page.shown.value)
+        assertEquals(0, clock.armed)
+    }
+
+    @Test
+    fun noOneActiveReadsNothingAgain() = runTest {
+        val clock = HandClock()
+        val reads = Reads()
+        val tv = Tv()
+        val page = place(Place.Page, tv, clock, reads)
+        page.open()
+        reads.answers[0].complete(answered)
+        tv.account = null
+        page.readAgain()
+        assertEquals(listOf("a"), reads.asked)
+        assertEquals(Shown.Drawn(answered.content), page.shown.value)
+    }
+
+    @Test
     fun anAnswerForAnotherAccountShowsNowhere() = runTest {
         val clock = HandClock()
         val reads = Reads()

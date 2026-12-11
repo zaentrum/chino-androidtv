@@ -1,5 +1,7 @@
 package cloud.nalet.chino.tv.ui.addons
 
+import cloud.nalet.chino.tv.data.addons.ActionOutcome
+import cloud.nalet.chino.tv.data.addons.ContentAction
 import cloud.nalet.chino.tv.data.addons.ContentRead
 import cloud.nalet.chino.tv.data.addons.Contribution
 import cloud.nalet.chino.tv.data.addons.ContributionsView
@@ -21,7 +23,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  * [answer] says for the contribution and its values - at once, or once the
  * test answers it where [answer] gives null ([held]). The list is as [known]
  * says until the test sets another ([listNow]); each time the list is asked
- * for again is counted.
+ * for again is counted. Each action sent is recorded ("key action" in
+ * [acted]) and comes to what [acting] says: taken, with no toast, unless
+ * the test says otherwise.
  */
 internal class ListedReads(
     list: List<Contribution>,
@@ -35,7 +39,9 @@ internal class ListedReads(
         private set
     override val origin: String = ORIGIN
     override val view: StateFlow<ContributionsView> = listNow
-    override fun account(): String = "viewer"
+    /** The account active: "viewer", until the test says another, or none. */
+    var who: String? = "viewer"
+    override fun account(): String? = who
     override fun askListAgain() {
         listAskedAgain++
     }
@@ -47,6 +53,14 @@ internal class ListedReads(
         val later = CompletableDeferred<ContentRead?>()
         synchronized(held) { held[what] = later }
         return later.await()
+    }
+
+    val acted = CopyOnWriteArrayList<String>()
+    var acting: suspend (ContentAction) -> ActionOutcome = { ActionOutcome.Done("") }
+
+    override suspend fun act(account: String, c: Contribution, action: ContentAction): ActionOutcome {
+        acted += "${c.key} ${action.key}"
+        return acting(action)
     }
 
     /** Answers the read held for [what] ("key words"). */

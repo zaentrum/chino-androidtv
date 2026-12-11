@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -18,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -33,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
@@ -54,7 +57,10 @@ import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.addons.AddonRoute
 import cloud.nalet.chino.tv.data.addons.BLOCKS_AFTER_MS
+import cloud.nalet.chino.tv.data.addons.ContentAction
 import cloud.nalet.chino.tv.data.addons.Contribution
+import cloud.nalet.chino.tv.data.addons.ContributionContent
+import cloud.nalet.chino.tv.data.addons.ListItem
 import cloud.nalet.chino.tv.data.addons.ListKnown
 import cloud.nalet.chino.tv.data.addons.PageLookup
 import cloud.nalet.chino.tv.data.addons.Place
@@ -62,13 +68,17 @@ import cloud.nalet.chino.tv.data.addons.ScopeTimers
 import cloud.nalet.chino.tv.data.addons.Shown
 import cloud.nalet.chino.tv.data.addons.Slot
 import cloud.nalet.chino.tv.data.addons.Timers
+import cloud.nalet.chino.tv.data.addons.actionId
 import cloud.nalet.chino.tv.data.addons.blocksAfter
 import cloud.nalet.chino.tv.data.addons.moreItemName
 import cloud.nalet.chino.tv.data.addons.pageLookup
 import cloud.nalet.chino.tv.data.addons.pagesInMore
+import cloud.nalet.chino.tv.data.addons.questionOf
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.kindOfStatus
 import cloud.nalet.chino.tv.data.auth.Account
+import cloud.nalet.chino.tv.ui.library.CardAction
+import cloud.nalet.chino.tv.ui.library.CardActionsMenu
 import cloud.nalet.chino.tv.ui.library.TvSideRail
 import cloud.nalet.chino.tv.ui.library.TvTopBar
 import cloud.nalet.chino.tv.ui.notices.NoticesBell
@@ -97,7 +107,10 @@ import cloud.nalet.chino.tv.ui.theme.requestSoon
  * On a page the focus starts on the first card of the first row, on a list's
  * first row, on a page for one thing's first action, else its first card;
  * back from what a card or a row opened, on that card or row again. A list's
- * row opens its actions on a held OK (stage 4 draws them).
+ * row opens its actions on a held OK, as a card's menu; a page for one
+ * thing has them as buttons (19.7, AddonActions.kt). The question before an
+ * action and a row's actions stand over the whole screen, and the focus
+ * comes back from them to the row or the button.
  *
  * A page is looked up in the person's list of the connected server. While
  * the list is still asked for, it waits as a page loads; where the list
@@ -123,11 +136,24 @@ class FrameNav(
 /** The timers a page waits on for its list: the app's, or a test's clock. */
 internal val LocalPageTimers = staticCompositionLocalOf<Timers?> { null }
 
+/** What a page shows over the whole frame - the question before an action,
+ *  a row's actions, the toasts - while it shows; nothing for none. */
+@Stable
+private class PageOverlay {
+    var content: (@Composable BoxScope.() -> Unit)? by mutableStateOf(null)
+}
+
 /** The frame of **more** and of a page: the rail, **more** current on it -
  *  its item takes [railFocus] - and the top bar, [content] beside and
- *  under them. */
+ *  under them, and [overlay] over them all. */
 @Composable
-private fun AddonFrame(nav: FrameNav, activeAccount: Account?, railFocus: FocusRequester, content: @Composable () -> Unit) {
+private fun AddonFrame(
+    nav: FrameNav,
+    activeAccount: Account?,
+    railFocus: FocusRequester,
+    overlay: PageOverlay? = null,
+    content: @Composable () -> Unit,
+) {
     ChinoPage {
         Row(modifier = Modifier.fillMaxSize()) {
             TvSideRail(
@@ -151,6 +177,7 @@ private fun AddonFrame(nav: FrameNav, activeAccount: Account?, railFocus: FocusR
                 Box(modifier = Modifier.fillMaxSize()) { content() }
             }
         }
+        overlay?.content?.invoke(this)
     }
 }
 
@@ -295,14 +322,15 @@ fun AddonPageScreen(route: AddonRoute, nav: FrameNav, activeAccount: Account?, o
     }
     LaunchedEffect(lookup is PageLookup.Gone) { if (lookup is PageLookup.Gone) gone() }
     val railFocus = remember { FocusRequester() }
+    val overlay = remember { PageOverlay() }
     // While the list is still asked for, the rail has the focus: more, or
     // Home where the server offers no page for more.
     LaunchedEffect(lookup is PageLookup.Waiting) { if (lookup is PageLookup.Waiting) requestSoon(railFocus) }
-    AddonFrame(nav, activeAccount, railFocus) {
+    AddonFrame(nav, activeAccount, railFocus, overlay) {
         when (lookup) {
             is PageLookup.Page -> {
                 val c = lookup.contribution
-                key(c.addon, c.key) { PageShown(c, lookup.values, railFocus, onGone = gone) }
+                key(c.addon, c.key) { PageShown(c, lookup.values, railFocus, overlay, onGone = gone) }
             }
             PageLookup.Waiting -> Box(modifier = Modifier.padding(Shell.Gutter)) { ListWaited(detail = route.values.isNotEmpty()) }
             is PageLookup.Failed -> AddonFailedSaying(listFailedSentence(lookup.status), onRetry = { reads?.askListAgain() })
@@ -320,20 +348,79 @@ private fun listFailedSentence(status: Int?): String =
 
 /**
  * The page of [c], opened with [values], once the list names it: its
- * content, read for as long as the page shows. The focus starts in it once
- * it is drawn - back from what a card or a row opened, on that one - and is
- * on the rail ([railFocus]: **more**, else Home) while it loads or has
- * nothing to take it. [onGone] hears
- * that the contribution is gone.
+ * content, read for as long as the page shows, with its actions (19.7) -
+ * the warning banner at its head, or under a page for one thing's name; the
+ * toasts at the screen's foot, in the middle; the question and a row's
+ * actions over the whole screen ([overlay]). The focus starts in it once it
+ * is drawn - back from what a card or a row opened, on that one - and is on
+ * the rail ([railFocus]: **more**, else Home) while it loads or has nothing
+ * to take it; where the content read again after an action took away what
+ * had it, on the page's first. [onGone] hears that the contribution is gone.
  */
 @Composable
-private fun PageShown(c: Contribution, values: Map<String, String>, railFocus: FocusRequester, onGone: () -> Unit) {
+private fun PageShown(c: Contribution, values: Map<String, String>, railFocus: FocusRequester, overlay: PageOverlay, onGone: () -> Unit) {
     val timers = LocalPageTimers.current
     val reads = rememberContentPlace(c, Place.Page, values, timers)
     val shown by reads.shown.collectAsState()
     LaunchedEffect(shown is Shown.Gone) { if (shown is Shown.Gone) onGone() }
     val back = rememberReturnFocus()
     val first = remember { FocusRequester() }
+    val actions = rememberPageActions(c, reads, timers)
+    // The buttons of a page for one thing, each by its action.
+    val actionFocus = remember { HashMap<String, FocusRequester>() }
+    val focusOf: (ContentAction) -> FocusRequester = { a -> actionFocus.getOrPut(actionId(a)) { FocusRequester() } }
+    // The row whose actions show, held; null for none.
+    var held by remember { mutableStateOf<HeldRow?>(null) }
+    // Where the focus goes once the row's actions and the question are gone:
+    // the row held, or the button that asked.
+    val giveBack = remember { GiveBack() }
+    val onAction: OnAction = { a ->
+        if (!actions.busy(a) && questionOf(a) != null) giveBack.to = focusOf(a)
+        actions.onAction(a)
+    }
+    // A row with an action sent opens none, as its actions rest.
+    val onHold: OnHold = { item, row ->
+        if (item.actions.none(actions::busy)) {
+            giveBack.to = row
+            held = HeldRow(item, row)
+        }
+    }
+    val over = held != null || actions.asking != null
+    LaunchedEffect(over) {
+        if (over) return@LaunchedEffect
+        val to = giveBack.to ?: return@LaunchedEffect
+        giveBack.to = null
+        // A frame for the menu or the question to go.
+        withFrameNanos { }
+        if (!requestSoon(to) && !requestSoon(first)) requestSoon(railFocus)
+    }
+    DisposableEffect(overlay, actions) {
+        overlay.content = {
+            AddonToaster(actions.shownToasts, modifier = Modifier.align(Alignment.BottomCenter))
+            held?.let { h ->
+                CardActionsMenu(
+                    title = h.item.title,
+                    name = actionsFor(h.item.title),
+                    // Sent as they are: the focus goes back to the row held,
+                    // past the question too, not to a button of the action.
+                    actions = h.item.actions.map { a -> CardAction(icon = null, label = a.label, destructive = a.danger) { actions.onAction(a) } },
+                    onDismiss = { held = null },
+                )
+            }
+            actions.asking?.let { AddonQuestion(it, onCancel = actions::cancel, onConfirm = actions::confirm) }
+        }
+        onDispose { overlay.content = null }
+    }
+    // Whether the page's content has the focus: where the content read again
+    // after an action took away the item that had it - a button the addon
+    // put a status in the place of, a row gone - the page's first takes it.
+    val content = remember { ContentFocus() }
+    val hadIt = remember(shown) { content.has }
+    LaunchedEffect(shown) {
+        if (shown !is Shown.Drawn || !hadIt) return@LaunchedEffect
+        withFrameNanos { }
+        if (!content.has && held == null && actions.asking == null && !requestSoon(first)) requestSoon(railFocus)
+    }
     LaunchedEffect(shown::class) {
         when (shown) {
             is Shown.Drawn -> {
@@ -355,9 +442,13 @@ private fun PageShown(c: Contribution, values: Map<String, String>, railFocus: F
             else -> requestSoon(railFocus)
         }
     }
+    // A page for one thing has the banner under its name, in the template;
+    // any other page, and one for one thing not drawn yet, at its head.
+    val within = (shown as? Shown.Drawn)?.content is ContributionContent.OneThing
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .onFocusChanged { content.has = it.hasFocus }
             .verticalScroll(rememberScrollState())
             .padding(start = Shell.Gutter, top = Shell.Gutter, end = Shell.Gutter, bottom = Shell.Gutter),
     ) {
@@ -366,16 +457,36 @@ private fun PageShown(c: Contribution, values: Map<String, String>, railFocus: F
         if (c.slot != Slot.Detail) {
             AddonHeading(c.addonTitle, c.title, style = MaterialTheme.typography.headlineMedium, modifier = Modifier.padding(bottom = 16.dp))
         }
+        if (!within) AddonWarning(actions.failure)
         AddonShown(
             contribution = c,
             shown = shown,
             onRetry = reads::retry,
             opens = rememberAddonOpens(c.addon),
+            onAction = onAction,
+            onHold = onHold,
+            notice = { AddonWarning(actions.failure) },
+            busy = actions::busy,
+            actionFocus = focusOf,
             first = first,
             line = CardLine(runOn = Shell.Gutter),
             back = back,
         )
     }
+}
+
+/** A list's row whose actions show: the row, and its requester. */
+private class HeldRow(val item: ListItem, val row: FocusRequester?)
+
+/** Where the focus goes back to once what stood over the page is gone. */
+private class GiveBack {
+    var to: FocusRequester? = null
+}
+
+/** Whether a page's content has the focus. Not a state: a change of the
+ *  focus redraws nothing. */
+private class ContentFocus {
+    var has = false
 }
 
 /** Frames a page gives the card or the row it comes back to, to take the

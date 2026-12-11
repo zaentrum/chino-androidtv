@@ -87,6 +87,22 @@ class ContentPlace(
     /** "try again": asked once more. */
     fun retry() = open()
 
+    /**
+     * Asked again after an action the addon took, keeping what shows until
+     * the new answer is in: the new answer, or that the contribution is
+     * gone, shows; a read that failed changes nothing ([afterReread]). An
+     * answer that comes once another account is active shows nowhere.
+     */
+    fun readAgain() {
+        val askedFor = account() ?: return
+        stopRead?.invoke()
+        stopRead = askContent(scope, place, timers, read = { read(askedFor) ?: ContentRead.Loading }) { r ->
+            if (account() != askedFor) return@askContent
+            contentRead = afterReread(contentRead, r)
+            show()
+        }
+    }
+
     /** The place went, or asks for other values: nothing answered after it
      *  settles it, and its timers stop. */
     fun close() {

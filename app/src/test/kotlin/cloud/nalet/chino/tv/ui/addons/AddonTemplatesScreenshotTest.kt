@@ -69,7 +69,7 @@ class AddonTemplatesScreenshotTest {
     }
 
     @Test fun list() = shot("addons_list_focused", focusFirst = true) { first ->
-        ListTemplate(ITEMS, ORIGIN, onOpen = {}, onHold = {}, first = first, now = NOW)
+        ListTemplate(ITEMS, ORIGIN, onOpen = {}, onHold = { _, _ -> }, first = first, now = NOW)
     }
 
     @Test fun detail() = shot("addons_detail_focused", focusFirst = true) { first ->
@@ -97,7 +97,7 @@ class AddonTemplatesScreenshotTest {
     @Test fun blocksOfAPage() = shot("addons_blocks_detail") { AddonShown(contribution(Template.Detail), Shown.Blocks, onRetry = {}) }
 
     @Test fun listAtALargerTextSize() = shot("addons_list_large_text", focusFirst = true, fontScale = 1.3f) { first ->
-        ListTemplate(ITEMS, ORIGIN, onOpen = {}, onHold = {}, first = first, now = NOW)
+        ListTemplate(ITEMS, ORIGIN, onOpen = {}, onHold = { _, _ -> }, first = first, now = NOW)
     }
 
     @Test fun detailAtALargerTextSize() = shot("addons_detail_large_text", focusFirst = true, fontScale = 1.3f) { first ->

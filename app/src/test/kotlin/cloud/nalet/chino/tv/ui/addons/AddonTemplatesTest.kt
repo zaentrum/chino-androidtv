@@ -28,6 +28,8 @@ import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.addons.COULDNT_LOAD_PAGE
 import cloud.nalet.chino.tv.data.addons.ContentOpen
 import cloud.nalet.chino.tv.data.addons.ContentRead
+import cloud.nalet.chino.tv.data.addons.ActionOutcome
+import cloud.nalet.chino.tv.data.addons.ContentAction
 import cloud.nalet.chino.tv.data.addons.Contribution
 import cloud.nalet.chino.tv.data.addons.ContributionContent
 import cloud.nalet.chino.tv.data.addons.ContributionsView
@@ -121,7 +123,7 @@ class AddonTemplatesTest {
     @Test
     fun aListStartsOnItsFirstRowOkOpensAndAHeldOkOpensItsActions() {
         val held = CopyOnWriteArrayList<String>()
-        val first = show { ListTemplate(ITEMS, ORIGIN, onOpen = { opened += it }, onHold = { held += it.title }, first = it, now = NOW) }
+        val first = show { ListTemplate(ITEMS, ORIGIN, onOpen = { opened += it }, onHold = { item, _ -> held += item.title }, first = it, now = NOW) }
         focus(first)
         val wingIt = compose.onNode(hasContentDescription("Wing It!, 2023, asked by Anna, waiting for approval, 5m"))
         wingIt.assertIsFocused()
@@ -291,7 +293,7 @@ class AddonTemplatesTest {
     @Test
     fun aListInItsPlaceOpensARowsActionsOnAHeldOk() {
         val held = CopyOnWriteArrayList<String>()
-        show { AddonShown(contribution(Template.List), Shown.Drawn(ContributionContent.ListOf(ITEMS, "")), onRetry = {}, onHold = { held += it.title }) }
+        show { AddonShown(contribution(Template.List), Shown.Drawn(ContributionContent.ListOf(ITEMS, "")), onRetry = {}, onHold = { item, _ -> held += item.title }) }
         compose.onNode(hasContentDescription("Wing It!, 2023", substring = true)).performSemanticsAction(SemanticsActions.OnLongClick)
         assertEquals(listOf("Wing It!"), held)
     }
@@ -317,6 +319,7 @@ class AddonTemplatesTest {
             }
         }
         fun answer(account: String, read: ContentRead?) = synchronized(answers) { answers.getValue(account) }.complete(read)
+        override suspend fun act(account: String, c: Contribution, action: ContentAction): ActionOutcome = ActionOutcome.Dropped
     }
 
     private val sintelCards = ContentRead.Answered(ContributionContent.Cards(TRENDING))

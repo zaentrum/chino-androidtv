@@ -12,8 +12,10 @@ import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -22,8 +24,8 @@ import kotlin.coroutines.resumeWithException
 
 /*
  * The TV's calls to portal-api's contribution routes (19.4.1), on the
- * connected server's own origin and nowhere else: the list, and a
- * contribution's content. Each carries the account it is asked for
+ * connected server's own origin and nowhere else: the list, a
+ * contribution's content, and an action. Each carries the account it is asked for
  * ([RequestAccount]) and goes out with that account's bearer, never in the
  * address; and the person's languages, which portal-api passes on to the
  * addon.
@@ -209,4 +211,17 @@ class ContributionsHttp internal constructor(
             ContentAnswer(200, jsonOf(response.body?.string().orEmpty()))
         }
     }
+
+    /** POST an action at [path] ([actionPath]) under [account], its values
+     *  as [body]: the status, and for a 2xx its body - null where it
+     *  couldn't be read. Throws where nothing answered. */
+    suspend fun action(path: String, body: String, account: String): ContentAnswer {
+        val request = request(path, account).post(body.toRequestBody(JSON)).build()
+        return call(request).answer { response ->
+            if (response.code !in 200..299) return@answer ContentAnswer(response.code, null)
+            ContentAnswer(response.code, jsonOf(runCatching { response.body?.string().orEmpty() }.getOrDefault("")))
+        }
+    }
 }
+
+private val JSON = "application/json".toMediaType()

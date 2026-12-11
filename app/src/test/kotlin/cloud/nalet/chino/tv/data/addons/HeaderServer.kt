@@ -8,8 +8,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
 /** A request as [HeaderServer] saw it: its method, its path with the query,
- *  and its headers, their names in lower case. */
-internal data class Seen(val method: String, val path: String, val headers: Map<String, String>)
+ *  its headers, their names in lower case, and its body. */
+internal data class Seen(val method: String, val path: String, val headers: Map<String, String>, val body: String = "")
 
 /** What [HeaderServer] answers: a status, a body, and headers. */
 internal data class Reply(val status: Int, val body: String = "{}", val headers: Map<String, String> = emptyMap())
@@ -40,8 +40,14 @@ internal class HeaderServer(private val answer: (Seen) -> Reply) {
                         headers[line.substringBefore(':').trim().lowercase()] = line.substringAfter(':').trim()
                     }
                     val length = headers["content-length"]?.toIntOrNull() ?: 0
-                    if (length > 0) reader.read(CharArray(length), 0, length)
-                    val request = Seen(method, path, headers)
+                    val body = CharArray(length)
+                    var read = 0
+                    while (read < length) {
+                        val n = reader.read(body, read, length - read)
+                        if (n < 0) break
+                        read += n
+                    }
+                    val request = Seen(method, path, headers, String(body, 0, read))
                     seen += request
                     val reply = answer(request)
                     val bytes = reply.body.toByteArray()
