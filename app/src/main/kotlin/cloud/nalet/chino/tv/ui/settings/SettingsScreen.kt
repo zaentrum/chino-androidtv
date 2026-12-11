@@ -79,6 +79,14 @@ import cloud.nalet.chino.tv.ui.theme.ChoiceRow
 import cloud.nalet.chino.tv.ui.theme.scrim
 import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Lucide
+import androidx.compose.foundation.ScrollState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import cloud.nalet.chino.tv.ui.theme.FocusAlong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
@@ -143,6 +151,15 @@ fun SettingsScreen(
         "report".takeIf { reportsTaken },
     )
     val order = remember(keys) { ReadingOrder(keys, back::requester, start = railFocus) }
+    // Under the last section, the group addons: what ends the page, brought
+    // into view by that section's controls.
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val pageEnd = remember(scroll, scope) { PageEnd(scroll, scope) }
+    val lastKey = keys.last()
+    fun endsPage(vararg sectionKeys: String) = lastKey in sectionKeys
+    fun endAlong(vararg sectionKeys: String): FocusAlong? = pageEnd.bottom.takeIf { endsPage(*sectionKeys) }
+    fun endKeys(vararg sectionKeys: String): Modifier = if (endsPage(*sectionKeys)) pageEnd.onDown else Modifier
     LaunchedEffect(Unit) {
         if (!back.restore()) requestSoon(railFocus)
     }
@@ -195,7 +212,7 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .readingOrderGroup(order)
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(scroll)
                         .pageTop(pageTop)
                         .padding(Shell.Gutter),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
@@ -278,6 +295,8 @@ fun SettingsScreen(
                 subtitle = "Subtitles in the language you pick here come on when a title's audio is in another " +
                     "language. Otherwise, only the foreign-language parts get subtitles, where a title has them. " +
                     "A choice in the player applies only to what's playing now.",
+                along = endAlong("subtitles"),
+                modifier = endKeys("subtitles"),
             ) {
                 LanguageSettingRow(
                     choices = subtitleChoices,
@@ -292,6 +311,8 @@ fun SettingsScreen(
                     // "account", the word for who is watching (docs/chino words).
                     subtitle = "See your account and its watch history, sign in to another " +
                         "account or add one, or delete your account.",
+                    along = endAlong("profile", "switch", "delete"),
+                    modifier = endKeys("profile", "switch", "delete"),
                 ) {
                     SettingButtons {
                         // Profile first (mirrors chino-mobile's Settings Account
@@ -335,6 +356,8 @@ fun SettingsScreen(
                     title = "server",
                     subtitle = serverHost?.let { "Connected to $it." }
                         ?: "Connect to a different Chino server.",
+                    along = endAlong("server"),
+                    modifier = endKeys("server"),
                 ) {
                     SettingButtons {
                         ChinoButton(
@@ -356,6 +379,8 @@ fun SettingsScreen(
             if (reportsTaken) Section(
                 title = "feedback",
                 subtitle = "Tell the people who run this server. The app's and the device's details go with your report.",
+                along = endAlong("report"),
+                modifier = endKeys("report"),
             ) {
                 SettingButtons {
                     ChinoButton(
@@ -372,6 +397,9 @@ fun SettingsScreen(
                     }
                 }
             }
+            // Last, where about follows once the TV has one (19.10): what the
+            // server's addons add, while the person's list names any.
+            AddonsGroup(modifier = Modifier.partBottom(pageEnd.bottom))
                 }
                 }
             }
@@ -655,17 +683,20 @@ internal fun SettingButtons(content: @Composable androidx.compose.foundation.lay
  *  explains them, under them - none where each control has its own line.
  *  A focused control brings that text into view along with itself where
  *  both fit - "Connected to …" under change server, the page's last line,
- *  never cut at the screen's bottom. */
+ *  never cut at the screen's bottom. [along] is more its controls bring
+ *  along: the page's end, for the page's last section ([PageEnd]). */
 @Composable
 internal fun Section(
     title: String,
     subtitle: String?,
+    along: FocusAlong? = null,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val bottom = remember { PartBottom() }
     val outer = LocalFocusAlong.current
     Column(
-        modifier = Modifier.fillMaxWidth(0.7f).partBottom(bottom),
+        modifier = modifier.fillMaxWidth(0.7f).partBottom(bottom),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(
@@ -680,7 +711,7 @@ internal fun Section(
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surface)
                 .padding(vertical = 8.dp),
-        ) { CompositionLocalProvider(LocalFocusAlong provides (outer and bottom)) { content() } }
+        ) { CompositionLocalProvider(LocalFocusAlong provides (outer and bottom and along)) { content() } }
         // What the setting does, under it: read after the choice it explains.
         if (subtitle != null) {
             Text(
@@ -688,6 +719,27 @@ internal fun Section(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/**
+ * What ends Settings, under its last controls: the group **addons**, which
+ * holds nothing to press, so the focus never reaches it. The last section's
+ * controls bring it into view along with themselves where both fit
+ * ([bottom], placed on the group); DOWN on them, where nothing below takes
+ * the focus, scrolls the page to its end ([onDown], on that section), so a
+ * group taller than that room is seen whole too. [scroll] is the page's.
+ */
+@Stable
+internal class PageEnd(private val scroll: ScrollState, private val scope: CoroutineScope) {
+    val bottom = PartBottom()
+
+    val onDown: Modifier = Modifier.onKeyEvent { e ->
+        if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
+            scope.launch { scroll.animateScrollTo(scroll.maxValue) }
+        }
+        // The focus goes where it would: nowhere below the last controls.
+        false
     }
 }
 
