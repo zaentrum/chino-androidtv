@@ -1,5 +1,11 @@
 package cloud.nalet.chino.tv.data
 
+import cloud.nalet.chino.tv.data.addons.AddonRoute
+import cloud.nalet.chino.tv.data.addons.ContentOpen
+import cloud.nalet.chino.tv.data.addons.Contribution
+import cloud.nalet.chino.tv.data.addons.Leads
+import cloud.nalet.chino.tv.data.addons.leadsTo
+import cloud.nalet.chino.tv.data.addons.pageOpenOf
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -16,8 +22,11 @@ import java.util.TimeZone
  * is its addon's plain text, shown as text and never as markup. A TV shows no
  * web page, so a notice's link is not followed here — the text alone is
  * shown — and its itemId opens the title's detail screen, whose item routes
- * hold a capped viewer to their cap. zaentrum-portal's src/lib/notices.ts
- * reads them the same way.
+ * hold a capped viewer to their cap. A page of its addon's that it names
+ * opens in the app, under "open page", where the person's list names it as
+ * a page for one thing (docs/chino, addons in the apps, 19.5.6).
+ * zaentrum-portal's src/lib/notices.ts reads them the same way, and
+ * chino-web's lib/notices.ts its page.
  */
 
 /** One notice as chino-api lists it. [link] and [itemId] are "" for none,
@@ -34,6 +43,9 @@ data class Notice(
     val itemId: String,
     val createdAt: String,
     val readAt: String?,
+    /** The page for one thing of its addon's it opens, in place of a link,
+     *  with the values it takes; null for none (19.5.6). */
+    val open: ContentOpen.Page? = null,
 ) {
     val isUnread: Boolean get() = readAt == null
 }
@@ -51,9 +63,11 @@ data class NoticeList(
 const val NOTICE_POLL_MS = 60_000L
 
 /** GET /v1/notices as it came: what is no notice — no id, no title — is left
- *  out, a missing or mistyped field is empty, and the unread count is never
- *  below the unread notices listed. Anything but an object, or an answer
- *  that does not say portal-api answered, is not available. */
+ *  out, a missing or mistyped field is empty, a page it opens is read as a
+ *  card's open is (none where it is of no shape the chapter allows), and the
+ *  unread count is never below the unread notices listed. Anything but an
+ *  object, or an answer that does not say portal-api answered, is not
+ *  available. */
 fun noticeListOf(raw: JsonElement?): NoticeList {
     val doc = raw as? JsonObject ?: return NoticeList()
     val notices = (doc["notices"] as? JsonArray).orEmpty().mapNotNull { element ->
@@ -72,6 +86,7 @@ fun noticeListOf(raw: JsonElement?): NoticeList {
             itemId = n["itemId"].stringOrNull().orEmpty(),
             createdAt = n["createdAt"].stringOrNull().orEmpty(),
             readAt = n["readAt"].stringOrNull()?.takeIf { it.isNotEmpty() },
+            open = pageOpenOf(n["open"]),
         )
     }
     val listed = notices.count { it.isUnread }
@@ -116,6 +131,26 @@ fun plainText(s: String, lines: Boolean): String = buildString {
 /** The catalog item a notice opens, or null: an id as portal-api keeps one
  *  — letters, digits and . _ : -, at most 128, a letter or digit first. */
 fun noticeItemId(n: Notice): String? = n.itemId.trim().takeIf { NOTICE_ITEM.matches(it) }
+
+/** The words under a notice that opens a page of its addon's (19.13). */
+const val OPEN_PAGE = "open page"
+
+/**
+ * The page of its addon's [n] opens (19.5.6), as a card of that addon opens
+ * it ([leadsTo]): the addon's page for one thing, with the notice's values,
+ * where the person's [list] - of the account active, on the server
+ * connected - names it as one. Null where the notice names none, and where
+ * the list names no such page: switched off, the addon removed, approved
+ * for others alone, a server that offers no list, a key of the addon's own
+ * page; and while the list is still asked for or couldn't be read, as
+ * nothing then says the key is a page for one thing. Opening the notice
+ * then only reads it. A notice about a title opens the title first.
+ */
+fun noticePage(n: Notice, list: List<Contribution>): AddonRoute? {
+    if (noticeItemId(n) != null) return null
+    val open = n.open ?: return null
+    return (leadsTo(open, n.addon, list) as? Leads.Page)?.route
+}
 
 /** True for an id chino-api forwards a change of: letters, digits and dashes
  *  (portal-api's are UUIDs). Any other is no notice of the person's. */

@@ -55,8 +55,13 @@ import cloud.nalet.chino.tv.data.NoticeList
 import cloud.nalet.chino.tv.data.ageText
 import cloud.nalet.chino.tv.data.auth.Account
 import cloud.nalet.chino.tv.data.fromText
+import cloud.nalet.chino.tv.data.OPEN_PAGE
+import cloud.nalet.chino.tv.data.addons.Leads
 import cloud.nalet.chino.tv.data.noticeItemId
+import cloud.nalet.chino.tv.data.noticePage
 import cloud.nalet.chino.tv.data.plainText
+import cloud.nalet.chino.tv.ui.addons.LocalAddonGo
+import cloud.nalet.chino.tv.ui.addons.contributionsView
 import cloud.nalet.chino.tv.ui.library.TvIconCell
 import cloud.nalet.chino.tv.ui.library.TvSideRail
 import cloud.nalet.chino.tv.ui.library.TvTopBar
@@ -86,8 +91,11 @@ private const val ROW_WIDTH = 0.85f
  * D-pad: focus starts on the newest notice (back from a title, on the notice
  * that opened it); UP and DOWN move between notices, RIGHT reaches a notice's
  * Delete, UP from the first reaches Mark All Read. OK opens a notice: it is
- * read, and one about a title opens the title's detail screen. A TV shows no
- * web page, so a notice's link is not followed — the text alone is shown.
+ * read, and one about a title opens the title's detail screen; else one that
+ * names a page of its addon's opens that page, under "open page", where the
+ * person's list names it as a page for one thing (19.5.6) - one whose page
+ * the server no longer offers is only read. A TV shows no web page, so a
+ * notice's link is not followed — the text alone is shown.
  */
 @Composable
 fun NoticesScreen(
@@ -106,6 +114,9 @@ fun NoticesScreen(
 ) {
     val state by viewModel.state.collectAsState()
     val account = activeAccount?.id
+    // The pages a notice may open: the person's list, as the TV shows it.
+    val pages = contributionsView().contributions
+    val go = LocalAddonGo.current
     // The ages move on while the screen is up: "now" becomes "1m".
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -135,9 +146,16 @@ fun NoticesScreen(
                 NoticesList(
                     list = state.list.takeIf { account != null && state.isFor(account) },
                     now = now,
+                    opensPage = { notice -> noticePage(notice, pages) != null && go != null },
                     onOpen = { notice ->
                         if (account != null) viewModel.open(account, notice)
-                        noticeItemId(notice)?.let(onItemSelected)
+                        // Its title first, else its page; else it is only read.
+                        val item = noticeItemId(notice)
+                        if (item != null) {
+                            onItemSelected(item)
+                        } else {
+                            noticePage(notice, pages)?.let { Leads.Page(it) }?.takeIf { go?.goes(it) == true }?.let { go?.go(it) }
+                        }
                     },
                     onReadAll = { if (account != null) viewModel.readAll(account) },
                     onDelete = { notice -> if (account != null) viewModel.delete(account, notice) },
@@ -151,6 +169,7 @@ fun NoticesScreen(
 private fun NoticesList(
     list: NoticeList?,
     now: Long,
+    opensPage: (Notice) -> Boolean,
     onOpen: (Notice) -> Unit,
     onReadAll: () -> Unit,
     onDelete: (Notice) -> Unit,
@@ -244,6 +263,7 @@ private fun NoticesList(
             NoticeRow(
                 notice = notice,
                 now = now,
+                opensPage = opensPage(notice),
                 focusRequester = focusOf(notice.id),
                 // Either is the person's next step: a Mark All Read that did
                 // not go through moves focus no more.
@@ -265,12 +285,15 @@ private fun NoticesList(
 /**
  * One notice: a focusable card — an accent mark while unread, whom it is
  * from and when, its title and body as plain text, and "Open" when it is
- * about a title — with its Delete to the right. OK opens it.
+ * about a title, else "open page" where it opens a page of its addon's
+ * ([opensPage]) — with its Delete to the right. OK opens it; an OK held
+ * opens it once.
  */
 @Composable
 private fun NoticeRow(
     notice: Notice,
     now: Long,
+    opensPage: Boolean,
     focusRequester: FocusRequester,
     onOpen: () -> Unit,
     onDelete: () -> Unit,
@@ -296,12 +319,13 @@ private fun NoticeRow(
                 .focusStyle(focus, FocusKind.Row, surface = ChinoSurface)
                 .focusable()
                 .onKeyEvent { e ->
-                    if (e.type == KeyEventType.KeyDown &&
-                        (e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                            e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER)
-                    ) {
+                    val ok = e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                        e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                    // A held OK's repeats open nothing more: a page opened
+                    // twice would be two steps back.
+                    if (ok && e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
                         onOpen(); true
-                    } else false
+                    } else ok && e.type == KeyEventType.KeyDown
                 }
                 .clickable(onClick = onOpen)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -328,9 +352,15 @@ private fun NoticeRow(
                     Text(text = "·", color = meta, fontSize = 13.sp)
                     Text(text = age, color = meta, fontSize = 13.sp, maxLines = 1)
                 }
-                if (noticeItemId(notice) != null) {
+                // Where it leads: its title first, else its page.
+                val leads = when {
+                    noticeItemId(notice) != null -> "Open"
+                    opensPage -> OPEN_PAGE
+                    else -> null
+                }
+                if (leads != null) {
                     Spacer(modifier = Modifier.weight(1f))
-                    Text(text = "Open", color = ChinoAccent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(text = leads, color = ChinoAccent, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
             Text(
