@@ -140,9 +140,13 @@ class AddonTemplatesTest {
         assertNull(monkaa.config.getOrNull(SemanticsActions.OnLongClick))
         // Said with its state first where it warns; a day where it is older than a week.
         compose.onNode(hasContentDescription("Hero, 2018, warning: declined, 20 Oct")).assertExists()
-        // A row that leads nowhere opens nothing; held, its actions.
-        compose.onNode(hasContentDescription("Hero, 2018, warning: declined, 20 Oct")).performSemanticsAction(SemanticsActions.OnClick)
+        // A row with actions that leads nowhere opens its actions on a short
+        // OK too: a button, and one that does something.
+        val hero = compose.onNode(hasContentDescription("Hero, 2018, warning: declined, 20 Oct"))
+        assertEquals(androidx.compose.ui.semantics.Role.Button, hero.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Role))
+        hero.performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(1, opened.size)
+        assertEquals(listOf("Wing It!", "Hero"), held)
     }
 
     @Test

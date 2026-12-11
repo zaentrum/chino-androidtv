@@ -384,6 +384,26 @@ class AddonActionsScreenTest {
     }
 
     @Test
+    fun aShortOkOnARowThatLeadsNowhereOpensItsActions() {
+        val reads = reads()
+        show(reads, page(asked))
+        repeat(3) { press(Key.DirectionDown) }
+        assertFocusOn("the last row, which leads nowhere", "Hero")
+        press(Key.DirectionCenter)
+        assertTrue("its actions, as on a held OK", menuNamed("actions for Hero"))
+        assertFocusOn("the first action", "ask again")
+        assertTrue(reads.acted.isEmpty())
+        press(Key.DirectionCenter)
+        assertEquals(listOf("requests ask-again"), reads.acted.toList())
+        assertFocusOn("back on the row", "Hero")
+        // A row that leads somewhere still opens it on a short OK.
+        repeat(3) { press(Key.DirectionUp) }
+        assertFocusOn("the first row", "Wing It!")
+        press(Key.DirectionCenter)
+        assertEquals("its title opened, no actions", Leads.Title("wing-it"), stack.last())
+    }
+
+    @Test
     fun backClosesARowsActionsWithTheFocusBackOnTheRow() {
         val reads = reads()
         show(reads, page(asked))

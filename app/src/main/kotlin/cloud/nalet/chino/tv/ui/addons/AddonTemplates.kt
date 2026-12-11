@@ -258,7 +258,10 @@ fun actionsFor(title: String): String = "actions for $title"
  * A list's row, which takes the focus as a whole: its picture, its title,
  * its line and a note under them; its status and how long ago at its end.
  * OK opens what it leads to; held, OK opens its actions ([onHold], where it
- * has any). Named by its title and described by the rest.
+ * has any). A row with actions that leads nowhere opens them on a short OK
+ * too: a button that does nothing would be none, and the person who doesn't
+ * know the held OK still reaches them. Named by its title and described by
+ * the rest.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -285,7 +288,8 @@ fun ListRow(
             .then(
                 if (pressable) {
                     Modifier.combinedClickable(
-                        onClick = { if (open != null) onOpen?.invoke(open) },
+                        // Leading nowhere, OK opens its actions.
+                        onClick = { if (open != null && onOpen != null) onOpen(open) else hold?.invoke(item) },
                         onLongClickLabel = if (hold != null) actionsFor(item.title) else null,
                         onLongClick = hold?.let { { it(item) } },
                     )
