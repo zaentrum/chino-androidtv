@@ -203,7 +203,8 @@ internal fun SearchContent(
     val groups = rememberSearchGroups(q, libraryDone = libraryDoneFor == q, timers = groupTimers)
     // BACK from what a group's card opened gives the focus back to the card,
     // once its group shows again; the field takes it only where no card is
-    // to have it back.
+    // to have it back. Neither takes it where the person moved it meanwhile
+    // (the screen's Row, below).
     val back = rememberReturnFocus()
     val returning = remember { back.pending }
     val fieldFocus = remember { FocusRequester() }
@@ -241,7 +242,12 @@ internal fun SearchContent(
     // field hosted IN the top bar (web parity: the search input lives in the
     // header), instead of a standalone full-screen page.
     ChinoPage {
-        Row(modifier = Modifier.fillMaxSize()) {
+        // The screen gives the focus back to a card, or to the field, only
+        // from nothing: the screen's own requests clear the return before
+        // they ask, so an item that takes the focus while the screen comes
+        // back is one the person moved to - the grid's scroll to the group,
+        // the card and the field leave it there.
+        Row(modifier = Modifier.fillMaxSize().onFocusChanged { if (it.hasFocus && back.openedBy != null) back.forget() }) {
             cloud.nalet.chino.tv.ui.library.TvSideRail(
                 activeType = "search", // non-matching → no rail item highlighted
                 onHome = onHomeNav,

@@ -42,6 +42,7 @@ import com.dropbox.differ.SimpleImageComparator
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -470,6 +471,56 @@ class SearchGroupsScreenTest {
         compose.mainClock.advanceTimeBy(4_000)
         compose.waitForIdle()
         assertEquals("the field", focused())
+    }
+
+    @Test
+    fun backWhereTheGroupDoesNotShowAgainLeavesTheFocusWhereThePersonMovedItMeanwhile() {
+        state = library("Tears of Steel", "Coffee Run", "Pioneer One")
+        var answer: ContentRead = cards
+        show(ListedReads(listOf(group)) { _, _ -> answer })
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        assertFocusOn("into the group", "Monkaa")
+        press(Key.DirectionCenter)
+        assertEquals("Monkaa", opened)
+        answer = ContentRead.Failed(502)
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        advance(250)
+        assertEquals(0, headings())
+        // The person moves the focus before the field's wait is over.
+        press(Key.DirectionDown)
+        val moved = focused()
+        assertNotEquals("the field", moved)
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.waitForIdle()
+        assertEquals("the field took the focus from where the person moved it", moved, focused())
+    }
+
+    @Test
+    fun backWhereThePersonMovesTheFocusBeforeTheGroupShowsAgainLeavesItThere() {
+        state = library("Tears of Steel", "Coffee Run", "Pioneer One")
+        val reads = ListedReads(listOf(group)) { _, _ -> cards }
+        show(reads)
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        press(Key.DirectionRight)
+        assertFocusOn("along the group", "Sintel")
+        press(Key.DirectionCenter)
+        assertEquals("Sintel", opened)
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        // The person moves the focus before the group is asked again.
+        press(Key.DirectionDown)
+        val moved = focused()
+        advance(250)
+        assertEquals(2, reads.asked.size)
+        assertEquals("the card took the focus from where the person moved it", moved, focused())
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.waitForIdle()
+        assertEquals("the field took the focus from where the person moved it", moved, focused())
     }
 
     @Test
