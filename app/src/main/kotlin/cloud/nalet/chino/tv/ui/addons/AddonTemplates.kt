@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.ui.addons
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -155,9 +158,10 @@ private fun FactsLine(facts: List<Fact>, now: Long) {
     }
 }
 
-/** A titled row of cards: a page's row, a section of a page for one thing. */
+/** A titled row of cards: a page's row, a section of a page for one thing,
+ *  drawn as [line] says ([AddonCardLine]). */
 @Composable
-fun TitledRow(row: CardRow, origin: String?, onOpen: OnOpen?, first: FocusRequester? = null, end: Dp = 0.dp) {
+fun TitledRow(row: CardRow, origin: String?, onOpen: OnOpen?, first: FocusRequester? = null, end: Dp = 0.dp, line: CardLine = CardLine()) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (row.title.isNotEmpty()) {
             Text(
@@ -170,13 +174,37 @@ fun TitledRow(row: CardRow, origin: String?, onOpen: OnOpen?, first: FocusReques
                 modifier = Modifier.semantics { heading() },
             )
         }
-        AddonCardLine(row.items, origin, onOpen, first = first, end = end)
+        AddonCardLine(
+            row.items,
+            origin,
+            onOpen,
+            first = first,
+            end = end,
+            cardWidth = line.cardWidth,
+            gap = line.gap,
+            lastRow = line.lastRow,
+            back = line.back,
+            backKey = line.backKey,
+            runOn = line.runOn,
+        )
     }
 }
 
+/** The key a page's row is known by to [ReturnFocus]: "row/1". */
+fun rowBackKey(index: Int): String = "row/$index"
+
+/** The key a section of a page for one thing is known by: "section/1". */
+fun sectionBackKey(index: Int): String = "section/$index"
+
+/** The key a list's row is known by: "list/1". */
+fun listBackKey(index: Int): String = "list/$index"
+
 /** `rows`: several rows of cards, each with its title, up to six of up to
- *  20 cards each, each row moved through card by card. [first] goes on the
- *  first card of the first row, where the focus starts (figure 19.10). */
+ *  20 cards each, each row moved through card by card and running [runOn]
+ *  on to the screen's edge. [first] goes on the first card of the first row,
+ *  where the focus starts (figure 19.10); DOWN stays on the last row. With
+ *  [back], the card that opened something has the focus again once the
+ *  page comes back. */
 @Composable
 fun RowsTemplate(
     rows: List<CardRow>,
@@ -185,9 +213,20 @@ fun RowsTemplate(
     modifier: Modifier = Modifier,
     first: FocusRequester? = null,
     end: Dp = 0.dp,
+    back: ReturnFocus? = null,
+    runOn: Dp = 0.dp,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        rows.forEachIndexed { i, row -> TitledRow(row, origin, onOpen, first = if (i == 0) first else null, end = end) }
+        rows.forEachIndexed { i, row ->
+            TitledRow(
+                row,
+                origin,
+                onOpen,
+                first = if (i == 0) first else null,
+                end = end,
+                line = CardLine(lastRow = i == rows.lastIndex, back = back, backKey = rowBackKey(i), runOn = runOn),
+            )
+        }
     }
 }
 
@@ -221,6 +260,7 @@ fun ListRow(
     val ago = if (item.time.isNotEmpty()) agoText(item.time, now, zone) else ""
     val open = item.open
     val hold = onHold?.takeIf { item.actions.isNotEmpty() }
+    val pressable = (open != null && onOpen != null) || hold != null
     val focus = rememberItemFocus()
     val focused = focus.focused
     Row(
@@ -228,14 +268,23 @@ fun ListRow(
             .fillMaxWidth()
             .heightIn(min = 64.dp)
             .focusStyle(focus, FocusKind.Row, surface = ChinoSurface)
-            .combinedClickable(
-                onClick = { if (open != null) onOpen?.invoke(open) },
-                onLongClickLabel = if (hold != null) actionsFor(item.title) else null,
-                onLongClick = hold?.let { { it(item) } },
+            .then(
+                if (pressable) {
+                    Modifier.combinedClickable(
+                        onClick = { if (open != null) onOpen?.invoke(open) },
+                        onLongClickLabel = if (hold != null) actionsFor(item.title) else null,
+                        onLongClick = hold?.let { { it(item) } },
+                    )
+                } else {
+                    // Nothing to open and no actions: it takes the focus,
+                    // so the list is moved through row by row, and offers
+                    // nothing to press.
+                    Modifier.focusable()
+                },
             )
             .clearAndSetSemantics {
                 contentDescription = rowSaid(item, ago)
-                role = Role.Button
+                if (pressable) role = Role.Button
             }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -290,7 +339,9 @@ fun ListRow(
 }
 
 /** `list`: rows of one thing each, up to 50. [first] goes on the first row,
- *  where the focus starts. */
+ *  where the focus starts (figure 19.13); DOWN stays on the last. With
+ *  [back], the row that opened something has the focus again once the page
+ *  comes back. */
 @Composable
 fun ListTemplate(
     items: List<ListItem>,
@@ -300,16 +351,27 @@ fun ListTemplate(
     modifier: Modifier = Modifier,
     first: FocusRequester? = null,
     now: Long = System.currentTimeMillis(),
+    back: ReturnFocus? = null,
 ) {
+    // The row the focus comes back to, where it is one of this list's.
+    val returningTo = back?.openedBy?.takeIf { key -> items.indices.any { listBackKey(it) == key } }
+    if (back != null && returningTo != null) {
+        LaunchedEffect(returningTo) { back.restore() }
+    }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEachIndexed { i, item ->
+            val key = listBackKey(i)
+            val opens: OnOpen? = if (back == null) onOpen else onOpen?.let { go -> { open -> back.opens(key); go(open) } }
             ListRow(
                 item,
                 origin,
-                onOpen,
+                opens,
                 onHold,
                 now,
-                modifier = if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier,
+                modifier = Modifier
+                    .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+                    .then(if (back != null) Modifier.focusRequester(back.requester(key)) else Modifier)
+                    .then(if (i == items.lastIndex) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier),
             )
         }
     }
@@ -370,6 +432,8 @@ fun DetailTemplate(
     notice: (@Composable () -> Unit)? = null,
     end: Dp = 0.dp,
     now: Long = System.currentTimeMillis(),
+    back: ReturnFocus? = null,
+    runOn: Dp = 0.dp,
 ) {
     Column(modifier = modifier) {
         Text(
@@ -441,6 +505,7 @@ fun DetailTemplate(
                         // The focus starts on the first card where there is no action.
                         first = if (i == 0 && detail.actions.isEmpty()) first else null,
                         end = end,
+                        line = CardLine(lastRow = i == detail.sections.lastIndex, back = back, backKey = sectionBackKey(i), runOn = runOn),
                     )
                 }
             }

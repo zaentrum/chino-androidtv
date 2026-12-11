@@ -99,6 +99,8 @@ class TitleAddonSectionsTest {
     private val lone = Item(id = "m2", title = "Lone Pier", kind = "movie", cast = cast.filter { it.role == "actor" })
     private val series = Item(id = "s1", title = "Paper Station", kind = "series")
     private val episode = Item(id = "e3", title = "Part 3", kind = "episode", parentId = "s1", seasonNumber = 1, episodeNumber = 3)
+    /** The show of an episode can't be read: its page is the episode's own. */
+    private var showFails = false
     private val episodes = (1..4).map { n ->
         Episode(id = "e$n", title = "Part $n", seasonNumber = 1, episodeNumber = n, parentId = "s1", durationMs = 1_500_000L)
     }
@@ -111,7 +113,7 @@ class TitleAddonSectionsTest {
                 "m1" -> movie
                 "m2" -> lone
                 "e3" -> episode
-                else -> series
+                else -> if (showFails) throw java.io.IOException("no answer") else series
             }
             "getProgress" -> ProgressResponse(positionSec = 0)
             "similar" -> ItemsPage(if (args[0] == "m1") similar else emptyList())
@@ -133,7 +135,12 @@ class TitleAddonSectionsTest {
 
     /** What a card opened, on top of the page; null for the page. */
     private var opened by mutableStateOf<String?>(null)
-    private val go = RecordedGo { leads -> opened = (leads as Leads.Title).id }
+
+    /** The navigation keeps the page drawn a while after a card opened
+     *  something, as its transition runs: what was opened goes over it only
+     *  once the test says so. */
+    private var lingers = false
+    private val go = RecordedGo { leads -> if (!lingers) opened = (leads as Leads.Title).id }
 
     private fun show(reads: ListedReads, id: String = "m1") {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
@@ -291,6 +298,14 @@ class TitleAddonSectionsTest {
     }
 
     @Test
+    fun anEpisodesPageWhoseShowCouldntBeReadAsksTheSectionsForItsShowAllTheSame() {
+        showFails = true
+        val reads = answering(facts)
+        show(reads, id = "e3")
+        assertEquals(listOf("this-title s1"), reads.asked.toList())
+    }
+
+    @Test
     fun aSectionThatFailedOrHoldsNothingIsLeftOutWithItsHeading() {
         val reads = ListedReads(listOf(facts, row)) { c, _ ->
             if (c.key == "similar") ContentRead.Answered(ContributionContent.Cards(emptyList())) else ContentRead.Failed(502)
@@ -321,6 +336,25 @@ class TitleAddonSectionsTest {
         assertFocusOn("BACK", "The Daily Dweebs")
         compose.onNode(isFocused()).assertExists()
         assertTrue(compose.onAllNodes(isFocused() and hasContentDescription("The Daily Dweebs", substring = true)).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    fun backToTheSectionsCardThatOpenedWhereThePageStayedDrawnAWhileAfterTheOpen() {
+        lingers = true
+        val reads = answering(facts, row)
+        show(reads)
+        focusCard("Elephants Dream")
+        press(Key.DirectionDown)
+        repeat(4) { press(Key.DirectionRight) }
+        assertFocusOn("along the row", "The Daily Dweebs")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("The Daily Dweebs")), go.went.toList())
+        // The transition done, what the card opened is over the page; BACK.
+        compose.runOnIdle { opened = "The Daily Dweebs" }
+        settle()
+        compose.runOnIdle { opened = null }
+        settle()
+        assertFocusOn("BACK", "The Daily Dweebs")
     }
 
     private companion object {

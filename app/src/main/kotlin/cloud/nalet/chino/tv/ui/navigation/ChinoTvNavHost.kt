@@ -31,7 +31,15 @@ import cloud.nalet.chino.tv.ui.theme.LocalSignIn
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.net.Uri
+import cloud.nalet.chino.tv.data.addons.AddonRoute
+import cloud.nalet.chino.tv.data.addons.routeValues
+import cloud.nalet.chino.tv.data.addons.valuesOfRoute
+import cloud.nalet.chino.tv.ui.addons.AddonPageScreen
 import cloud.nalet.chino.tv.ui.addons.AddonReads
+import cloud.nalet.chino.tv.ui.addons.FrameNav
+import cloud.nalet.chino.tv.ui.addons.LocalAddonMore
+import cloud.nalet.chino.tv.ui.addons.MoreScreen
 import cloud.nalet.chino.tv.ui.addons.ContributionsReading
 import cloud.nalet.chino.tv.ui.addons.LocalAddonGo
 import cloud.nalet.chino.tv.ui.addons.LocalAddonReads
@@ -87,7 +95,15 @@ object Routes {
      *  Detail's Trailer button. The full player plays it, in extra mode
      *  (PlayMode.Extra), and closes; no progress. */
     const val TRAILER = "trailer/{itemId}/{extraId}"
+    /** **more**, at the rail's foot: an addon's pages (docs/chino, addons in
+     *  the apps, 19.5.5). */
+    const val MORE = "more"
+    /** An addon's page: its addon, its contribution, and the values that
+     *  opened a page for one thing, form-encoded ([routeValues]). */
+    const val ADDON_PAGE = "addon/{addon}/{key}?with={with}"
     fun detail(itemId: String) = "detail/$itemId"
+    fun addonPage(route: AddonRoute) =
+        "addon/${Uri.encode(route.addon)}/${Uri.encode(route.key)}?with=${Uri.encode(routeValues(route.values))}"
     fun person(personId: String) = "person/$personId"
     fun trailer(itemId: String, extraId: String) = "trailer/$itemId/$extraId"
     /** fromStart=true forces the player to ignore any saved resume
@@ -297,12 +313,38 @@ fun ChinoTvNavHost(container: AppContainer) {
         container.signInLapses.lapses.collect { goToSignIn() }
     }
 
-    // Where an addon's card goes: a library title's page.
+    // Where an addon's card goes: a library title's page, or a page of the
+    // same addon. **more**, at the rail's foot, opens the addon's pages: from
+    // a page, back to it.
     val addonGo = remember(navController) { NavigationGo(navController) }
+    val openMore: () -> Unit = remember(navController) {
+        {
+            navController.navigate(Routes.MORE) {
+                popUpTo(Routes.MORE)
+                launchSingleTop = true
+            }
+        }
+    }
+    // The frame of more and of a page: where the rail's and the top bar's
+    // items go, as from the notices.
+    val frameNav = remember(navController, noticesBell) {
+        FrameNav(
+            onHome = { navController.navigate(Routes.LIBRARY) { popUpTo(Routes.LIBRARY) { inclusive = true } } },
+            onMovies = { navController.navigate(Routes.MOVIES) },
+            onSeries = { navController.navigate(Routes.SERIES) },
+            onWatchlist = { navController.navigate(Routes.WATCHLIST) { launchSingleTop = true } },
+            onZap = { navController.navigate(Routes.ZAP) },
+            onSettings = { navController.navigate(Routes.SETTINGS) },
+            onSearch = { navController.navigate(Routes.SEARCH) },
+            onAccountClick = { navController.navigate(Routes.PICKER) { popUpTo(Routes.LIBRARY) { inclusive = false } } },
+            noticesBell = noticesBell,
+        )
+    }
     CompositionLocalProvider(
         LocalSignIn provides goToSignIn,
         LocalAddonReads provides addonReads,
         LocalAddonGo provides addonGo,
+        LocalAddonMore provides openMore,
     ) {
         // Another account active - chosen, added, or the active one removed -
         // starts over, whichever screen changed it and even where that screen
@@ -510,6 +552,37 @@ fun ChinoTvNavHost(container: AppContainer) {
                         navController.navigate(Routes.PICKER) { popUpTo(Routes.LIBRARY) { inclusive = false } }
                     },
                     activeAccount = activeAccount,
+                )
+            }
+            screen(Routes.MORE) {
+                MoreScreen(
+                    nav = frameNav,
+                    activeAccount = activeAccount,
+                    onOpen = { c -> navController.navigate(Routes.addonPage(AddonRoute(c.addon, c.key))) { launchSingleTop = true } },
+                    onGone = { navController.popBackStack() },
+                )
+            }
+            screen(
+                route = Routes.ADDON_PAGE,
+                arguments = listOf(
+                    navArgument("addon") { type = NavType.StringType },
+                    navArgument("key") { type = NavType.StringType },
+                    navArgument("with") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val args = entry.arguments
+                AddonPageScreen(
+                    route = AddonRoute(
+                        addon = args?.getString("addon").orEmpty(),
+                        key = args?.getString("key").orEmpty(),
+                        values = valuesOfRoute(args?.getString("with").orEmpty()),
+                    ),
+                    nav = frameNav,
+                    activeAccount = activeAccount,
+                    onBack = { navController.popBackStack() },
                 )
             }
             screen(Routes.SETTINGS) {

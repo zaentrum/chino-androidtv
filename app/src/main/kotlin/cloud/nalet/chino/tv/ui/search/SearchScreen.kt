@@ -55,10 +55,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
@@ -109,6 +111,17 @@ import kotlinx.coroutines.delay
 /** Back from what a group's card opened, how long past a group's time the
  *  field waits before it takes the focus where no card did. */
 private const val RETURN_SLACK_MS = 500L
+
+/** Frames a group's card is given to take the focus again in its group
+ *  after the library's results. */
+private const val KEPT_FRAMES = 4
+
+/** Whether a card of a group under search's message had the focus when the
+ *  screen was drawn last: read as the library's results are drawn. Not a
+ *  state - a change of the focus redraws nothing. */
+private class GroupsFocus {
+    var had = false
+}
 
 @Composable
 fun SearchScreen(
@@ -198,10 +211,7 @@ internal fun SearchContent(
         if (!returning) return@LaunchedEffect
         // A group shows within its time or never.
         delay(GROUP_AFTER_KEY_MS + GROUP_WITHIN_MS + RETURN_SLACK_MS)
-        if (back.pending) {
-            back.restore()
-            requestSoon(fieldFocus)
-        }
+        if (back.pending && !back.restore()) requestSoon(fieldFocus)
     }
     // DOWN from the search field goes to the first row of what was found:
     // the first title, else the first of the cast & crew, who show after the
@@ -212,6 +222,21 @@ internal fun SearchContent(
     val firstResultFocus = remember { FocusRequester() }
     val firstGroupFocus = remember { FocusRequester() }
     val firstSlotFocus = remember { FocusRequester() }
+    // Where the library's results come while a card of a group under the
+    // message has the focus, the message and the card go, and the focus
+    // with them: the same card takes it again in its group after the
+    // results, where it is still there; else the first result. Whether the
+    // groups had it is read as the results are drawn, before the card goes.
+    val groupsFocus = remember { GroupsFocus() }
+    val showsResults = state is SearchUiState.Results
+    val carried = remember(showsResults) { if (showsResults && groupsFocus.had) back.lastFocused else null }
+    LaunchedEffect(carried) {
+        val key = carried ?: return@LaunchedEffect
+        // Its group's line scrolls to it and gives it the focus itself.
+        back.returnsTo(key)
+        repeat(KEPT_FRAMES) { withFrameNanos { } }
+        if (back.pending && !back.restore() && !requestSoon(firstResultFocus)) requestSoon(fieldFocus)
+    }
     // Integrated into the app shell — rail + top bar — with the LIVE search
     // field hosted IN the top bar (web parity: the search input lives in the
     // header), instead of a standalone full-screen page.
@@ -292,6 +317,7 @@ internal fun SearchContent(
                             groups = groups.groups,
                             back = back,
                             firstGroupFocus = firstGroupFocus,
+                            onFocus = { groupsFocus.had = it },
                             buttonsBelow = state == SearchUiState.NoMatches && emptySlot.isNotEmpty(),
                             below = slotButtons,
                         )
@@ -519,6 +545,8 @@ private fun GroupsUnderMessage(
     groups: List<SearchGroupNow>,
     back: ReturnFocus,
     firstGroupFocus: FocusRequester,
+    /** Whether a card of the groups has the focus, as it changes. */
+    onFocus: (Boolean) -> Unit,
     /** An addon's buttons stand under the groups: the last group is not the
      *  screen's last row. */
     buttonsBelow: Boolean,
@@ -541,7 +569,7 @@ private fun GroupsUnderMessage(
         groups.forEachIndexed { i, group ->
             AddonSearchGroup(
                 group,
-                modifier = Modifier.padding(top = 16.dp),
+                modifier = Modifier.padding(top = 16.dp).onFocusChanged { onFocus(it.hasFocus) },
                 back = back,
                 first = firstGroupFocus.takeIf { i == 0 },
                 lastRow = i == groups.lastIndex && !buttonsBelow,

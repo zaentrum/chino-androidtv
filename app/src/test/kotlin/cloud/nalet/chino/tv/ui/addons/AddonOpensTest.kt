@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.ui.addons
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performSemanticsAction
@@ -14,6 +15,7 @@ import cloud.nalet.chino.tv.data.addons.Template
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -58,7 +60,7 @@ class AddonOpensTest {
     }
 
     @Test
-    fun anOpenThatLeadsNowhereIsTakenOffItsCardSoOkOnItOpensNothing() {
+    fun anOpenThatLeadsNowhereIsTakenOffItsCardSoItHasNothingToPress() {
         val opened = CopyOnWriteArrayList<ContentOpen>()
         // Opens that would open anything: only the content's own say keeps it.
         val opens = AddonOpens(onOpen = { opened += it }, leads = { it !is ContentOpen.Page })
@@ -71,8 +73,8 @@ class AddonOpensTest {
                 }
             }
         }
-        compose.onNode(hasContentDescription("Glass Half")).performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals("a card whose open leads nowhere opened it", emptyList<ContentOpen>(), opened.toList())
+        val glassHalf = compose.onNode(hasContentDescription("Glass Half")).fetchSemanticsNode()
+        assertNull("a card whose open leads nowhere can be pressed", glassHalf.config.getOrNull(SemanticsActions.OnClick))
         compose.onNode(hasContentDescription("Sintel, 2010")).performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(listOf<ContentOpen>(toATitle), opened.toList())
     }

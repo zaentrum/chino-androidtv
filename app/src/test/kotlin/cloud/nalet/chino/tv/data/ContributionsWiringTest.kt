@@ -153,6 +153,22 @@ class ContributionsWiringTest {
     }
 
     @Test
+    fun aPageGoneAsksTheListAgainBeyondThePageAndAServerThatIsDownBreaksNothing() {
+        val c = AppContainer(ctx, accounts)
+        val reads = containerAddonReads(c) { "viewer" }
+        reads.askListAgain()
+        waitFor("the list asked again") { listAsked.size == 1 && c.contributions.view.value.known == ListKnown.Answered }
+
+        // The server gone, asking again finds it can't be reached and
+        // nothing more.
+        server.stop()
+        reads.askListAgain()
+        waitFor("the server found down") { c.contributions.view.value.known == ListKnown.Unreachable }
+        assertTrue("no contribution shows while it can't be reached", c.contributions.view.value.contributions.isEmpty())
+        assertNotNull("the copy kept for the next answer", store.contributionsBlocking())
+    }
+
+    @Test
     fun anotherServerTakesTheCopyWithItAndTheSameKeepsIt() {
         runBlocking { store.saveContributions(KeptContributions("$base/", "viewer", "\"v1\"", LIST)) }
         runBlocking { store.save(ServerConfig(baseUrl = "$base/", issuer = "${server.origin}/realms/other", clientId = "chino-tv")) }

@@ -3,6 +3,7 @@ package cloud.nalet.chino.tv.ui.addons
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -88,8 +90,10 @@ import cloud.nalet.chino.tv.ui.theme.ChinoSignalGreen
 import cloud.nalet.chino.tv.ui.theme.ChinoSurface
 import cloud.nalet.chino.tv.ui.theme.ChinoSurfaceHi
 import cloud.nalet.chino.tv.ui.theme.ChinoText
+import cloud.nalet.chino.tv.ui.theme.FocusKind
 import cloud.nalet.chino.tv.ui.theme.ItemFocus
 import cloud.nalet.chino.tv.ui.theme.ReturnFocus
+import cloud.nalet.chino.tv.ui.theme.focusStyle
 import cloud.nalet.chino.tv.ui.theme.rememberItemFocus
 import cloud.nalet.chino.tv.ui.theme.runToScreenEnd
 import cloud.nalet.chino.tv.ui.theme.shelfPadding
@@ -285,7 +289,9 @@ fun cardSaid(card: Card): String = listOf(card.title, card.line, card.badge?.tex
  * the title on one line and the line under it, in the faces a library card
  * has - with the badge on a line of its own. No status marks and no menu. It
  * takes the focus as every card of a row does, so the row is moved through
- * card by card; OK opens what it leads to, where it leads anywhere.
+ * card by card; OK opens what it leads to, where it leads anywhere. A card
+ * that leads nowhere takes the focus and offers nothing to press: OK does
+ * nothing, and a screen reader is offered nothing to activate.
  */
 @Composable
 fun AddonCard(
@@ -297,44 +303,47 @@ fun AddonCard(
     width: Dp = AddonCardWidth,
 ) {
     val open = card.open
-    ChinoCard(
-        onClick = { if (open != null) onOpen?.invoke(open) },
-        // Said as one: the card's own semantics - its focus, OK - keep, and
-        // what it holds is said by the description alone.
-        modifier = modifier
-            .width(width)
-            .semantics { contentDescription = cardSaid(card) },
-        focus = focus,
-    ) {
-        Column(modifier = Modifier.background(ChinoSurface).clearAndSetSemantics { }) {
-            AddonPicture(card.picture, card.title, origin, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+    // Said as one: the card's own semantics - its focus, OK - keep, and what
+    // it holds is said by the description alone.
+    val said = modifier.width(width).semantics { contentDescription = cardSaid(card) }
+    if (open != null && onOpen != null) {
+        ChinoCard(onClick = { onOpen(open) }, modifier = said, focus = focus) { AddonCardFace(card, origin, focus) }
+    } else {
+        Column(modifier = said.focusStyle(focus, FocusKind.Card).focusable()) { AddonCardFace(card, origin, focus) }
+    }
+}
+
+/** What a card shows: its picture, its title, its line and its badge. */
+@Composable
+private fun AddonCardFace(card: Card, origin: String?, focus: ItemFocus) {
+    Column(modifier = Modifier.background(ChinoSurface).clearAndSetSemantics { }) {
+        AddonPicture(card.picture, card.title, origin, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = card.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = ChinoFocus.title(ChinoText, focus.focused),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (card.line.isNotEmpty()) {
                 Text(
-                    text = card.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = ChinoFocus.title(ChinoText, focus.focused),
+                    text = card.line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ChinoFocus.text(ChinoMuted, focus.focused),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (card.line.isNotEmpty()) {
-                    Text(
-                        text = card.line,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ChinoFocus.text(ChinoMuted, focus.focused),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                } else {
-                    // The line's room kept, as a library card keeps it: the
-                    // cards of a row stand the same height.
-                    EmptyMetaLine(MaterialTheme.typography.bodySmall)
-                }
-                card.badge?.let { AddonBadge(it, Modifier.padding(top = 6.dp)) }
+            } else {
+                // The line's room kept, as a library card keeps it: the
+                // cards of a row stand the same height.
+                EmptyMetaLine(MaterialTheme.typography.bodySmall)
             }
+            card.badge?.let { AddonBadge(it, Modifier.padding(top = 6.dp)) }
         }
     }
 }
@@ -399,7 +408,13 @@ fun AddonCardLine(
                 opens,
                 modifier = Modifier
                     .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
-                    .then(if (back != null) Modifier.focusRequester(back.requester(key)) else Modifier)
+                    .then(
+                        if (back != null) {
+                            Modifier.focusRequester(back.requester(key)).onFocusChanged { if (it.isFocused) back.sawFocus(key) }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .then(if (lastRow) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier),
                 width = cardWidth,
             )
@@ -494,7 +509,18 @@ fun AddonFailed(
     modifier: Modifier = Modifier,
     focusFirst: Boolean = true,
 ) {
-    val reason = failedReason(status, addonTitle, noAnswer = stringResource(R.string.load_error_body))
+    AddonFailedSaying(failedReason(status, addonTitle, noAnswer = stringResource(R.string.load_error_body)), onRetry, modifier, focusFirst)
+}
+
+/** A page that couldn't load, saying [reason]: "couldn't load this page",
+ *  why, and "try again" ([onRetry]), which has the focus where [focusFirst]. */
+@Composable
+fun AddonFailedSaying(
+    reason: String,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    focusFirst: Boolean = true,
+) {
     val retry = remember { FocusRequester() }
     if (focusFirst) {
         LaunchedEffect(Unit) { runCatching { retry.requestFocus() } }

@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -101,9 +102,8 @@ class AddonTemplatesTest {
 
         compose.onNode(hasContentDescription("Sintel, 2010, in library")).performSemanticsAction(SemanticsActions.OnClick)
         assertEquals(listOf<ContentOpen>(ContentOpen.Item("Sintel")), opened)
-        // A card that leads nowhere opens nothing.
-        compose.onNode(hasContentDescription("Coffee Run, 2020")).performSemanticsAction(SemanticsActions.OnClick)
-        assertEquals(1, opened.size)
+        // A card that leads nowhere has nothing to press.
+        assertNull(compose.onNode(hasContentDescription("Coffee Run, 2020")).fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick))
         // A row's title is a heading.
         val heading = compose.onNodeWithText("trending this week").fetchSemanticsNode()
         assertTrue(SemanticsProperties.Heading in heading.config)
@@ -256,6 +256,36 @@ class AddonTemplatesTest {
         shown = Shown.Gone
         compose.waitForIdle()
         compose.onAllNodesWithText(COULDNT_LOAD_PAGE).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+    }
+
+    @Test
+    fun aCardThatLeadsNowhereTakesTheFocusAndOffersNothingToPress() {
+        val first = show { RowsTemplate(ROWS, ORIGIN, onOpen = { opened += it }, first = it) }
+        focus(first)
+        val coffeeRun = compose.onNode(hasContentDescription("Coffee Run, 2020"))
+        val config = coffeeRun.fetchSemanticsNode().config
+        assertNull("a card that leads nowhere can be pressed", config.getOrNull(SemanticsActions.OnClick))
+        assertNull("a card that leads nowhere is said as a button", config.getOrNull(SemanticsProperties.Role))
+        // It still takes the focus, so the row is moved through card by card.
+        coffeeRun.assert(isFocusable())
+        coffeeRun.performSemanticsAction(SemanticsActions.RequestFocus)
+        coffeeRun.assertIsFocused()
+        // One that leads somewhere is pressed as before.
+        compose.onNode(hasContentDescription("Charge, 2022")).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(listOf<ContentOpen>(ContentOpen.Item("Charge")), opened)
+    }
+
+    @Test
+    fun aRowWithNothingToOpenAndNoActionsToHoldTakesTheFocusAndOffersNothingToPress() {
+        val list = show { ListTemplate(ITEMS, ORIGIN, onOpen = { opened += it }, onHold = null, first = it, now = NOW) }
+        focus(list)
+        val hero = compose.onNode(hasContentDescription("Hero, 2018, warning: declined, 20 Oct"))
+        assertNull("a row that leads nowhere can be pressed", hero.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick))
+        assertNull("a row that leads nowhere is said as a button", hero.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Role))
+        hero.assert(isFocusable())
+        // A row that opens something is still a button.
+        val monkaa = compose.onNode(hasContentDescription("Monkaa, 2013, on its way, 3h")).fetchSemanticsNode().config
+        assertEquals(androidx.compose.ui.semantics.Role.Button, monkaa.getOrNull(SemanticsProperties.Role))
     }
 
     @Test

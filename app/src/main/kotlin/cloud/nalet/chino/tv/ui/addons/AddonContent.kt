@@ -37,10 +37,12 @@ import cloud.nalet.chino.tv.data.addons.keepReading
 import cloud.nalet.chino.tv.data.addons.reachableOpens
 import cloud.nalet.chino.tv.data.addons.readContent
 import cloud.nalet.chino.tv.data.serverOrigin
+import cloud.nalet.chino.tv.ui.theme.ReturnFocus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /*
@@ -71,6 +73,11 @@ interface AddonReads {
      *  account isn't the one active any more, and nothing is asked. Never
      *  throws but for cancellation. */
     suspend fun read(account: String, c: Contribution, values: Map<String, String>): ContentRead?
+
+    /** Asks for the list again, beyond the place that asks and outliving it
+     *  - a page found gone, so that it leaves **more** - and keeps what it
+     *  answers. Never throws. */
+    fun askListAgain() = Unit
 }
 
 /** The [AddonReads] of the screens: the NavHost's. None draws nothing. */
@@ -99,6 +106,18 @@ fun containerAddonReads(container: AppContainer, account: () -> String?): AddonR
             c = c,
             values = values,
         )
+
+    override fun askListAgain() {
+        container.appScope.launch {
+            try {
+                container.contributions.read()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // A read that broke keeps what shows; the next one asks again.
+            }
+        }
+    }
 }
 
 private val NONE = MutableStateFlow(NO_CONTRIBUTIONS)
@@ -216,7 +235,9 @@ fun AddonContent(
  * banner of an action that failed. With [opens], a card or a row opens where
  * its open leads, and one whose open leads nowhere is drawn as one without
  * an open; else [onOpen] hears every open. A line of cards is drawn as
- * [line] says, its heading in [headingStyle].
+ * [line] says, its heading in [headingStyle]; a page's rows run [line]'s
+ * runOn on to the screen's edge too. With [back], a page's card or row that
+ * opened something has the focus again once the page comes back.
  */
 @Composable
 fun AddonShown(
@@ -233,6 +254,7 @@ fun AddonShown(
     opens: AddonOpens? = null,
     line: CardLine = CardLine(),
     headingStyle: TextStyle = MaterialTheme.typography.titleLarge,
+    back: ReturnFocus? = null,
 ) {
     val origin = LocalAddonReads.current?.origin
     val onOpen: OnOpen? = opens?.onOpen ?: onOpen
@@ -266,8 +288,8 @@ fun AddonShown(
                     content.facts,
                     headingStyle = headingStyle,
                 )
-                is ContributionContent.Rows -> RowsTemplate(content.rows, origin, onOpen, first = first, end = end)
-                is ContributionContent.ListOf -> ListTemplate(content.items, origin, onOpen, onHold, first = first)
+                is ContributionContent.Rows -> RowsTemplate(content.rows, origin, onOpen, first = first, end = end, back = back, runOn = line.runOn)
+                is ContributionContent.ListOf -> ListTemplate(content.items, origin, onOpen, onHold, first = first, back = back)
                 is ContributionContent.OneThing -> DetailTemplate(
                     addonTitle = contribution.addonTitle,
                     detail = content.detail,
@@ -277,6 +299,8 @@ fun AddonShown(
                     first = first,
                     notice = notice,
                     end = end,
+                    back = back,
+                    runOn = line.runOn,
                 )
             }
         }

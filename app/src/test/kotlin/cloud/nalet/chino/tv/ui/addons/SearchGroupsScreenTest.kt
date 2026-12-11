@@ -79,7 +79,12 @@ class SearchGroupsScreenTest {
 
     /** What a card opened, on top of the screen; null for the screen. */
     private var opened by mutableStateOf<String?>(null)
-    private val go = RecordedGo { leads -> opened = (leads as Leads.Title).id }
+
+    /** The navigation keeps the screen drawn a while after a card opened
+     *  something, as its transition runs: what was opened goes over it only
+     *  once the test says so. */
+    private var lingers = false
+    private val go = RecordedGo { leads -> if (!lingers) opened = (leads as Leads.Title).id }
 
     private fun library(vararg titles: String) = SearchUiState.Results(
         items = titles.mapIndexed { i, t -> Item(id = "i$i", title = t, year = 2010 + i) },
@@ -194,6 +199,56 @@ class SearchGroupsScreenTest {
         press(Key.DirectionUp)
         val now = focused()
         assertTrue("UP from the group: the focus is on \"$now\", not a title", listOf("Tears of Steel", "Coffee Run", "Pioneer One").any { now.contains(it) })
+    }
+
+    @Test
+    fun theLibrarysResultsComingWhileACardOfTheGroupHasTheFocusLeaveItOnThatCard() {
+        // The group answered first, under "Searching…".
+        show(ListedReads(listOf(group)) { _, _ -> cards })
+        advance(250)
+        compose.onNodeWithText(heading).assertExists()
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Monkaa")
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT along the group", "Sintel")
+        // The library answers: the message goes, and the group stands after
+        // its titles.
+        compose.runOnIdle { state = library("Tears of Steel", "Coffee Run", "Pioneer One") }
+        compose.waitForIdle()
+        assertFocusOn("the library's results came", "Sintel")
+        val card = compose.onNode(isFocused()).fetchSemanticsNode().boundsInRoot
+        val titlesBottom = compose.onAllNodesWithText("Pioneer One", useUnmergedTree = true).fetchSemanticsNodes().maxOf { it.boundsInRoot.bottom }
+        assertTrue("the card focused (top ${card.top}) is not the group's after the titles (bottom $titlesBottom)", card.top >= titlesBottom)
+    }
+
+    @Test
+    fun theLibrarysResultsComingWhileACardFarAlongTheGroupHasTheFocusScrollTheGroupToIt() {
+        val many = (1..12).map { card("Card $it", "", null) }
+        show(ListedReads(listOf(group)) { _, _ -> ContentRead.Answered(ContributionContent.Cards(many)) })
+        advance(250)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Card 1")
+        repeat(10) { press(Key.DirectionRight) }
+        assertFocusOn("RIGHT along the group", "Card 11")
+        compose.runOnIdle { state = library("Tears of Steel", "Coffee Run", "Pioneer One") }
+        compose.waitForIdle()
+        assertFocusOn("the library's results came", "Card 11")
+    }
+
+    @Test
+    fun theLibrarysResultsComingWhileTheFieldHasTheFocusLeaveItThere() {
+        show(ListedReads(listOf(group)) { _, _ -> cards })
+        advance(250)
+        compose.onNodeWithText(heading).assertExists()
+        assertEquals("the field", focused())
+        // Into the group and back up: the field has it again.
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Monkaa")
+        press(Key.DirectionUp)
+        assertEquals("the field", focused())
+        compose.runOnIdle { state = library("Tears of Steel", "Coffee Run", "Pioneer One") }
+        compose.waitForIdle()
+        assertEquals("the field", focused())
     }
 
     @Test
@@ -346,6 +401,28 @@ class SearchGroupsScreenTest {
     }
 
     @Test
+    fun backToTheCardThatOpenedWhereTheScreenStayedDrawnAWhileAfterTheOpen() {
+        lingers = true
+        state = library("Tears of Steel", "Coffee Run", "Pioneer One")
+        val reads = ListedReads(listOf(group)) { _, _ -> cards }
+        show(reads)
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        press(Key.DirectionRight)
+        assertFocusOn("along the group", "Sintel")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("Sintel")), go.went.toList())
+        // The transition done, what the card opened is over the screen; BACK.
+        compose.runOnIdle { opened = "Sintel" }
+        compose.waitForIdle()
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        advance(250)
+        assertFocusOn("BACK", "Sintel")
+    }
+
+    @Test
     fun backWhereTheGroupDoesNotShowAgainGivesTheFocusToTheField() {
         state = library("Tears of Steel")
         var answer: ContentRead = cards
@@ -364,6 +441,73 @@ class SearchGroupsScreenTest {
         compose.mainClock.advanceTimeBy(4_000)
         compose.waitForIdle()
         assertEquals("the field", focused())
+    }
+
+    @Test
+    fun backToACardOfAGroupBelowManyTitlesScrollsToItsGroupAndGivesItTheFocus() {
+        // More titles than the screen shows: the group is far down the grid,
+        // and is not drawn until the grid comes to it.
+        state = library(*Array(24) { "Title $it" })
+        val reads = ListedReads(listOf(group)) { _, _ -> cards }
+        show(reads)
+        advance(250)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Title 0")
+        repeat(12) { press(Key.DirectionDown) }
+        assertFocusOn("DOWN to the group", "Monkaa")
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        assertEquals("Sintel", opened)
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        advance(250)
+        assertFocusOn("BACK", "Sintel")
+    }
+
+    @Test
+    fun backWhereTheCardIsNoLongerInItsGroupGivesTheFocusToTheField() {
+        state = library("Tears of Steel")
+        var answer: ContentRead = cards
+        show(ListedReads(listOf(group)) { _, _ -> answer })
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        repeat(4) { press(Key.DirectionRight) }
+        assertFocusOn("along the group", "The Daily Dweebs")
+        press(Key.DirectionCenter)
+        assertEquals("The Daily Dweebs", opened)
+        // Asked again on the way back, the group holds two cards.
+        answer = ContentRead.Answered(ContributionContent.Cards(TRENDING.take(2)))
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        advance(250)
+        assertEquals(1, headings())
+        compose.mainClock.advanceTimeBy(4_000)
+        compose.waitForIdle()
+        assertEquals("the field", focused())
+    }
+
+    @Test
+    fun aGroupThatFailedLeavesDownFromTheFieldToTheButtons() {
+        state = SearchUiState.NoMatches
+        slot = listOf(SlotButton("ask", SlotKind.Action, "ask for “ee”", "https://media.example.org/api/portal/apps/requests/ask"))
+        show(ListedReads(listOf(group)) { _, _ -> ContentRead.Failed(502) })
+        advance(250)
+        assertEquals(0, headings())
+        assertEquals("the field", focused())
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "ask for")
+    }
+
+    @Test
+    fun theGroupsLastRowKeepsDownWhereNothingStandsUnderIt() {
+        state = SearchUiState.NoMatches
+        show(ListedReads(listOf(group)) { _, _ -> cards })
+        advance(250)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Monkaa")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last row", "Monkaa")
     }
 
     private companion object {

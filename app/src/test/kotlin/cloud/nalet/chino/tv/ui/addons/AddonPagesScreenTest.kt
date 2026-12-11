@@ -1,0 +1,507 @@
+package cloud.nalet.chino.tv.ui.addons
+
+import androidx.compose.foundation.focusable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
+import androidx.tv.material3.Text
+import cloud.nalet.chino.tv.data.addons.AddonRoute
+import cloud.nalet.chino.tv.data.addons.COULDNT_LOAD_PAGE
+import cloud.nalet.chino.tv.data.addons.CardRow
+import cloud.nalet.chino.tv.data.addons.ContentOpen
+import cloud.nalet.chino.tv.data.addons.ContentRead
+import cloud.nalet.chino.tv.data.addons.Contribution
+import cloud.nalet.chino.tv.data.addons.ContributionContent
+import cloud.nalet.chino.tv.data.addons.ContributionsView
+import cloud.nalet.chino.tv.data.addons.HandClock
+import cloud.nalet.chino.tv.data.addons.Leads
+import cloud.nalet.chino.tv.data.addons.ListKnown
+import cloud.nalet.chino.tv.data.addons.NOTHING_HERE_YET
+import cloud.nalet.chino.tv.data.addons.Slot
+import cloud.nalet.chino.tv.data.addons.TRY_AGAIN
+import cloud.nalet.chino.tv.data.addons.Template
+import cloud.nalet.chino.tv.ui.library.TvSideRail
+import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
+import cloud.nalet.chino.tv.ui.theme.ShellScreen
+import com.dropbox.differ.SimpleImageComparator
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * 19.C16, 19.5.3 to 19.5.5: an addon's pages on a TV. **more** at the
+ * rail's foot while the server offers a page, current while it or a page
+ * shows (figure 19.18): the pages in the list's order, the focus on the
+ * first, OK opening one and back coming to it. A page of rows (figure
+ * 19.10), a list (figure 19.13) and a page for one thing (figure 19.16) in
+ * the frame, the focus starting where the figures put it, a card or a row
+ * opening a library title's page or a page of the same addon, and back
+ * coming to it. A page waits for the list, couldn't load where it couldn't
+ * be read, and goes back once - asking for the list again - where it's gone.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w960dp-h540dp-xhdpi")
+@OptIn(ExperimentalTestApi::class)
+class AddonPagesScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val clock = HandClock()
+
+    private val discover = Contribution("requests", "requests", "discover", Slot.Page, Template.Rows, "discover", "globe")
+    private val asked = Contribution("requests", "requests", "requests", Slot.Page, Template.List, "requests", "list-video")
+    private val title = Contribution("requests", "requests", "title", Slot.Detail, Template.Detail, "", "")
+    private val all = listOf(discover, asked, title)
+
+    // A row with more cards than the screen is wide runs on past its edge,
+    // as figure 19.10 has it; a page for one thing's section too.
+    private val more = listOf(card("Cosmos Laundromat", "2015", "red"), card("Agent 327", "2017", "brown"))
+    private val rows = ContentRead.Answered(ContributionContent.Rows(listOf(ROWS[0].copy(items = ROWS[0].items + more), ROWS[1]), ""))
+    private val list = ContentRead.Answered(ContributionContent.ListOf(ITEMS, ""))
+    private val wingIt = ContentRead.Answered(
+        ContributionContent.OneThing(WING_IT.copy(sections = WING_IT.sections.map { it.copy(items = it.items + more) })),
+    )
+
+    private fun answers(c: Contribution): ContentRead = when (c.key) {
+        "discover" -> rows
+        "requests" -> list
+        else -> wingIt
+    }
+
+    /** Where the screen is, as the navigation's stack: "more", a page, or
+     *  what a card opened. */
+    private val stack = mutableStateListOf<Any>()
+    private var backs = 0
+    private var moreOpened = 0
+
+    /** The navigation keeps the screen drawn a while after a card or a row
+     *  opened something, as its transition runs: what was opened goes over
+     *  it only once [overNow] says so. */
+    private var lingers = false
+    private val go = RecordedGo(pages = true) { leads -> if (!lingers) stack += leads }
+
+    /** What was opened last goes over the screen, the transition done. */
+    private fun overNow() {
+        compose.runOnIdle { stack += go.went.last() }
+        compose.waitForIdle()
+    }
+
+    private fun page(c: Contribution, values: Map<String, String> = emptyMap()) = Leads.Page(AddonRoute(c.addon, c.key, values))
+
+    private fun show(reads: ListedReads, start: Any) {
+        stack += start
+        compose.setContent {
+            val context = LocalContext.current
+            val pictures = remember(context) { paintedPictures(context) }
+            @Suppress("DEPRECATION")
+            CompositionLocalProvider(
+                LocalAddonPictures provides pictures,
+                coil.compose.LocalImageLoader provides pictures,
+                LocalAddonReads provides reads,
+                LocalAddonGo provides go,
+                LocalAddonMore provides { moreOpened++ },
+                LocalPageTimers provides clock,
+            ) {
+                ChinoTvTheme {
+                    RemoteInput()
+                    // Each screen as the navigation keeps it: its saved state
+                    // kept while what it opened is on top.
+                    val holder = rememberSaveableStateHolder()
+                    ShellScreen {
+                        val at = stack.lastOrNull()
+                        when {
+                            at == "more" -> holder.SaveableStateProvider("more") {
+                                MoreScreen(
+                                    FrameNav(),
+                                    activeAccount = null,
+                                    onOpen = { c -> stack += page(c) },
+                                    onGone = { backs++ },
+                                )
+                            }
+                            at is Leads.Page -> holder.SaveableStateProvider("${stack.lastIndex} ${at.route}") {
+                                AddonPageScreen(at.route, FrameNav(), activeAccount = null, onBack = { back() })
+                            }
+                            else -> Text("what the card opened", modifier = Modifier.focusable())
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    /** BACK: one step back, as the navigation goes. */
+    private fun back() {
+        backs++
+        stack.removeAt(stack.lastIndex)
+    }
+
+    private fun pressBack() {
+        compose.runOnIdle { back() }
+        compose.waitForIdle()
+    }
+
+    private fun press(key: Key) {
+        compose.onRoot().performKeyInput { pressKey(key) }
+        compose.waitForIdle()
+    }
+
+    private fun advance(ms: Long) {
+        compose.runOnIdle { clock.advance(ms) }
+        compose.waitForIdle()
+    }
+
+    private fun setList(reads: ListedReads, list: List<Contribution>, known: ListKnown) {
+        compose.runOnIdle { reads.listNow.value = ContributionsView(list, "2026-11-02T12:00:00Z", known) }
+        compose.waitForIdle()
+    }
+
+    /** What the item focused says: its texts and its description. */
+    private fun focused(): String {
+        val node = compose.onNode(isFocused(), useUnmergedTree = true).fetchSemanticsNode()
+        val out = mutableListOf<String>()
+        fun collect(n: SemanticsNode) {
+            n.config.getOrElse(SemanticsProperties.Text) { emptyList() }.forEach { out += it.text }
+            n.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }.forEach { out += it }
+            n.children.forEach { collect(it) }
+        }
+        collect(node)
+        return out.joinToString(" | ")
+    }
+
+    private fun assertFocusOn(what: String, says: String) {
+        val now = focused()
+        assertTrue("$what: the focus is on \"$now\", not $says", now.contains(says))
+    }
+
+    /** Whether the rail's **more** is there and marked current. */
+    private fun moreCurrent(): Boolean =
+        compose.onNodeWithContentDescription(MORE).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected) == true
+
+    @Test
+    fun moreOffersThePagesInTheListsOrderStartsOnTheFirstAndBackComesToThePageItOpened() {
+        show(ListedReads(all) { c, _ -> answers(c) }, "more")
+        assertTrue(SemanticsProperties.Heading in compose.onNodeWithText(MORE).fetchSemanticsNode().config)
+        val names = compose.onAllNodes(hasContentDescription(" · requests", substring = true)).fetchSemanticsNodes()
+            .sortedBy { it.boundsInRoot.top }
+            .map { it.config[SemanticsProperties.ContentDescription].single() }
+        assertEquals("a page for one thing is not one of more's", listOf("discover · requests", "requests · requests"), names)
+        assertTrue("more is current while it shows", moreCurrent())
+        assertFocusOn("more", "discover · requests")
+        compose.onRoot().captureRoboImage("src/test/screenshots/addons_more_focused.png", roborazziOptions = options)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "requests · requests")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last page", "requests · requests")
+        press(Key.DirectionCenter)
+        assertEquals(page(asked), stack.last())
+        pressBack()
+        assertFocusOn("back from the page", "requests · requests")
+    }
+
+    @Test
+    fun moreIsOnTheRailWhileTheServerOffersAPageAndOpensMore() {
+        val reads = ListedReads(listOf(title))
+        var active by mutableStateOf(false)
+        var opens by mutableStateOf(true)
+        val openMore: () -> Unit = { moreOpened++ }
+        compose.setContent {
+            CompositionLocalProvider(LocalAddonReads provides reads, LocalAddonMore provides (if (opens) openMore else null)) {
+                ChinoTvTheme {
+                    TvSideRail(activeType = null, onHome = {}, onMovies = {}, onSeries = {}, onSettings = {}, onZap = {}, onWatchlist = {}, moreActive = active)
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertEquals("no page offered: no more", 0, compose.onAllNodesWithContentDescription(MORE).fetchSemanticsNodes().size)
+        setList(reads, listOf(title, discover), ListKnown.Answered)
+        compose.onNodeWithContentDescription(MORE).assertExists()
+        assertFalse("more is not current where neither it nor a page shows", moreCurrent())
+        // Home is where you are, not more.
+        assertEquals(true, compose.onNodeWithContentDescription("Home").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+        compose.onNodeWithContentDescription(MORE).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, moreOpened)
+        // More, or one of the pages, shows: more is current, Home is not.
+        active = true
+        compose.waitForIdle()
+        assertTrue(moreCurrent())
+        assertEquals(false, compose.onNodeWithContentDescription("Home").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+        // More sits over settings, at the rail's foot.
+        val moreAt = compose.onNodeWithContentDescription(MORE).fetchSemanticsNode().boundsInRoot
+        val settingsAt = compose.onNodeWithContentDescription("Settings").fetchSemanticsNode().boundsInRoot
+        val zapAt = compose.onNodeWithContentDescription("Zap").fetchSemanticsNode().boundsInRoot
+        assertTrue("more (${moreAt.bottom}) over settings (${settingsAt.top})", moreAt.bottom <= settingsAt.top)
+        assertTrue("more at the foot, not after Zap (${zapAt.bottom} to ${moreAt.top})", moreAt.top - zapAt.bottom > settingsAt.top - moreAt.bottom)
+        // The server can't be reached: no contribution, so no more.
+        setList(reads, emptyList(), ListKnown.Unreachable)
+        assertEquals(0, compose.onAllNodesWithContentDescription(MORE).fetchSemanticsNodes().size)
+        // Without a way to more, none.
+        setList(reads, listOf(discover), ListKnown.Answered)
+        compose.runOnIdle { opens = false }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithContentDescription(MORE).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun moreGoesBackOnceTheListIsKnownWithoutAPage() {
+        val reads = ListedReads(listOf(discover))
+        show(reads, "more")
+        // Still asked for: it stays.
+        setList(reads, emptyList(), ListKnown.Waiting)
+        assertEquals(0, backs)
+        setList(reads, listOf(title), ListKnown.Answered)
+        assertEquals(1, backs)
+        setList(reads, emptyList(), ListKnown.Off)
+        assertEquals("however often it is told", 1, backs)
+    }
+
+    @Test
+    fun aPageOfRowsStartsOnTheFirstCardDownMovesToTheNextRowAndBackComesToTheCardThatOpened() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(discover))
+        assertEquals(listOf("discover "), reads.asked.toList())
+        val heading = compose.onNodeWithText("requests · discover").fetchSemanticsNode()
+        assertTrue(SemanticsProperties.Heading in heading.config)
+        assertTrue("more is current while a page shows", moreCurrent())
+        assertFocusOn("the page", "Monkaa")
+        compose.onRoot().captureRoboImage("src/test/screenshots/addons_page_rows_focused.png", roborazziOptions = options)
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT", "Sintel")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN to the next row", "Spring")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last row", "Spring")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("Spring")), go.went.toList())
+        pressBack()
+        assertEquals(listOf("discover ", "discover "), reads.asked.toList())
+        assertFocusOn("back from the title", "Spring")
+    }
+
+    @Test
+    fun backToACardFarAlongItsRowScrollsTheRowToItAndGivesItTheFocus() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(discover))
+        repeat(7) { press(Key.DirectionRight) }
+        assertFocusOn("RIGHT to the row's last card", "Agent 327")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("Agent 327")), go.went.toList())
+        pressBack()
+        assertFocusOn("back from the title", "Agent 327")
+    }
+
+    @Test
+    fun backToTheCardThatOpenedWhereThePageStayedDrawnAWhileAfterTheOpen() {
+        lingers = true
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(discover))
+        press(Key.DirectionRight)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN to the next row", "Spring")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("Spring")), go.went.toList())
+        // The page still shows: the card keeps the focus, not given back yet.
+        assertFocusOn("the transition runs", "Spring")
+        overNow()
+        pressBack()
+        assertFocusOn("back from the title", "Spring")
+    }
+
+    @Test
+    fun backToTheRowThatOpenedWhereTheListStayedDrawnAWhileAfterTheOpen() {
+        lingers = true
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(asked))
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "Monkaa")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("monkaa")), go.went.toList())
+        overNow()
+        pressBack()
+        assertFocusOn("back from the title", "Monkaa")
+    }
+
+    @Test
+    fun aCardThatNamesAPageForOneThingOfTheAddonOpensItWithItsValues() {
+        val toPage = card("Glass Half", "2015", "teal", open = ContentOpen.Page("title", mapOf("id" to "7")))
+        val elsewhere = card("Hero", "2018", "red", open = ContentOpen.Page("gone", mapOf("id" to "8")))
+        val reads = ListedReads(all) { c, _ ->
+            if (c.key == "discover") ContentRead.Answered(ContributionContent.Rows(listOf(CardRow("new", listOf(toPage, elsewhere))), "")) else wingIt
+        }
+        show(reads, page(discover))
+        assertFocusOn("the page", "Glass Half")
+        press(Key.DirectionCenter)
+        assertEquals(page(title, mapOf("id" to "7")), go.went.single())
+        // The page for one thing, asked with the values that opened it.
+        assertEquals("title 7", reads.asked.last())
+        assertFocusOn("the page for one thing", "request")
+        pressBack()
+        assertFocusOn("back", "Glass Half")
+        // A card of a page the list doesn't name opens nothing.
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT", "Hero")
+        press(Key.DirectionCenter)
+        assertEquals(1, go.went.size)
+    }
+
+    @Test
+    fun aListPageStartsOnItsFirstRowOkOpensAndBackComesToTheRow() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(asked))
+        compose.onNodeWithText("requests · requests").assertExists()
+        assertFocusOn("the list", "Wing It!")
+        compose.onRoot().captureRoboImage("src/test/screenshots/addons_page_list_focused.png", roborazziOptions = options)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "Monkaa")
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN to the last row", "Hero")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last row", "Hero")
+        press(Key.DirectionUp)
+        press(Key.DirectionUp)
+        assertFocusOn("UP", "Monkaa")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("monkaa")), go.went.toList())
+        pressBack()
+        assertFocusOn("back from the title", "Monkaa")
+    }
+
+    @Test
+    fun backToAPageWhoseRowThatOpenedIsGoneComesToThePagesFirst() {
+        var items = ITEMS
+        val reads = ListedReads(all) { c, _ ->
+            if (c.key == "requests") ContentRead.Answered(ContributionContent.ListOf(items, "")) else answers(c)
+        }
+        show(reads, page(asked))
+        repeat(2) { press(Key.DirectionDown) }
+        assertFocusOn("DOWN to the third row", "Sintel")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("sintel")), go.went.toList())
+        // Asked again on the way back, the list no longer has the row.
+        items = ITEMS.take(2)
+        pressBack()
+        assertFocusOn("back, the row gone", "Wing It!")
+    }
+
+    @Test
+    fun aPageForOneThingStartsOnItsFirstActionAndHasNoHeadingOfItsOwn() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(title, mapOf("id" to "7", "kind" to "movie")))
+        assertEquals("asked with the values that opened it", listOf("title 7, movie"), reads.asked.toList())
+        assertEquals("named by what it shows", 0, compose.onAllNodesWithText("requests · ", substring = true).fetchSemanticsNodes().size)
+        assertTrue(moreCurrent())
+        compose.onNode(hasText("request") and isFocused()).assertExists()
+        compose.onRoot().captureRoboImage("src/test/screenshots/addons_page_detail_focused.png", roborazziOptions = options)
+        press(Key.DirectionDown)
+        val now = focused()
+        assertTrue("DOWN to its section: the focus is on \"$now\"", WING_IT.sections.single().items.any { now.contains(it.title) })
+    }
+
+    @Test
+    fun aPageForOneThingWithoutAnActionStartsOnItsFirstCard() {
+        val reads = ListedReads(all) { _, _ -> ContentRead.Answered(ContributionContent.OneThing(WING_IT.copy(actions = emptyList()))) }
+        show(reads, page(title, mapOf("id" to "7")))
+        assertFocusOn("the page", "Hero")
+    }
+
+    @Test
+    fun aPageWithNothingInItSaysSoAndTheFocusIsOnMore() {
+        val reads = ListedReads(all) { _, _ -> ContentRead.Answered(ContributionContent.Rows(emptyList(), "Nobody has asked for a title yet.")) }
+        show(reads, page(discover))
+        compose.onNodeWithText(NOTHING_HERE_YET).assertExists()
+        assertFocusOn("nothing to take it", MORE)
+    }
+
+    @Test
+    fun aPageWaitsForTheListThenShowsBlocksAndCouldntLoadWhereTheListCouldntBeRead() {
+        val reads = ListedReads(emptyList(), ListKnown.Waiting) { c, _ -> answers(c) }
+        show(reads, page(discover))
+        advance(399)
+        assertEquals("nothing for 0.4 seconds", 0, compose.onAllNodesWithContentDescription(LOADING_NAME).fetchSemanticsNodes().size)
+        advance(1)
+        compose.onNodeWithContentDescription(LOADING_NAME).assertExists()
+        setList(reads, emptyList(), ListKnown.Unreachable)
+        compose.onNodeWithText(COULDNT_LOAD_PAGE).assertExists()
+        compose.onNodeWithText("Can't reach the server.").assertExists()
+        compose.onNode(hasText(TRY_AGAIN) and isFocused()).assertExists()
+        press(Key.DirectionCenter)
+        assertEquals("try again asks for the list again", 1, reads.listAskedAgain)
+        setList(reads, emptyList(), ListKnown.Failed(429))
+        compose.onNodeWithText("The server is busy.").assertExists()
+        setList(reads, emptyList(), ListKnown.Failed(503))
+        compose.onNodeWithText("The server ran into a problem.").assertExists()
+        setList(reads, emptyList(), ListKnown.Failed(400))
+        compose.onNodeWithText("The server didn't accept the request. Check for an app update.").assertExists()
+        assertEquals(listOf<String>(), reads.asked.toList())
+        // The list answers with the page: it is asked for and drawn.
+        setList(reads, all, ListKnown.Answered)
+        assertEquals(listOf("discover "), reads.asked.toList())
+        assertFocusOn("the page", "Monkaa")
+        assertEquals(0, backs)
+    }
+
+    @Test
+    fun aPageTheListNoLongerNamesGoesBackOnceAndTheListIsAskedAgain() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, "more")
+        press(Key.DirectionCenter)
+        assertEquals(page(discover), stack.last())
+        setList(reads, listOf(asked, title), ListKnown.Answered)
+        assertEquals(1, backs)
+        assertEquals(1, reads.listAskedAgain)
+        assertEquals("more", stack.last())
+        assertFocusOn("back on more, the page gone", "requests · requests")
+    }
+
+    @Test
+    fun aPageWhoseReadAnswersItIsGoneGoesBackOnceAndTheListIsAskedAgain() {
+        val reads = ListedReads(all) { c, _ -> if (c.key == "discover") ContentRead.Failed(404) else answers(c) }
+        show(reads, "more")
+        press(Key.DirectionCenter)
+        assertEquals(1, backs)
+        assertEquals(1, reads.listAskedAgain)
+        assertEquals("more", stack.last())
+    }
+
+    private companion object {
+        val options = RoborazziOptions(
+            compareOptions = RoborazziOptions.CompareOptions(
+                imageComparator = SimpleImageComparator(maxDistance = 0.02f),
+                resultValidator = { it.pixelDifferences <= it.pixelCount * 0.005 },
+            ),
+        )
+    }
+}

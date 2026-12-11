@@ -519,9 +519,33 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
     /** The requester of the item [key], to put on the item. */
     fun requester(key: String): FocusRequester = items.getOrPut(key) { FocusRequester() }
 
+    // The item that opened something while the screen still shows: the
+    // navigation keeps the screen drawn a while after an open, and the item
+    // takes the focus back only when the screen shows again (a new showing,
+    // a new ReturnFocus), not before it has left.
+    private var leaving: String? = null
+
     /** The item [key] opens something: the focus comes back to it. */
     fun opens(key: String) {
+        leaving = key
         opened.value = key
+    }
+
+    /** The focus is to go to the item [key] once it is drawn anew, in this
+     *  showing: a card the screen draws again elsewhere ([openedBy]). */
+    fun returnsTo(key: String) {
+        leaving = null
+        opened.value = key
+    }
+
+    /** The key of the item that took the focus last ([sawFocus]); null for
+     *  none yet. */
+    var lastFocused: String? = null
+        private set
+
+    /** The item [key] took the focus. */
+    fun sawFocus(key: String) {
+        lastFocused = key
     }
 
     /** The screen comes back from what one of its items opened, the focus
@@ -529,19 +553,30 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
     val pending: Boolean get() = opened.value != null
 
     /** The key of the item whose open the screen comes back from, the focus
-     *  not given back to it yet; null for none. An item drawn only once its
-     *  content is answered gives it back itself ([restore]) when it shows. */
-    val openedBy: String? get() = opened.value
+     *  not given back to it yet; null for none, and while the screen that
+     *  opened it still shows. An item drawn only once its content is
+     *  answered gives it back itself ([restore]) when it shows. */
+    val openedBy: String? get() = opened.value?.takeIf { it != leaving }
 
     /** Gives the focus back to the item that opened what the screen comes
      *  back from, where it is still there - a few frames for a list to
-     *  place it; true when it has it. */
+     *  place it; true when it has it. Where the item is gone its requester
+     *  is on nothing, and asking it takes nothing: false, so the screen
+     *  gives the focus elsewhere. */
     suspend fun restore(): Boolean {
         val key = opened.value ?: return false
         opened.value = null
-        return requestSoon(items.getOrPut(key) { FocusRequester() })
+        val item = items.getOrPut(key) { FocusRequester() }
+        repeat(RESTORE_FRAMES) {
+            if (runCatching { item.requestFocus(FocusDirection.Enter) }.getOrDefault(false)) return true
+            withFrameNanos { }
+        }
+        return false
     }
 }
+
+/** Frames [ReturnFocus.restore] gives an item to be placed. */
+private const val RESTORE_FRAMES = 4
 
 /** A screen's [ReturnFocus], saved with the screen. */
 @Composable

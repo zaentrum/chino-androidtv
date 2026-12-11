@@ -68,6 +68,9 @@ import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.episodeCode
+import cloud.nalet.chino.tv.ui.addons.LocalAddonMore
+import cloud.nalet.chino.tv.ui.addons.MORE
+import cloud.nalet.chino.tv.ui.addons.morePagesOffered
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -100,6 +103,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.composables.icons.lucide.Bookmark
 import com.composables.icons.lucide.ChevronRight
+import com.composables.icons.lucide.Ellipsis
 import com.composables.icons.lucide.Film
 import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Info
@@ -547,10 +551,12 @@ private const val HERO_DETAILS = "hero/details"
 /* ────────────────────────────  SideRail + TopBar  ────────────────────────── */
 
 /** Vertical nav rail — `>c` brand mark up top, House / Film / Tv stacked
- *  in the middle, Settings pinned at bottom. Mirrors chino-mobile's
- *  SideRail composable so the two clients have visual parity on the same
- *  form factor. Rail items use tv-material3 Button so DPAD focus picks up
- *  the scale + outline focused state for free. */
+ *  in the middle, Settings pinned at bottom, with **more** over it while
+ *  the server offers an addon's page (docs/chino, addons in the apps,
+ *  19.5.5). Mirrors chino-mobile's SideRail composable so the two clients
+ *  have visual parity on the same form factor. Rail items use tv-material3
+ *  Button so DPAD focus picks up the scale + outline focused state for
+ *  free. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvSideRail(
@@ -566,6 +572,8 @@ internal fun TvSideRail(
     zapActive: Boolean = false,
     onWatchlist: () -> Unit,
     watchlistActive: Boolean = false,
+    /** **more** or one of an addon's pages shows: **more** is current. */
+    moreActive: Boolean = false,
     /** On the item of the screen you are on: where focus coming into the
      *  rail lands - LEFT from the content - and what a screen opened from the
      *  rail gives the focus to. */
@@ -573,8 +581,13 @@ internal fun TvSideRail(
 ) {
     // Home is where you are only where no other item is: not in Settings,
     // Zap or the Watchlist, which pass no type either.
-    val homeActive = activeType == null && !settingsActive && !zapActive && !watchlistActive
-    val anyActive = homeActive || activeType == "movie" || activeType == "series" || settingsActive || zapActive || watchlistActive
+    // **more** is on the rail while the server offers a page and the app
+    // has a way to it; current while it or a page shows.
+    val onMore = LocalAddonMore.current
+    val moreShown = onMore != null && morePagesOffered()
+    val moreCurrent = moreActive && moreShown
+    val homeActive = activeType == null && !settingsActive && !zapActive && !watchlistActive && !moreActive
+    val anyActive = homeActive || activeType == "movie" || activeType == "series" || settingsActive || zapActive || watchlistActive || moreCurrent
     // Flat canvas rail (#0D1117) with a 1dp #30363D right-edge divider and a
     // logo-cell bottom divider — the chino-web / mobile SideRail (NOT an
     // elevated #161B22 surface). 80dp wide incl. the divider, at the
@@ -617,7 +630,19 @@ internal fun TvSideRail(
                 TvRailButton(icon = Lucide.Bookmark, label = "Watchlist", isActive = watchlistActive, onClick = onWatchlist, focusRequester = activeFocus.takeIf { watchlistActive })
                 TvRailButton(icon = Lucide.Zap, label = "Zap", isActive = zapActive, onClick = onZap, focusRequester = activeFocus.takeIf { zapActive })
             }
-            Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (moreShown && onMore != null) {
+                    TvRailButton(
+                        icon = Lucide.Ellipsis,
+                        label = MORE,
+                        isActive = moreCurrent,
+                        onClick = onMore,
+                        focusRequester = activeFocus.takeIf { moreCurrent },
+                    )
+                }
                 TvRailButton(icon = Lucide.Settings, label = "Settings", isActive = settingsActive, onClick = onSettings, focusRequester = activeFocus.takeIf { settingsActive })
             }
         }
