@@ -107,6 +107,14 @@ import cloud.nalet.chino.tv.ui.theme.runToScreenEnd
 import cloud.nalet.chino.tv.ui.theme.ChinoSurfaceHi
 import cloud.nalet.chino.tv.ui.theme.Shell
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalDensity
+import cloud.nalet.chino.tv.data.addons.sectionTitleId
+import cloud.nalet.chino.tv.ui.addons.SECTION_RETURN
+import cloud.nalet.chino.tv.ui.addons.TitleSections
+import cloud.nalet.chino.tv.ui.addons.TrailingFacts
+import cloud.nalet.chino.tv.ui.addons.factsComeAlong
+import cloud.nalet.chino.tv.ui.addons.rememberTitleSections
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -280,11 +288,25 @@ private fun DetailContent(
     // episode entry lands on leaves the focus where it was.
     val back = rememberReturnFocus()
     val returning = remember { back.pending }
-    LaunchedEffect(Unit) { back.restore() }
+    // A section's card gives the focus back itself, once its section is
+    // answered again and shows (TitleSections).
+    LaunchedEffect(Unit) { if (back.openedBy?.startsWith("$SECTION_RETURN/") != true) back.restore() }
+    // The sections of the server's addons (docs/chino, addons in the apps,
+    // 19.5.2): asked once the page's own parts show - the page is Ready with
+    // them - for the title, or an episode's show; after more like this, or
+    // last on the page.
+    val sections = rememberTitleSections(sectionTitleId(s.item.kind, s.item.parentId, s.item.id))
+    val sectionsHaveRow = sections.any { it.isRow }
+    val trailingFacts = remember { TrailingFacts() }
+    // How tall a part of the page may be and still come into view whole: the
+    // screen, less the gutter kept clear of its bottom edge.
+    var pageHeight by remember { mutableIntStateOf(0) }
+    val room = with(LocalDensity.current) { pageHeight.toDp() } - Shell.Gutter
     // DOWN from a starring card goes to the row below the credits' own, the
-    // first of what follows them: the episodes, else more like this.
+    // first of what follows them: the episodes, else more like this, else an
+    // addon's row of cards.
     val afterCredits = remember { FocusRequester() }
-    val followsCredits = s.seasons.isNotEmpty() || s.similar.isNotEmpty()
+    val followsCredits = s.seasons.isNotEmpty() || s.similar.isNotEmpty() || sectionsHaveRow
     // The page's top - the title, its year and meta, the poster's top -
     // comes back into view with the focus on its first row, play and the
     // others: back UP from the credits or the episodes, and UP there.
@@ -293,7 +315,10 @@ private fun DetailContent(
         modifier = Modifier
             .fillMaxSize()
             .background(ChinoBg)
-            .onGloballyPositioned { pageTop = it.boundsInWindow().top },
+            .onGloballyPositioned {
+                pageTop = it.boundsInWindow().top
+                pageHeight = it.size.height
+            },
     ) {
         // The still from the screen's top edge, out to its left and right
         // edges, as chino-web's backdrop; what sits on it keeps the shell's
@@ -432,6 +457,10 @@ private fun DetailContent(
             // Writers, Music, …), as chino-web's detail page lists them. Every
             // name is a DPAD focus target so the credits are remote-navigable;
             // hidden when chino-api hasn't populated cast for the item.
+            // The facts of an addon's sections after its last row of cards -
+            // or after the page's own rows - come into view with the rows
+            // before them.
+            Column(Modifier.factsComeAlong(trailingFacts, room)) {
             CreditsSection(
                 cast = s.item.cast,
                 onPersonSelected = onPersonSelected,
@@ -441,7 +470,7 @@ private fun DetailContent(
             // Episodes block — only rendered for series with at least one
             // season. Sits below the action row inside the scrollable column
             // so the user can DPAD_DOWN past the buttons into the list.
-            if (followsCredits) Column(Modifier.focusRequester(afterCredits).focusGroup()) {
+            Column(if (followsCredits) Modifier.focusRequester(afterCredits).focusGroup() else Modifier) {
             if (s.seasons.isNotEmpty()) {
                 EpisodesBlock(
                     seasons = s.seasons,
@@ -468,7 +497,22 @@ private fun DetailContent(
                     watchlist = watchlist,
                     onSelect = onSimilarSelected,
                     back = back,
+                    // The page's last row, where no addon's row follows it.
+                    lastRow = !sectionsHaveRow,
                 )
+            }
+            // An addon's sections: the focus moves down into a section of
+            // cards, as into more like this; facts take no focus.
+            RowToScreenEdge {
+                TitleSections(
+                    sections = sections,
+                    trailing = trailingFacts,
+                    room = room,
+                    back = back,
+                    end = 32.dp,
+                    runOn = RowRun,
+                )
+            }
             }
             }
         }
@@ -1364,6 +1408,8 @@ private fun MoreLikeThisSection(
     onSelect: (String) -> Unit,
     /** Where the focus comes back to: the card that opened a title. */
     back: ReturnFocus? = null,
+    /** The page's last row: DOWN stays on it. */
+    lastRow: Boolean = true,
 ) {
     Column(
         modifier = Modifier.padding(top = 40.dp),
@@ -1389,6 +1435,7 @@ private fun MoreLikeThisSection(
                     saved = entry.id in watchlist,
                     onClick = { back?.opens(key); onSelect(entry.id) },
                     modifier = back?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier,
+                    lastRow = lastRow,
                 )
             }
         }
@@ -1401,13 +1448,21 @@ private fun MoreLikeThisSection(
  *  watched check top-right. */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
-private fun SimilarCard(item: Item, posterUrl: String, saved: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun SimilarCard(
+    item: Item,
+    posterUrl: String,
+    saved: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    lastRow: Boolean = true,
+) {
     val focus = rememberItemFocus()
     ChinoCard(
         onClick = onClick,
         // The page's last row: DOWN stays on it, never sideways onto a
-        // taller card beside it.
-        modifier = modifier.focusProperties { down = FocusRequester.Cancel }.width(180.dp),
+        // taller card beside it. Where an addon's row follows, DOWN goes
+        // into it.
+        modifier = modifier.then(if (lastRow) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier).width(180.dp),
         focus = focus,
     ) {
         Column(modifier = Modifier.background(ChinoSurface)) {

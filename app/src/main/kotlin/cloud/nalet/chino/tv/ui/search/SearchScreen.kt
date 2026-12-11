@@ -89,6 +89,26 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import cloud.nalet.chino.tv.ui.theme.WatchedMark
 import cloud.nalet.chino.tv.ui.theme.WatchlistMark
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import cloud.nalet.chino.tv.data.addons.GROUP_AFTER_KEY_MS
+import cloud.nalet.chino.tv.data.addons.GROUP_WITHIN_MS
+import cloud.nalet.chino.tv.data.addons.Timers
+import cloud.nalet.chino.tv.ui.addons.AddonSearchGroup
+import cloud.nalet.chino.tv.ui.addons.SEARCH_POSTERS_IN_LINE
+import cloud.nalet.chino.tv.ui.addons.SaidPolitely
+import cloud.nalet.chino.tv.ui.addons.SearchGroupNow
+import cloud.nalet.chino.tv.ui.addons.SearchPosterGap
+import cloud.nalet.chino.tv.ui.addons.rememberSearchGroups
+import cloud.nalet.chino.tv.ui.theme.ReturnFocus
+import cloud.nalet.chino.tv.ui.theme.rememberReturnFocus
+import cloud.nalet.chino.tv.ui.theme.requestSoon
+import kotlinx.coroutines.delay
+
+/** Back from what a group's card opened, how long past a group's time the
+ *  field waits before it takes the focus where no card did. */
+private const val RETURN_SLACK_MS = 500L
 
 @Composable
 fun SearchScreen(
@@ -110,9 +130,11 @@ fun SearchScreen(
     val watchlist by viewModel.watchlist.collectAsState()
     val emptySlot by viewModel.emptySlot.collectAsState()
     val slotActionStates by viewModel.slotActionStates.collectAsState()
+    val searchedFor by viewModel.searchedFor.collectAsState()
     SearchContent(
         query = q,
         state = state,
+        libraryDoneFor = searchedFor,
         watchlist = watchlist,
         emptySlot = emptySlot,
         slotActionStates = slotActionStates,
@@ -155,15 +177,40 @@ internal fun SearchContent(
     onAccountClick: () -> Unit = {},
     noticesBell: cloud.nalet.chino.tv.ui.notices.NoticesBell? = null,
     activeAccount: cloud.nalet.chino.tv.data.auth.Account? = null,
+    /** The words the library's search is done for: after it, a screen
+     *  reader hears the addons' groups. */
+    libraryDoneFor: String? = null,
+    /** The addons' groups' clock: a test's; the screen's own else. */
+    groupTimers: Timers? = null,
 ) {
     val q = query
+    // The groups of the server's addons for the same words (docs/chino,
+    // addons in the apps, 19.5.1): after the library's results, or under its
+    // message where it has none to show; never holding them back.
+    val groups = rememberSearchGroups(q, libraryDone = libraryDoneFor == q, timers = groupTimers)
+    // BACK from what a group's card opened gives the focus back to the card,
+    // once its group shows again; the field takes it only where no card is
+    // to have it back.
+    val back = rememberReturnFocus()
+    val returning = remember { back.pending }
+    val fieldFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        if (!returning) return@LaunchedEffect
+        // A group shows within its time or never.
+        delay(GROUP_AFTER_KEY_MS + GROUP_WITHIN_MS + RETURN_SLACK_MS)
+        if (back.pending) {
+            back.restore()
+            requestSoon(fieldFocus)
+        }
+    }
     // DOWN from the search field goes to the first row of what was found:
     // the first title, else the first of the cast & crew, who show after the
     // titles and at the top only where no title matched; with no match, the
-    // first of the addons' buttons under the message, if any; else nowhere.
-    // Only LEFT leaves the field for the rail (SearchInput). A requester on
-    // the first card or chip.
+    // first card of an addon's group, else the first of the addons' buttons
+    // under the message, if any; else nowhere. Only LEFT leaves the field for
+    // the rail (SearchInput). A requester on the first card or chip.
     val firstResultFocus = remember { FocusRequester() }
+    val firstGroupFocus = remember { FocusRequester() }
     val firstSlotFocus = remember { FocusRequester() }
     // Integrated into the app shell — rail + top bar — with the LIVE search
     // field hosted IN the top bar (web parity: the search input lives in the
@@ -191,9 +238,12 @@ internal fun SearchContent(
                             downTarget = when {
                                 state is SearchUiState.Results && (state.people.isNotEmpty() || state.items.isNotEmpty()) ->
                                     firstResultFocus
+                                state !is SearchUiState.Results && groups.groups.isNotEmpty() -> firstGroupFocus
                                 state == SearchUiState.NoMatches && emptySlot.isNotEmpty() -> firstSlotFocus
                                 else -> null
                             },
+                            focusRequester = fieldFocus,
+                            focusFirst = !returning,
                         )
                     },
                 )
@@ -201,41 +251,60 @@ internal fun SearchContent(
                 // run on to the screen's right and bottom edges, their end
                 // and bottom gutter inside them (ResultsGrid), the messages
                 // keep it on every side (SearchMessage).
-                Column(modifier = Modifier.fillMaxSize().padding(start = Shell.Gutter, top = Shell.Gutter)) {
-                    when (val s = state) {
-                        SearchUiState.Empty -> SearchMessage(
-                            headline = "Search the library",
-                            hint = "Type a movie or show title to look it up.",
-                        )
-                        SearchUiState.Searching -> SearchMessage(headline = "Searching for “$q”…")
-                        SearchUiState.NoMatches -> SearchMessage(headline = "No results for “$q”") {
-                            // The search.empty slot: what addons offer
-                            // instead, as native buttons. An empty slot (a
-                            // server with no addon) shows nothing.
-                            if (emptySlot.isNotEmpty()) {
-                                SlotButtons(
-                                    buttons = emptySlot,
-                                    actionStates = slotActionStates,
-                                    onAction = onSlotAction,
-                                    firstFocus = firstSlotFocus,
-                                    modifier = Modifier.padding(top = 16.dp),
-                                )
-                            }
+                Box(modifier = Modifier.fillMaxSize().padding(start = Shell.Gutter, top = Shell.Gutter)) {
+                    // The search.empty slot: what addons offer instead, as
+                    // native buttons, under "no results" and after the
+                    // addons' groups. An empty slot (a server with no addon)
+                    // shows nothing.
+                    val slotButtons: @Composable () -> Unit = {
+                        if (state == SearchUiState.NoMatches && emptySlot.isNotEmpty()) {
+                            SlotButtons(
+                                buttons = emptySlot,
+                                actionStates = slotActionStates,
+                                onAction = onSlotAction,
+                                firstFocus = firstSlotFocus,
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
                         }
-                        is SearchUiState.Error -> SearchMessage(
-                            headline = "Search failed",
-                            hint = s.message,
-                            isError = true,
-                        )
-                        is SearchUiState.Results -> ResultsGrid(
-                            s = s,
+                    }
+                    val message: Triple<String, String?, Boolean>? = when (val s = state) {
+                        SearchUiState.Empty -> Triple("Search the library", "Type a movie or show title to look it up.", false)
+                        SearchUiState.Searching -> Triple("Searching for “$q”…", null, false)
+                        SearchUiState.NoMatches -> Triple("No results for “$q”", null, false)
+                        is SearchUiState.Error -> Triple("Search failed", s.message, true)
+                        is SearchUiState.Results -> null
+                    }
+                    when {
+                        state is SearchUiState.Results -> ResultsGrid(
+                            s = state,
                             watchlist = watchlist,
                             query = q,
                             onItemSelected = onItemSelected,
                             onPersonSelected = onPersonSelected,
                             firstCardFocus = firstResultFocus,
+                            groups = groups.groups,
+                            back = back,
+                        )
+                        message != null && groups.groups.isNotEmpty() -> GroupsUnderMessage(
+                            headline = message.first,
+                            hint = message.second,
+                            isError = message.third,
+                            groups = groups.groups,
+                            back = back,
+                            firstGroupFocus = firstGroupFocus,
+                            buttonsBelow = state == SearchUiState.NoMatches && emptySlot.isNotEmpty(),
+                            below = slotButtons,
+                        )
+                        message != null -> SearchMessage(
+                            headline = message.first,
+                            hint = message.second,
+                            isError = message.third,
+                            below = slotButtons,
                         )
                     }
+                    // Said after the library's results, as the groups are
+                    // answered.
+                    SaidPolitely(groups.said)
                 }
             }
         }
@@ -243,13 +312,20 @@ internal fun SearchContent(
 }
 
 @Composable
-private fun SearchInput(query: String, onChange: (String) -> Unit, downTarget: FocusRequester? = null) {
+private fun SearchInput(
+    query: String,
+    onChange: (String) -> Unit,
+    downTarget: FocusRequester? = null,
+    focusRequester: FocusRequester = remember { FocusRequester() },
+    /** The field takes the focus as the screen opens - not where it comes
+     *  back to a card that opened something. */
+    focusFirst: Boolean = true,
+) {
     // BasicTextField + a styled wrapper Box gives us full control of the
     // focus border (Compose for TV's TextField is still alpha and doesn't
     // size cleanly on a 1920x1080 surface). Raw hex matches the sibling
     // LibraryScreen chrome; leading Lucide.Search mirrors mobile/web.
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    LaunchedEffect(Unit) { if (focusFirst) runCatching { focusRequester.requestFocus() } }
     // The field takes the focus style as a row does: its frame follows the
     // text field's focus.
     val focus = rememberItemFocus()
@@ -336,6 +412,10 @@ private fun ResultsGrid(
     onItemSelected: (String) -> Unit,
     onPersonSelected: (String) -> Unit,
     firstCardFocus: FocusRequester? = null,
+    /** The addons' groups that show, after the library's results. */
+    groups: List<SearchGroupNow> = emptyList(),
+    /** Where the focus comes back to: a group's card that opened a title. */
+    back: ReturnFocus? = null,
 ) {
     val count = s.items.size
     // The titles first, then the cast & crew (9.C16): DOWN from the search
@@ -343,13 +423,26 @@ private fun ResultsGrid(
     // stand at the top, and DOWN lands on the first person chip. The grid
     // hosts the people row as a full-span item, so the whole results view
     // scrolls as one and stays in a single DPAD focus flow: DOWN from the last
-    // row of titles to the row of people, UP from it back to the titles.
+    // row of titles to the row of people, UP from it back to the titles. The
+    // addons' groups follow, each a full-span item, the focus moving down
+    // into them and the results scrolling with it (figure 19.3).
     val hasPeople = s.people.isNotEmpty()
     val peopleFirst = count == 0
+    val grid = rememberLazyGridState()
+    // Back from what a group's card opened: the grid scrolled to the group,
+    // which gives the focus back to its card once it is drawn.
+    val returnTo = back?.openedBy?.let { key -> groups.indexOfFirst { key.startsWith("${it.returnKey}/") } } ?: -1
+    if (returnTo >= 0) {
+        LaunchedEffect(returnTo) {
+            val before = (if (hasPeople) 1 else 0) + 1 + (if (count == 0) 1 else 0) + count
+            grid.scrollToItem(before + returnTo)
+        }
+    }
     LazyVerticalGrid(
-        columns = GridCells.Fixed(6),
+        state = grid,
+        columns = GridCells.Fixed(SEARCH_POSTERS_IN_LINE),
         modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(20.dp),
+        horizontalArrangement = Arrangement.spacedBy(SearchPosterGap),
         verticalArrangement = Arrangement.spacedBy(24.dp),
         contentPadding = PaddingValues(end = Shell.Gutter, bottom = Shell.Gutter),
     ) {
@@ -398,6 +491,64 @@ private fun ResultsGrid(
             )
         }
         if (hasPeople && !peopleFirst) peopleRow()
+        groups.forEachIndexed { i, group ->
+            item(key = "addon-group ${group.key}", span = { GridItemSpan(maxLineSpan) }) {
+                AddonSearchGroup(
+                    group,
+                    modifier = Modifier.padding(top = 8.dp),
+                    back = back,
+                    lastRow = i == groups.lastIndex,
+                    runOn = Shell.Gutter,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The library's message - searching, nothing found, failed - with the
+ * addons' groups that show under it, top to bottom: the groups before an
+ * addon's buttons ([below]). DOWN from the search field lands on the first
+ * group's first card ([firstGroupFocus]).
+ */
+@Composable
+private fun GroupsUnderMessage(
+    headline: String,
+    hint: String?,
+    isError: Boolean,
+    groups: List<SearchGroupNow>,
+    back: ReturnFocus,
+    firstGroupFocus: FocusRequester,
+    /** An addon's buttons stand under the groups: the last group is not the
+     *  screen's last row. */
+    buttonsBelow: Boolean,
+    below: @Composable () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(end = Shell.Gutter, bottom = Shell.Gutter),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = headline,
+            color = if (isError) MaterialTheme.colorScheme.error else ChinoFg,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        hint?.let { Text(text = it, color = ChinoMuted, fontSize = 16.sp) }
+        groups.forEachIndexed { i, group ->
+            AddonSearchGroup(
+                group,
+                modifier = Modifier.padding(top = 16.dp),
+                back = back,
+                first = firstGroupFocus.takeIf { i == 0 },
+                lastRow = i == groups.lastIndex && !buttonsBelow,
+                runOn = Shell.Gutter,
+            )
+        }
+        below()
     }
 }
 

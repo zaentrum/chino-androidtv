@@ -53,6 +53,7 @@ import cloud.nalet.chino.tv.ui.theme.ChinoMuted
 import cloud.nalet.chino.tv.ui.theme.ChinoSurface
 import cloud.nalet.chino.tv.ui.theme.ChinoText
 import cloud.nalet.chino.tv.ui.theme.FocusKind
+import cloud.nalet.chino.tv.ui.theme.ReturnFocus
 import cloud.nalet.chino.tv.ui.theme.focusStyle
 import cloud.nalet.chino.tv.ui.theme.rememberItemFocus
 import java.util.TimeZone
@@ -75,7 +76,7 @@ fun factValue(fact: Fact, now: Long, zone: TimeZone = TimeZone.getDefault()): St
 
 /** `cards`: one line of up to 20 cards, scrolling sideways, under the
  *  heading that names the addon - a group in search, a section on a title's
- *  page. */
+ *  page - drawn as [line] says ([AddonCardLine]). */
 @Composable
 fun CardsTemplate(
     addonTitle: String,
@@ -87,12 +88,37 @@ fun CardsTemplate(
     headingStyle: TextStyle = MaterialTheme.typography.titleLarge,
     first: FocusRequester? = null,
     end: Dp = 0.dp,
+    line: CardLine = CardLine(),
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         AddonHeading(addonTitle, title, style = headingStyle)
-        AddonCardLine(items, origin, onOpen, first = first, end = end)
+        AddonCardLine(
+            items,
+            origin,
+            onOpen,
+            first = first,
+            end = end,
+            cardWidth = line.cardWidth,
+            gap = line.gap,
+            lastRow = line.lastRow,
+            back = line.back,
+            backKey = line.backKey,
+            runOn = line.runOn,
+        )
     }
 }
+
+/** How a slot draws a line of cards ([AddonCardLine]): the cards' width and
+ *  the room between them, whether it is the page's last row, the card the
+ *  focus comes back to, and how far it runs on to the screen's edge. */
+data class CardLine(
+    val cardWidth: Dp = AddonCardWidth,
+    val gap: Dp = ChinoFocus.Room,
+    val lastRow: Boolean = false,
+    val back: ReturnFocus? = null,
+    val backKey: String = "",
+    val runOn: Dp = 0.dp,
+)
 
 /** `facts`: a label and a value under it, fact beside fact as figure 19.6
  *  draws them on a TV, on to the next line where they don't fit. Facts take

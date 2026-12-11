@@ -528,6 +528,11 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
      *  not given back to it yet ([restore]). */
     val pending: Boolean get() = opened.value != null
 
+    /** The key of the item whose open the screen comes back from, the focus
+     *  not given back to it yet; null for none. An item drawn only once its
+     *  content is answered gives it back itself ([restore]) when it shows. */
+    val openedBy: String? get() = opened.value
+
     /** Gives the focus back to the item that opened what the screen comes
      *  back from, where it is still there - a few frames for a list to
      *  place it; true when it has it. */

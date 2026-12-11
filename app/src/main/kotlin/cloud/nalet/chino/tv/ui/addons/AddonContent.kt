@@ -11,8 +11,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.tv.material3.MaterialTheme
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -32,6 +34,7 @@ import cloud.nalet.chino.tv.data.addons.Template
 import cloud.nalet.chino.tv.data.addons.Timers
 import cloud.nalet.chino.tv.data.addons.contentPath
 import cloud.nalet.chino.tv.data.addons.keepReading
+import cloud.nalet.chino.tv.data.addons.reachableOpens
 import cloud.nalet.chino.tv.data.addons.readContent
 import cloud.nalet.chino.tv.data.serverOrigin
 import kotlinx.coroutines.CancellationException
@@ -210,7 +213,10 @@ fun AddonContent(
 /**
  * What [contribution]'s place shows ([shown]), drawn with its template, in
  * its state. [notice] stands under a page for one thing's addon name: the
- * banner of an action that failed.
+ * banner of an action that failed. With [opens], a card or a row opens where
+ * its open leads, and one whose open leads nowhere is drawn as one without
+ * an open; else [onOpen] hears every open. A line of cards is drawn as
+ * [line] says, its heading in [headingStyle].
  */
 @Composable
 fun AddonShown(
@@ -224,8 +230,12 @@ fun AddonShown(
     notice: (@Composable () -> Unit)? = null,
     first: FocusRequester? = null,
     end: Dp = 0.dp,
+    opens: AddonOpens? = null,
+    line: CardLine = CardLine(),
+    headingStyle: TextStyle = MaterialTheme.typography.titleLarge,
 ) {
     val origin = LocalAddonReads.current?.origin
+    val onOpen: OnOpen? = opens?.onOpen ?: onOpen
     Column(modifier = modifier) {
         when (val s = shown) {
             Shown.Nothing, Shown.Gone -> Unit
@@ -238,17 +248,24 @@ fun AddonShown(
             )
             is Shown.Empty -> AddonEmpty(s.sentence)
             is Shown.Failed -> AddonFailed(s.status, contribution.addonTitle, onRetry = onRetry)
-            is Shown.Drawn -> when (val content = s.content) {
+            is Shown.Drawn -> when (val content = opens?.let { o -> reachableOpens(s.content, o.leads) } ?: s.content) {
                 is ContributionContent.Cards -> CardsTemplate(
                     addonTitle = contribution.addonTitle,
                     title = contribution.title,
                     items = content.items,
                     origin = origin,
                     onOpen = onOpen,
+                    headingStyle = headingStyle,
                     first = first,
                     end = end,
+                    line = line,
                 )
-                is ContributionContent.Facts -> FactsTemplate(contribution.addonTitle, contribution.title, content.facts)
+                is ContributionContent.Facts -> FactsTemplate(
+                    contribution.addonTitle,
+                    contribution.title,
+                    content.facts,
+                    headingStyle = headingStyle,
+                )
                 is ContributionContent.Rows -> RowsTemplate(content.rows, origin, onOpen, first = first, end = end)
                 is ContributionContent.ListOf -> ListTemplate(content.items, origin, onOpen, onHold, first = first)
                 is ContributionContent.OneThing -> DetailTemplate(

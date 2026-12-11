@@ -21,12 +21,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -87,7 +89,9 @@ import cloud.nalet.chino.tv.ui.theme.ChinoSurface
 import cloud.nalet.chino.tv.ui.theme.ChinoSurfaceHi
 import cloud.nalet.chino.tv.ui.theme.ChinoText
 import cloud.nalet.chino.tv.ui.theme.ItemFocus
+import cloud.nalet.chino.tv.ui.theme.ReturnFocus
 import cloud.nalet.chino.tv.ui.theme.rememberItemFocus
+import cloud.nalet.chino.tv.ui.theme.runToScreenEnd
 import cloud.nalet.chino.tv.ui.theme.shelfPadding
 import cloud.nalet.chino.tv.ui.theme.shelfRoom
 import coil.compose.SubcomposeAsyncImage
@@ -290,6 +294,7 @@ fun AddonCard(
     onOpen: OnOpen?,
     modifier: Modifier = Modifier,
     focus: ItemFocus = rememberItemFocus(),
+    width: Dp = AddonCardWidth,
 ) {
     val open = card.open
     ChinoCard(
@@ -297,7 +302,7 @@ fun AddonCard(
         // Said as one: the card's own semantics - its focus, OK - keep, and
         // what it holds is said by the description alone.
         modifier = modifier
-            .width(AddonCardWidth)
+            .width(width)
             .semantics { contentDescription = cardSaid(card) },
         focus = focus,
     ) {
@@ -338,7 +343,15 @@ fun AddonCard(
  * One line of cards, scrolling sideways, as the library's shelves hold
  * them: up to 20, a card's room apart, with the room the focus style needs
  * round them ([shelfRoom]). [first] goes on the first card, where the focus
- * starts.
+ * starts. The cards are [cardWidth] wide, [gap] apart: in search, the
+ * library's posters' width and room. The line runs [runOn] past its place
+ * to the screen's edge, as the library's rows do ([runToScreenEnd]).
+ *
+ * On the page's [lastRow] DOWN stays where it is, never sideways onto a
+ * taller card beside it. With [back], a card that opens something is the
+ * one the focus comes back to, by its place in the line under [backKey]:
+ * once the line shows again - it is drawn only once its content is answered
+ * - it is scrolled to that card, which takes the focus.
  */
 @Composable
 fun AddonCardLine(
@@ -348,18 +361,47 @@ fun AddonCardLine(
     modifier: Modifier = Modifier,
     first: FocusRequester? = null,
     end: Dp = 0.dp,
+    cardWidth: Dp = AddonCardWidth,
+    gap: Dp = ChinoFocus.Room,
+    lastRow: Boolean = false,
+    back: ReturnFocus? = null,
+    backKey: String = "",
+    runOn: Dp = 0.dp,
 ) {
+    val line = rememberLazyListState()
+    // The card the focus comes back to, where it is one of this line's.
+    val returningTo = back?.openedBy
+        ?.takeIf { it.startsWith("$backKey/") }
+        ?.removePrefix("$backKey/")
+        ?.toIntOrNull()
+        ?.takeIf { it in items.indices }
+    if (back != null && returningTo != null) {
+        LaunchedEffect(returningTo) {
+            line.scrollToItem(returningTo)
+            back.restore()
+        }
+    }
     LazyRow(
-        modifier = modifier.shelfRoom().fillMaxWidth(),
-        contentPadding = shelfPadding(end = end, top = 12.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(ChinoFocus.Room),
+        state = line,
+        modifier = modifier
+            .then(if (runOn > 0.dp) Modifier.runToScreenEnd(runOn) else Modifier)
+            .shelfRoom()
+            .fillMaxWidth(),
+        contentPadding = shelfPadding(end = end + runOn, top = 12.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(gap),
     ) {
         itemsIndexed(items) { i, card ->
+            val key = "$backKey/$i"
+            val opens: OnOpen? = if (back == null) onOpen else onOpen?.let { go -> { open -> back.opens(key); go(open) } }
             AddonCard(
                 card,
                 origin,
-                onOpen,
-                modifier = if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier,
+                opens,
+                modifier = Modifier
+                    .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+                    .then(if (back != null) Modifier.focusRequester(back.requester(key)) else Modifier)
+                    .then(if (lastRow) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier),
+                width = cardWidth,
             )
         }
     }

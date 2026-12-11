@@ -33,6 +33,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import cloud.nalet.chino.tv.ui.addons.AddonReads
 import cloud.nalet.chino.tv.ui.addons.ContributionsReading
+import cloud.nalet.chino.tv.ui.addons.LocalAddonGo
 import cloud.nalet.chino.tv.ui.addons.LocalAddonReads
 import cloud.nalet.chino.tv.ui.addons.containerAddonReads
 import cloud.nalet.chino.tv.ui.auth.AuthViewModel
@@ -296,7 +297,13 @@ fun ChinoTvNavHost(container: AppContainer) {
         container.signInLapses.lapses.collect { goToSignIn() }
     }
 
-    CompositionLocalProvider(LocalSignIn provides goToSignIn, LocalAddonReads provides addonReads) {
+    // Where an addon's card goes: a library title's page.
+    val addonGo = remember(navController) { NavigationGo(navController) }
+    CompositionLocalProvider(
+        LocalSignIn provides goToSignIn,
+        LocalAddonReads provides addonReads,
+        LocalAddonGo provides addonGo,
+    ) {
         // Another account active - chosen, added, or the active one removed -
         // starts over, whichever screen changed it and even where that screen
         // is gone by then; and where the active account becomes unusable while

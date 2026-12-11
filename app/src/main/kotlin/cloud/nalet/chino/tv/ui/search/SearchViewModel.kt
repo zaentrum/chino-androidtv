@@ -88,6 +88,12 @@ class SearchViewModel(
 
     private var searchJob: Job? = null
 
+    private val _searchedFor = MutableStateFlow<String?>(null)
+    /** The words the library's search is done for - found, found nothing,
+     *  or failed - none while it searches: after it, a screen reader hears
+     *  the addons' groups (docs/chino, addons in the apps, 19.5.1). */
+    val searchedFor: StateFlow<String?> = _searchedFor.asStateFlow()
+
     /** The server's origin, which the slot's rows resolve against. */
     private val origin = serverOrigin(baseUrl)
 
@@ -108,6 +114,7 @@ class SearchViewModel(
 
     fun onQueryChange(q: String) {
         _query.value = q
+        _searchedFor.value = null
         // The slot's buttons belong to the query that found nothing.
         _emptySlot.value = emptyList()
         _slotActionStates.value = emptyMap()
@@ -148,6 +155,7 @@ class SearchViewModel(
                         streamToken = withContext(Dispatchers.IO) { streamTokens.valid() },
                     )
                 }
+                _searchedFor.value = q
                 // Nothing found: what addons offer instead, under "No
                 // results". The message shows at once; the buttons join it.
                 if (nothing) _emptySlot.value = emptySlotButtons(q)
@@ -156,6 +164,7 @@ class SearchViewModel(
                 throw e
             } catch (e: Exception) {
                 _state.value = SearchUiState.Error(e.message ?: e::class.java.simpleName)
+                _searchedFor.value = q
             }
         }
     }
