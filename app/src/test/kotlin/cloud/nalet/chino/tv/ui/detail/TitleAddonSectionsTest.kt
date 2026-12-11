@@ -9,6 +9,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsActions
@@ -32,6 +33,7 @@ import cloud.nalet.chino.tv.data.UserFlagsRepository
 import cloud.nalet.chino.tv.data.addons.ContentRead
 import cloud.nalet.chino.tv.data.addons.Contribution
 import cloud.nalet.chino.tv.data.addons.ContributionContent
+import cloud.nalet.chino.tv.data.addons.Fact
 import cloud.nalet.chino.tv.data.addons.Leads
 import cloud.nalet.chino.tv.data.addons.Slot
 import cloud.nalet.chino.tv.data.addons.Template
@@ -224,7 +226,13 @@ class TitleAddonSectionsTest {
     private val screen: Rect get() = compose.onRoot().fetchSemanticsNode().boundsInRoot
 
     private fun bounds(text: String): Rect =
-        compose.onNodeWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        unclipped(compose.onNodeWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNode())
+
+    /** Where [node] is, whether the page shows it or not: a node scrolled
+     *  out of the screen has no clipped bounds to tell by. */
+    private fun unclipped(node: SemanticsNode): Rect = Rect(node.positionInRoot, node.size.toSize())
+
+    private fun focusedBounds(): Rect = unclipped(compose.onNode(isFocused()).fetchSemanticsNode())
 
     private fun assertInView(what: String, r: Rect) =
         assertTrue("$what ($r) is not on the screen ($screen)", r.top >= screen.top && r.bottom <= screen.bottom)
@@ -250,7 +258,7 @@ class TitleAddonSectionsTest {
         assertFocusOn("DOWN from more like this", "Monkaa")
         // The facts came into view with the row after them.
         assertInView("the facts' heading", bounds("requests · this title"))
-        assertInView("the card focused", compose.onNode(isFocused()).fetchSemanticsNode().boundsInRoot)
+        assertInView("the card focused", focusedBounds())
         compose.onRoot().captureRoboImage("src/test/screenshots/addons_title_sections_row_focused.png", roborazziOptions = options)
         press(Key.DirectionRight)
         assertFocusOn("RIGHT along the row", "Sintel")
@@ -272,6 +280,72 @@ class TitleAddonSectionsTest {
         assertFocusOn("DOWN from more like this", "Monkaa")
         assertInView("the facts after the row", bounds("Anna"))
     }
+
+    @Test
+    fun theFactsAfterTheLastRowComeIntoViewWithItWhereTheyReachFarBelowIt() {
+        val after = contribution(Template.Facts, Slot.TitleSection, "after", "after the row")
+        // Facts that reach far below the row, still short enough to show with it.
+        val reads = ListedReads(listOf(row, after)) { c, _ ->
+            if (c.key == "after") ContentRead.Answered(ContributionContent.Facts(manyFacts(8))) else cardsRead
+        }
+        show(reads)
+        focusCard("Elephants Dream")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from more like this", "Monkaa")
+        assertInView("the card focused", focusedBounds())
+        assertInView("the facts' heading", bounds("requests · after the row"))
+        assertInView("the last fact", bounds("value number 8"))
+    }
+
+    @Test
+    fun upIntoARowFromTheRowBelowBringsTheFactsBeforeItIntoViewWithIt() {
+        val next = contribution(Template.Cards, Slot.TitleSection, "similar2", "more, not in the library")
+        show(answering(facts, row, next))
+        focusCard("Elephants Dream")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN into the first row", "Monkaa")
+        assertInView("the facts before it", bounds("requests · this title"))
+        press(Key.DirectionDown)
+        assertInView("the next row's card", focusedBounds())
+        assertTrue("the facts before the first row went off the top", bounds("requests · this title").bottom <= screen.top)
+        press(Key.DirectionUp)
+        assertFocusOn("UP into the first row", "Monkaa")
+        assertInView("the card focused", focusedBounds())
+        assertInView("the facts before it, with it", bounds("requests · this title"))
+    }
+
+    @Test
+    fun factsTallerThanTheScreenWithTheRowAfterThemLeaveTheScrollToTheCardFocused() {
+        val tall = contribution(Template.Facts, Slot.TitleSection, "tall", "a lot")
+        val reads = ListedReads(listOf(tall, row)) { c, _ ->
+            if (c.key == "tall") ContentRead.Answered(ContributionContent.Facts(manyFacts(60))) else cardsRead
+        }
+        show(reads)
+        focusCard("Elephants Dream")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from more like this", "Monkaa")
+        assertTrue("the facts and the row are taller than the screen", focusedBounds().bottom - bounds("requests · a lot").top > screen.height)
+        assertInView("the card focused", focusedBounds())
+    }
+
+    @Test
+    fun factsAfterTheLastRowTallerThanTheScreenLeaveTheScrollToTheCardFocused() {
+        val tall = contribution(Template.Facts, Slot.TitleSection, "tall", "a lot")
+        val reads = ListedReads(listOf(row, tall)) { c, _ ->
+            if (c.key == "tall") ContentRead.Answered(ContributionContent.Facts(manyFacts(60))) else cardsRead
+        }
+        show(reads)
+        focusCard("Elephants Dream")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from more like this", "Monkaa")
+        assertTrue("the row and the facts after it are taller than the screen", bounds("value number 60").bottom - focusedBounds().top > screen.height)
+        assertInView("the card focused", focusedBounds())
+        // The row comes up only as far as it needs, as a row does on a TV:
+        // more like this still shows above it.
+        assertTrue("more like this went off the top", unclipped(card("Elephants Dream").fetchSemanticsNode()).bottom > screen.top)
+    }
+
+    private fun manyFacts(n: Int) = (1..n).map { Fact("fact $it", "value number $it", "") }
 
     @Test
     fun withFactsAloneMoreLikeThisStaysThePagesLastRowAndTheFactsComeIntoViewWithIt() {
@@ -356,6 +430,7 @@ class TitleAddonSectionsTest {
         settle()
         assertFocusOn("BACK", "The Daily Dweebs")
     }
+
 
     private companion object {
         val options = RoborazziOptions(

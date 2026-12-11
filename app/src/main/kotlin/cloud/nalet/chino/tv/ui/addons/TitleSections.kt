@@ -3,17 +3,14 @@ package cloud.nalet.chino.tv.ui.addons
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.onFocusedBoundsChanged
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewResponder
+import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -30,7 +27,6 @@ import cloud.nalet.chino.tv.data.addons.sectionGroups
 import cloud.nalet.chino.tv.data.addons.sectionValues
 import cloud.nalet.chino.tv.data.addons.titleSectionsOf
 import cloud.nalet.chino.tv.ui.theme.ReturnFocus
-import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.min
 
@@ -156,56 +152,76 @@ private fun Section(s: SectionNow, line: CardLine = CardLine(), end: Dp = 0.dp) 
 }
 
 /**
- * What the modifier is on comes into view whole as the focus enters it -
- * the facts of a section with the row after them - where it is no taller
- * than [room]; a taller one leaves it to the item focused.
+ * What the modifier is on comes into view whole with an item in it that is
+ * brought into view - the facts of a section with the row after them, as
+ * the focus enters the row from above or below - where it is no taller
+ * than [room]; a taller one leaves it to the item.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.comesIntoViewWhole(room: Dp): Modifier {
-    val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
     val roomPx = with(LocalDensity.current) { room.toPx() }
-    val at = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val had = remember { booleanArrayOf(false) }
+    val whole = remember { WholeInView() }
+    whole.roomPx = roomPx
     return this
-        .bringIntoViewRequester(requester)
-        .onGloballyPositioned { at[0] = it }
-        .onFocusChanged { state ->
-            val entered = state.hasFocus && !had[0]
-            had[0] = state.hasFocus
-            val height = at[0]?.size?.height ?: return@onFocusChanged
-            if (entered && height <= roomPx) {
-                scope.launch { requester.bringIntoView() }
-            }
-        }
+        .onGloballyPositioned { whole.at = it }
+        .bringIntoViewResponder(whole)
+}
+
+/**
+ * Asks its parent to bring into view the whole of what it is on, in place
+ * of the item in it brought into view, where the whole fits in [roomPx]:
+ * the item's own request widened, so that nothing else asks the page to
+ * scroll and the two never pull it two ways.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private class WholeInView : BringIntoViewResponder {
+    var at: LayoutCoordinates? = null
+    var roomPx = 0f
+
+    override fun calculateRectForParent(localRect: Rect): Rect {
+        val height = at?.takeIf { it.isAttached }?.size?.height?.toFloat() ?: return localRect
+        if (height > roomPx) return localRect
+        return Rect(localRect.left, min(localRect.top, 0f), localRect.right, max(localRect.bottom, height))
+    }
+
+    // Nothing of its own scrolls.
+    override suspend fun bringChildIntoView(localRect: () -> Rect?) = Unit
 }
 
 /**
  * The facts after a title page's last row of cards ([trailing]) come into
- * view with the item focused in what the modifier is on - the rows before
- * them - where both fit in [room]: so they show with the last row, and with
- * any part of the page near enough to them.
+ * view with an item brought into view in what the modifier is on - the
+ * rows before them - where both fit in [room]: so they show with the last
+ * row, and with any part of the page near enough to them.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun Modifier.factsComeAlong(trailing: TrailingFacts, room: Dp): Modifier {
-    val requester = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
     val roomPx = with(LocalDensity.current) { room.toPx() }
-    // Where the modifier is, and the item focused last asked for.
-    val at = remember { arrayOfNulls<LayoutCoordinates>(2) }
+    val along = remember(trailing) { FactsAlong(trailing) }
+    along.roomPx = roomPx
     return this
-        .bringIntoViewRequester(requester)
-        .onGloballyPositioned { at[0] = it }
-        .onFocusedBoundsChanged { focused ->
-            val own = at[0]?.takeIf { it.isAttached } ?: return@onFocusedBoundsChanged
-            val facts = trailing.at?.takeIf { it.isAttached } ?: return@onFocusedBoundsChanged
-            if (focused == null || !focused.isAttached || focused === at[1]) return@onFocusedBoundsChanged
-            at[1] = focused
-            val a = own.localBoundingBoxOf(focused, clipBounds = false)
-            val b = own.localBoundingBoxOf(facts, clipBounds = false)
-            val both = Rect(min(a.left, b.left), min(a.top, b.top), max(a.right, b.right), max(a.bottom, b.bottom))
-            if (both.height <= roomPx) scope.launch { requester.bringIntoView(both) }
-        }
+        .onGloballyPositioned { along.at = it }
+        .bringIntoViewResponder(along)
+}
+
+/** Asks its parent to bring into view the item brought into view and the
+ *  [trailing] facts together, where both fit in [roomPx]; the item alone
+ *  where they don't, or where no facts follow the last row. */
+@OptIn(ExperimentalFoundationApi::class)
+private class FactsAlong(private val trailing: TrailingFacts) : BringIntoViewResponder {
+    var at: LayoutCoordinates? = null
+    var roomPx = 0f
+
+    override fun calculateRectForParent(localRect: Rect): Rect {
+        val own = at?.takeIf { it.isAttached } ?: return localRect
+        val facts = trailing.at?.takeIf { it.isAttached } ?: return localRect
+        val b = own.localBoundingBoxOf(facts, clipBounds = false)
+        val both = Rect(min(localRect.left, b.left), min(localRect.top, b.top), max(localRect.right, b.right), max(localRect.bottom, b.bottom))
+        return if (both.height <= roomPx) both else localRect
+    }
+
+    // Nothing of its own scrolls.
+    override suspend fun bringChildIntoView(localRect: () -> Rect?) = Unit
 }
