@@ -295,6 +295,9 @@ fun AddonPageScreen(route: AddonRoute, nav: FrameNav, activeAccount: Account?, o
     }
     LaunchedEffect(lookup is PageLookup.Gone) { if (lookup is PageLookup.Gone) gone() }
     val railFocus = remember { FocusRequester() }
+    // While the list is still asked for, the rail has the focus: more, or
+    // Home where the server offers no page for more.
+    LaunchedEffect(lookup is PageLookup.Waiting) { if (lookup is PageLookup.Waiting) requestSoon(railFocus) }
     AddonFrame(nav, activeAccount, railFocus) {
         when (lookup) {
             is PageLookup.Page -> {
@@ -319,7 +322,8 @@ private fun listFailedSentence(status: Int?): String =
  * The page of [c], opened with [values], once the list names it: its
  * content, read for as long as the page shows. The focus starts in it once
  * it is drawn - back from what a card or a row opened, on that one - and is
- * on **more** ([railFocus]) while it has nothing to take it. [onGone] hears
+ * on the rail ([railFocus]: **more**, else Home) while it loads or has
+ * nothing to take it. [onGone] hears
  * that the contribution is gone.
  */
 @Composable
@@ -345,7 +349,10 @@ private fun PageShown(c: Contribution, values: Map<String, String>, railFocus: F
             }
             // "try again" takes it.
             is Shown.Failed -> Unit
-            else -> if (!back.pending || shown is Shown.Empty) requestSoon(railFocus)
+            // Loading, or nothing in it: the rail has it - more, or Home
+            // where the server offers no page for more - until the page is
+            // drawn and the card or the row it comes back to takes it.
+            else -> requestSoon(railFocus)
         }
     }
     Column(

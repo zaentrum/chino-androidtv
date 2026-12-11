@@ -576,7 +576,9 @@ internal fun TvSideRail(
     moreActive: Boolean = false,
     /** On the item of the screen you are on: where focus coming into the
      *  rail lands - LEFT from the content - and what a screen opened from the
-     *  rail gives the focus to. */
+     *  rail gives the focus to. Where no item is current - a page of an addon
+     *  that offers no page for **more** - it is on Home, which is always
+     *  there, so that a screen giving the rail the focus gives it to an item. */
     activeFocus: FocusRequester = remember { FocusRequester() },
 ) {
     // Home is where you are only where no other item is: not in Settings,
@@ -622,7 +624,7 @@ internal fun TvSideRail(
                 // Room between the items for a focused one's growth and ring.
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                TvRailButton(icon = Lucide.House, label = "Home", isActive = homeActive, onClick = onHome, focusRequester = activeFocus.takeIf { homeActive })
+                TvRailButton(icon = Lucide.House, label = "Home", isActive = homeActive, onClick = onHome, focusRequester = activeFocus.takeIf { homeActive || !anyActive })
                 TvRailButton(icon = Lucide.Film, label = "Movies", isActive = activeType == "movie", onClick = onMovies, focusRequester = activeFocus.takeIf { activeType == "movie" })
                 TvRailButton(icon = Lucide.Tv, label = "Series", isActive = activeType == "series", onClick = onSeries, focusRequester = activeFocus.takeIf { activeType == "series" })
                 // Watchlist hub — its entry (web/mobile parity). The top-bar

@@ -446,6 +446,51 @@ class AddonPagesScreenTest {
     }
 
     @Test
+    fun backToAPageReadAgainGivesTheFocusToMoreUntilItIsDrawn() {
+        var answer: ContentRead? = rows
+        val reads = ListedReads(all) { c, _ -> if (c.key == "discover") answer else answers(c) }
+        show(reads, page(discover))
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT", "Sintel")
+        press(Key.DirectionCenter)
+        // Read again on the way back, it hasn't answered yet.
+        answer = null
+        pressBack()
+        assertFocusOn("while it is read again", MORE)
+    }
+
+    @Test
+    fun aPageForOneThingWithNeitherAnActionNorACardGivesTheFocusToMore() {
+        val reads = ListedReads(all) { _, _ -> ContentRead.Answered(ContributionContent.OneThing(WING_IT.copy(actions = emptyList(), sections = emptyList()))) }
+        show(reads, page(title, mapOf("id" to "7")))
+        compose.onNodeWithText("Wing It!").assertExists()
+        assertFocusOn("nothing on the page to take it", MORE)
+    }
+
+    @Test
+    fun anAddonWithOnlyAPageForOneThingGivesTheFocusToHomeWhileItLoadsAndWhereNothingTakesIt() {
+        // The server offers no page for more: more isn't on the rail.
+        var answer: ContentRead? = null
+        val reads = ListedReads(listOf(title)) { _, _ -> answer }
+        show(reads, page(title, mapOf("id" to "7")))
+        assertEquals("no more on the rail", 0, compose.onAllNodesWithContentDescription(MORE).fetchSemanticsNodes().size)
+        assertFocusOn("while it loads", "Home")
+        advance(500)
+        compose.onNodeWithContentDescription(LOADING_NAME).assertExists()
+        assertFocusOn("with its blocks", "Home")
+        // Read again, it is drawn with neither an action nor a card.
+        answer = ContentRead.Answered(ContributionContent.OneThing(WING_IT.copy(actions = emptyList(), sections = emptyList())))
+        compose.runOnIdle { stack.removeAt(stack.lastIndex) }
+        compose.waitForIdle()
+        compose.runOnIdle { stack += page(title, mapOf("id" to "7")) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Wing It!").assertExists()
+        assertFocusOn("nothing on the page to take it", "Home")
+        // Home is not marked as where the TV is.
+        assertEquals(false, compose.onNodeWithContentDescription("Home").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+    }
+
+    @Test
     fun aPageWaitsForTheListThenShowsBlocksAndCouldntLoadWhereTheListCouldntBeRead() {
         val reads = ListedReads(emptyList(), ListKnown.Waiting) { c, _ -> answers(c) }
         show(reads, page(discover))
@@ -453,6 +498,8 @@ class AddonPagesScreenTest {
         assertEquals("nothing for 0.4 seconds", 0, compose.onAllNodesWithContentDescription(LOADING_NAME).fetchSemanticsNodes().size)
         advance(1)
         compose.onNodeWithContentDescription(LOADING_NAME).assertExists()
+        // No page known yet, so no more: Home has the focus meanwhile.
+        assertFocusOn("while the list is asked for", "Home")
         setList(reads, emptyList(), ListKnown.Unreachable)
         compose.onNodeWithText(COULDNT_LOAD_PAGE).assertExists()
         compose.onNodeWithText("Can't reach the server.").assertExists()

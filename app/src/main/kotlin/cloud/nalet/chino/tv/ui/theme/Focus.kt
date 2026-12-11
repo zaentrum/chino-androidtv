@@ -586,10 +586,13 @@ fun rememberReturnFocus(): ReturnFocus {
 }
 
 /** Asks [target] for the focus, over the next few frames until it is laid
- *  out - a row's card, a page's first control; true once it has asked it. */
+ *  out - a row's card, a page's first control; true once it has the focus.
+ *  A requester on nothing takes nothing, and doesn't throw in the Compose
+ *  UI the app runs: false where nothing took it, so the caller gives the
+ *  focus elsewhere. */
 suspend fun requestSoon(target: FocusRequester, frames: Int = 4): Boolean {
     repeat(frames) {
-        if (runCatching { target.requestFocus() }.isSuccess) return true
+        if (runCatching { target.requestFocus(FocusDirection.Enter) }.getOrDefault(false)) return true
         withFrameNanos { }
     }
     return false

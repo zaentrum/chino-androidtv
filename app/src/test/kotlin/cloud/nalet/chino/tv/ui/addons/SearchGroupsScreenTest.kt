@@ -236,6 +236,35 @@ class SearchGroupsScreenTest {
     }
 
     @Test
+    fun theLibrarysResultsForOtherWordsComingAsTheCardGoesGiveTheFocusToTheFirstResult() {
+        show(ListedReads(listOf(group)) { _, _ -> cards })
+        advance(250)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Monkaa")
+        // Other words drop the group at once, the library answering for them.
+        compose.runOnIdle {
+            query = "eel"
+            state = library("Tears of Steel", "Coffee Run")
+        }
+        compose.waitForIdle()
+        assertFocusOn("the card gone", "Tears of Steel")
+    }
+
+    @Test
+    fun theLibrarysResultsForOtherWordsComingAsTheCardGoesWithNoTitleGiveTheFocusToTheField() {
+        show(ListedReads(listOf(group)) { _, _ -> cards })
+        advance(250)
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN from the field", "Monkaa")
+        compose.runOnIdle {
+            query = "eel"
+            state = library()
+        }
+        compose.waitForIdle()
+        assertEquals("the card gone, no result to take it", "the field", focused())
+    }
+
+    @Test
     fun theLibrarysResultsComingWhileTheFieldHasTheFocusLeaveItThere() {
         show(ListedReads(listOf(group)) { _, _ -> cards })
         advance(250)
