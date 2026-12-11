@@ -120,7 +120,7 @@ class PersonViewModel(
 
 /** The device's languages, most wanted first (the system locale list on API
  *  24+, the default locale before it), as plain language tags. */
-private fun deviceLanguageTags(): List<String> {
+internal fun deviceLanguageTags(): List<String> {
     val locales = LocaleListCompat.getAdjustedDefault()
     return (0 until locales.size()).mapNotNull { i -> locales.get(i)?.let(::languageTagOf) }
 }

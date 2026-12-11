@@ -44,6 +44,11 @@ data class ServerConfig(
 suspend fun <T> onceConnected(config: suspend () -> ServerConfig?, api: () -> T): T? =
     if (config()?.isConfigured == true) api() else null
 
+/** The copy of the list of what a server's addons add, as it is kept: the
+ *  server and the account it was answered for, the answer's tag, and the
+ *  answer as it came. */
+data class KeptContributions(val baseUrl: String, val accountId: String, val tag: String, val body: String)
+
 private val Context.serverConfigDataStore by preferencesDataStore(name = "server_config")
 
 class ServerConfigStore(context: Context) {
@@ -76,6 +81,7 @@ class ServerConfigStore(context: Context) {
             if (p[KEY_BASE_URL] != c.baseUrl) {
                 p.remove(KEY_FEATURES_OF)
                 p.remove(KEY_WATCHLIST_KINDS)
+                removeContributions(p)
             }
             p[KEY_BASE_URL] = c.baseUrl
             p[KEY_ISSUER] = c.issuer
@@ -111,6 +117,42 @@ class ServerConfigStore(context: Context) {
         }
     }
 
+    /** The list of what the server's addons add, as last answered, kept for
+     *  the server and the account it was answered for - one copy on this TV
+     *  ([cloud.nalet.chino.tv.data.addons.ContributionsStore]); null where
+     *  none is kept. Another server saved, or the server forgotten, takes it
+     *  with it. Blocking, like [currentBlocking]. */
+    fun contributionsBlocking(): KeptContributions? = runBlocking {
+        val p = ds.data.first()
+        KeptContributions(
+            baseUrl = p[KEY_CONTRIBUTIONS_OF] ?: return@runBlocking null,
+            accountId = p[KEY_CONTRIBUTIONS_ACCOUNT] ?: return@runBlocking null,
+            tag = p[KEY_CONTRIBUTIONS_TAG].orEmpty(),
+            body = p[KEY_CONTRIBUTIONS_BODY] ?: return@runBlocking null,
+        )
+    }
+
+    /** Keeps [kept] in the place of any copy before it; null keeps none. */
+    suspend fun saveContributions(kept: KeptContributions?) {
+        ds.edit { p ->
+            if (kept == null) {
+                removeContributions(p)
+            } else {
+                p[KEY_CONTRIBUTIONS_OF] = kept.baseUrl
+                p[KEY_CONTRIBUTIONS_ACCOUNT] = kept.accountId
+                p[KEY_CONTRIBUTIONS_TAG] = kept.tag
+                p[KEY_CONTRIBUTIONS_BODY] = kept.body
+            }
+        }
+    }
+
+    private fun removeContributions(p: MutablePreferences) {
+        p.remove(KEY_CONTRIBUTIONS_OF)
+        p.remove(KEY_CONTRIBUTIONS_ACCOUNT)
+        p.remove(KEY_CONTRIBUTIONS_TAG)
+        p.remove(KEY_CONTRIBUTIONS_BODY)
+    }
+
     private fun putOrRemove(p: MutablePreferences, key: Preferences.Key<String>, v: String?) {
         if (v != null) p[key] = v else p.remove(key)
     }
@@ -141,5 +183,12 @@ class ServerConfigStore(context: Context) {
         /** The server [KEY_WATCHLIST_KINDS] is of. */
         val KEY_FEATURES_OF = stringPreferencesKey("features_base_url")
         val KEY_WATCHLIST_KINDS = booleanPreferencesKey("features_watchlist_kinds")
+
+        /** The copy of the list of what the addons add: whose, its tag, the
+         *  answer as it came. */
+        val KEY_CONTRIBUTIONS_OF = stringPreferencesKey("contributions_base_url")
+        val KEY_CONTRIBUTIONS_ACCOUNT = stringPreferencesKey("contributions_account")
+        val KEY_CONTRIBUTIONS_TAG = stringPreferencesKey("contributions_tag")
+        val KEY_CONTRIBUTIONS_BODY = stringPreferencesKey("contributions_body")
     }
 }

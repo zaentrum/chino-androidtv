@@ -202,6 +202,8 @@ dependencies {
     // JVM unit tests for the pure logic (paging, credits, people, series
     // resume): no Android framework in them, so no Robolectric.
     testImplementation(libs.junit)
+    // A clock of the tests' own for what waits: the addons' reads and timers.
+    testImplementation(libs.kotlinx.coroutines.test)
     // Screenshot tests of the focus style, and the player's quality reports
     // against Media3's own types: under Robolectric.
     testImplementation(libs.robolectric)

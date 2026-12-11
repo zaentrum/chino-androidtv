@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -30,6 +31,10 @@ import cloud.nalet.chino.tv.ui.theme.LocalSignIn
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import cloud.nalet.chino.tv.ui.addons.AddonReads
+import cloud.nalet.chino.tv.ui.addons.ContributionsReading
+import cloud.nalet.chino.tv.ui.addons.LocalAddonReads
+import cloud.nalet.chino.tv.ui.addons.containerAddonReads
 import cloud.nalet.chino.tv.ui.auth.AuthViewModel
 import cloud.nalet.chino.tv.ui.auth.DeviceCodeScreen
 import cloud.nalet.chino.tv.ui.detail.DetailScreen
@@ -191,6 +196,18 @@ fun ChinoTvNavHost(container: AppContainer) {
     }
     val accounts by container.accountStore.accounts.collectAsState(initial = snapshot.accounts)
     val activeAccount by container.accountStore.activeAccount.collectAsState(initial = snapshot.activeAccount)
+    // What the server's addons add (docs/chino, addons in the apps): the
+    // list, asked while the app is in front and somebody is active, and the
+    // places that show it, built off the main thread - the store reads what
+    // this TV keeps.
+    val accountNow by rememberUpdatedState(activeAccount?.id)
+    val addonReads by produceState<AddonReads?>(initialValue = null, bootState.serverConfigured) {
+        if (!bootState.serverConfigured) return@produceState
+        value = withContext(Dispatchers.IO) {
+            runCatching { containerAddonReads(container) { accountNow } }.getOrNull()
+        }
+    }
+    if (addonReads != null) ContributionsReading(store = { container.contributions }, account = activeAccount?.id)
 
     // ── Idle reset to Home ────────────────────────────────────────────────
     // Android restores the task wherever it was, so reopening the app hours
@@ -279,7 +296,7 @@ fun ChinoTvNavHost(container: AppContainer) {
         container.signInLapses.lapses.collect { goToSignIn() }
     }
 
-    CompositionLocalProvider(LocalSignIn provides goToSignIn) {
+    CompositionLocalProvider(LocalSignIn provides goToSignIn, LocalAddonReads provides addonReads) {
         // Another account active - chosen, added, or the active one removed -
         // starts over, whichever screen changed it and even where that screen
         // is gone by then; and where the active account becomes unusable while

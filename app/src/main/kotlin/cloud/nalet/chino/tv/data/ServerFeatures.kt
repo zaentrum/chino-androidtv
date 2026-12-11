@@ -91,4 +91,15 @@ class ServerFeatures(
      *  answer in this session, else what it said before, kept on this
      *  device; off where it never said. */
     fun watchlistKindsNow(): Boolean = _watchlistKindsNow.value
+
+    /** Whether the server serves what its addons add to the app
+     *  (features.extensions), asking nothing: true where it said so in this
+     *  session, false where it answered without it, null where it hasn't
+     *  answered in this session yet - nothing is kept of it on this device. */
+    fun extensionsNow(): Boolean? = features?.extensions
+
+    /** [extensionsNow], asked where the server hasn't answered in this
+     *  session; null where that ask fails. Never throws but for
+     *  cancellation. */
+    suspend fun extensions(): Boolean? = features()?.extensions
 }

@@ -595,6 +595,10 @@ data class ServerConfigResponse(val features: Features = Features()) {
         /** The account keeps Separate movies and shows, and a list is
          *  answered by kind (changes 8.C18 and 16.C25). */
         @SerialName("watchlist_kinds") val watchlistKinds: Boolean = false,
+        /** portal-api serves what the server's addons add to the apps
+         *  (docs/chino, addons in the apps, 19.4.1): without it the app asks
+         *  for no list of them. */
+        val extensions: Boolean = false,
     )
 }
 

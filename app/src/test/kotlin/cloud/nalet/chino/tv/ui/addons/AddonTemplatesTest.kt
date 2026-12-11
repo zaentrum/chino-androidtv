@@ -1,0 +1,375 @@
+package cloud.nalet.chino.tv.ui.addons
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocusable
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.addons.COULDNT_LOAD_PAGE
+import cloud.nalet.chino.tv.data.addons.ContentOpen
+import cloud.nalet.chino.tv.data.addons.ContentRead
+import cloud.nalet.chino.tv.data.addons.Contribution
+import cloud.nalet.chino.tv.data.addons.ContributionContent
+import cloud.nalet.chino.tv.data.addons.ContributionsView
+import cloud.nalet.chino.tv.data.addons.NOTHING_HERE_YET
+import cloud.nalet.chino.tv.data.addons.NO_CONTRIBUTIONS
+import cloud.nalet.chino.tv.data.addons.Place
+import cloud.nalet.chino.tv.data.addons.Shown
+import cloud.nalet.chino.tv.data.addons.Slot
+import cloud.nalet.chino.tv.data.addons.Status
+import cloud.nalet.chino.tv.data.addons.StatusState
+import cloud.nalet.chino.tv.data.addons.TRY_AGAIN
+import cloud.nalet.chino.tv.data.addons.Template
+import cloud.nalet.chino.tv.ui.theme.ChinoSignalAmber
+import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
+import coil.request.CachePolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * 19.C16: what the templates do with the remote and say to a screen reader
+ * (19.5, 19.6, 19.12) - where the focus starts, what OK and a held OK do,
+ * what takes no focus - and a contribution in its place: asked for while it
+ * shows and for the account active, an answer for another account or after
+ * the place went showing nowhere, try again asking again; and an addon's
+ * pictures kept nowhere on the TV.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w960dp-h540dp-xhdpi")
+class AddonTemplatesTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val opened = CopyOnWriteArrayList<ContentOpen>()
+
+    private fun show(content: @Composable (FocusRequester) -> Unit): FocusRequester {
+        val first = FocusRequester()
+        compose.setContent {
+            val context = LocalContext.current
+            val pictures = remember(context) { paintedPictures(context) }
+            CompositionLocalProvider(LocalAddonPictures provides pictures) {
+                ChinoTvTheme {
+                    RemoteInput()
+                    content(first)
+                }
+            }
+        }
+        compose.waitForIdle()
+        return first
+    }
+
+    private fun focus(first: FocusRequester) {
+        compose.runOnIdle { first.requestFocus() }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun rowsStartTheFocusOnTheFirstCardOfTheFirstRowAndOkOpensACard() {
+        val first = show { RowsTemplate(ROWS, ORIGIN, onOpen = { opened += it }, first = it) }
+        focus(first)
+        compose.onNode(hasContentDescription("Monkaa, 2013, asked for")).assertIsFocused()
+
+        compose.onNode(hasContentDescription("Sintel, 2010, in library")).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(listOf<ContentOpen>(ContentOpen.Item("Sintel")), opened)
+        // A card that leads nowhere opens nothing.
+        compose.onNode(hasContentDescription("Coffee Run, 2020")).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, opened.size)
+        // A row's title is a heading.
+        val heading = compose.onNodeWithText("trending this week").fetchSemanticsNode()
+        assertTrue(SemanticsProperties.Heading in heading.config)
+    }
+
+    @Test
+    fun aCardsHeadingNamesTheAddonAndTheContribution() {
+        val first = show { CardsTemplate("requests", "not in the library", TRENDING, ORIGIN, onOpen = { opened += it }, first = it) }
+        compose.onNodeWithText("requests · not in the library").assertExists()
+        focus(first)
+        compose.onNode(hasContentDescription("Monkaa, 2013, asked for")).assertIsFocused()
+        assertEquals("requests · discover", headingText("requests", "discover"))
+    }
+
+    @Test
+    fun aListStartsOnItsFirstRowOkOpensAndAHeldOkOpensItsActions() {
+        val held = CopyOnWriteArrayList<String>()
+        val first = show { ListTemplate(ITEMS, ORIGIN, onOpen = { opened += it }, onHold = { held += it.title }, first = it, now = NOW) }
+        focus(first)
+        val wingIt = compose.onNode(hasContentDescription("Wing It!, 2023, asked by Anna, waiting for approval, 5m"))
+        wingIt.assertIsFocused()
+
+        wingIt.performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(listOf<ContentOpen>(ContentOpen.Item("wing-it")), opened)
+
+        assertEquals("actions for Wing It!", wingIt.fetchSemanticsNode().config[SemanticsActions.OnLongClick].label)
+        wingIt.performSemanticsAction(SemanticsActions.OnLongClick)
+        assertEquals(listOf("Wing It!"), held)
+
+        // A row without actions has nothing to hold OK for.
+        val monkaa = compose.onNode(hasContentDescription("Monkaa, 2013, on its way, 3h")).fetchSemanticsNode()
+        assertNull(monkaa.config.getOrNull(SemanticsActions.OnLongClick))
+        // Said with its state first where it warns; a day where it is older than a week.
+        compose.onNode(hasContentDescription("Hero, 2018, warning: declined, 20 Oct")).assertExists()
+        // A row that leads nowhere opens nothing; held, its actions.
+        compose.onNode(hasContentDescription("Hero, 2018, warning: declined, 20 Oct")).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, opened.size)
+    }
+
+    @Test
+    fun aPageForOneThingStartsOnItsFirstActionElseOnItsFirstCard() {
+        val pressed = CopyOnWriteArrayList<String>()
+        val first = show { DetailTemplate("requests", WING_IT, ORIGIN, onOpen = { opened += it }, onAction = { pressed += it.key }, first = it, now = NOW) }
+        focus(first)
+        compose.onNode(hasText("request") and isFocused()).assertExists()
+        compose.onNodeWithText("remove").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("later").performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(listOf("remove", "later"), pressed)
+        compose.onNodeWithContentDescription("year: 2023, runtime: 4 min, genres: animation, comedy").assertExists()
+        compose.onNodeWithText("2023 · 4 min · animation, comedy", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(SemanticsProperties.Heading in compose.onNodeWithText("Wing It!").fetchSemanticsNode().config)
+    }
+
+    @Test
+    fun withoutAnActionThePageStartsOnItsFirstSectionsFirstCard() {
+        val first = show { DetailTemplate("requests", WING_IT.copy(actions = emptyList()), ORIGIN, onOpen = { opened += it }, onAction = {}, first = it, now = NOW) }
+        focus(first)
+        compose.onNode(hasContentDescription("Hero, 2018")).assertIsFocused()
+    }
+
+    @Test
+    fun aCardWithoutALineStandsAsTallAsOneWithALine() {
+        show { CardsTemplate("requests", "discover", listOf(card("Spring", "", "purple"), card("Charge", "2022", "teal")), ORIGIN, onOpen = {}, first = it) }
+        val without = compose.onNode(hasContentDescription("Spring")).fetchSemanticsNode().boundsInRoot.height
+        val with = compose.onNode(hasContentDescription("Charge, 2022")).fetchSemanticsNode().boundsInRoot.height
+        assertEquals("the line's room is kept", with, without, 0.5f)
+    }
+
+    @Test
+    fun aPageForOneThingsFactsAreDrawnInOneLineWithDotsBetweenThem() {
+        assertEquals("2023 · 4 min · animation, comedy", factsLine(WING_IT.facts, NOW))
+    }
+
+    @Test
+    fun aStatusIsDrawnInItsStatesColoursAWarningInAmber() {
+        val neutral = stateColors(StatusState.Neutral)
+        assertEquals(ChinoSignalAmber, stateColors(StatusState.Warning).third)
+        for (state in listOf(StatusState.Information, StatusState.Success, StatusState.Warning, StatusState.Error)) {
+            val (border, fill, text) = stateColors(state)
+            assertTrue("$state's border is the neutral one", border != neutral.first)
+            assertTrue("$state's fill is the neutral one", fill != neutral.second)
+            assertTrue("$state's text is the neutral one", text != neutral.third)
+        }
+    }
+
+    @Test
+    fun factsTakeNoFocusAndAreSaidLabelThenValue() {
+        show { FactsTemplate("requests", "about this request", FACTS, now = NOW) }
+        compose.onAllNodes(isFocusable()).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+        compose.onNodeWithContentDescription("asked by: Anna").assertExists()
+        compose.onNodeWithContentDescription("asked: 28 Oct").assertExists()
+    }
+
+    @Test
+    fun aStatusSaysItsStateWhereItWarnsOrFails() {
+        assertEquals("waiting", statusSaid(Status("waiting", StatusState.Neutral)))
+        assertEquals("on its way", statusSaid(Status("on its way", StatusState.Information)))
+        assertEquals("warning: declined", statusSaid(Status("declined", StatusState.Warning)))
+        assertEquals("error: failed", statusSaid(Status("failed", StatusState.Error)))
+    }
+
+    @Test
+    fun aPageThatCouldntLoadSaysWhyAndTryAgainHasTheFocus() {
+        var retried = 0
+        show { AddonFailed(status = null, addonTitle = "requests", onRetry = { retried++ }) }
+        compose.onNodeWithText(COULDNT_LOAD_PAGE).assertExists()
+        compose.onNodeWithText("Can't reach the server.").assertExists()
+        compose.onNode(hasText(TRY_AGAIN) and isFocused()).assertExists()
+        compose.onNodeWithText(TRY_AGAIN).performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(1, retried)
+    }
+
+    @Test
+    fun aPageTheAddonDidntAnswerSaysSo() {
+        show { AddonFailed(status = 502, addonTitle = "requests", onRetry = {}) }
+        compose.onNodeWithText("requests didn't answer.").assertExists()
+        compose.onNode(hasText(TRY_AGAIN) and isFocused()).assertExists()
+    }
+
+    @Test
+    fun eachStateOfAPlaceIsDrawnAsItShouldBe() {
+        var shown by mutableStateOf<Shown>(Shown.Nothing)
+        val c = contribution(Template.Rows)
+        show { AddonShown(c, shown, onRetry = {}) }
+        compose.onAllNodes(isFocusable()).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+
+        shown = Shown.Blocks
+        compose.waitForIdle()
+        val loading = compose.onNodeWithContentDescription(LOADING_NAME).fetchSemanticsNode()
+        assertEquals("said once it shows", LiveRegionMode.Polite, loading.config[SemanticsProperties.LiveRegion])
+        compose.onAllNodes(isFocusable()).fetchSemanticsNodes().let { assertEquals("the blocks take no focus", 0, it.size) }
+
+        shown = Shown.Empty("Nobody has asked for a title yet.")
+        compose.waitForIdle()
+        compose.onNodeWithText(NOTHING_HERE_YET).assertExists()
+        compose.onNodeWithText("Nobody has asked for a title yet.").assertExists()
+
+        shown = Shown.Empty("")
+        compose.waitForIdle()
+        compose.onNodeWithText(NOTHING_HERE_YET).assertExists()
+
+        shown = Shown.Drawn(ContributionContent.Rows(ROWS, ""))
+        compose.waitForIdle()
+        compose.onNodeWithText("trending this week").assertExists()
+
+        shown = Shown.Failed(null)
+        compose.waitForIdle()
+        compose.onNodeWithText(COULDNT_LOAD_PAGE).assertExists()
+
+        shown = Shown.Gone
+        compose.waitForIdle()
+        compose.onAllNodesWithText(COULDNT_LOAD_PAGE).fetchSemanticsNodes().let { assertEquals(0, it.size) }
+    }
+
+    @Test
+    fun aListInItsPlaceOpensARowsActionsOnAHeldOk() {
+        val held = CopyOnWriteArrayList<String>()
+        show { AddonShown(contribution(Template.List), Shown.Drawn(ContributionContent.ListOf(ITEMS, "")), onRetry = {}, onHold = { held += it.title }) }
+        compose.onNode(hasContentDescription("Wing It!, 2023", substring = true)).performSemanticsAction(SemanticsActions.OnLongClick)
+        assertEquals(listOf("Wing It!"), held)
+    }
+
+    /** Reads the test answers by hand: each asked read waits for [answer]. */
+    private class HandReads(account: String?) : AddonReads {
+        var active by mutableStateOf(account)
+        val asked = CopyOnWriteArrayList<String>()
+        val stopped = CopyOnWriteArrayList<String>()
+        val answers = HashMap<String, CompletableDeferred<ContentRead?>>()
+        override val origin: String = ORIGIN
+        override val view: StateFlow<ContributionsView> = MutableStateFlow(NO_CONTRIBUTIONS)
+        override fun account(): String? = active
+        override suspend fun read(account: String, c: Contribution, values: Map<String, String>): ContentRead? {
+            asked += "$account ${values.values.joinToString()}"
+            val answer = CompletableDeferred<ContentRead?>()
+            synchronized(answers) { answers[account] = answer }
+            try {
+                return answer.await()
+            } catch (e: CancellationException) {
+                stopped += account
+                throw e
+            }
+        }
+        fun answer(account: String, read: ContentRead?) = synchronized(answers) { answers.getValue(account) }.complete(read)
+    }
+
+    private val sintelCards = ContentRead.Answered(ContributionContent.Cards(TRENDING))
+
+    @Test
+    fun aGroupIsAskedForWhileItShowsAndNothingSettlesOnceItWent() {
+        val reads = HandReads("a")
+        var showing by mutableStateOf(true)
+        show {
+            CompositionLocalProvider(LocalAddonReads provides reads) {
+                if (showing) AddonContent(contribution(Template.Cards, Slot.SearchGroup, "find", "find"), Place.Group, values = mapOf("words" to "el"))
+            }
+        }
+        assertEquals(listOf("a el"), reads.asked)
+        showing = false
+        compose.waitForIdle()
+        assertEquals("the read stops with its place", listOf("a"), reads.stopped)
+        reads.answer("a", sintelCards)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("requests · find").fetchSemanticsNodes().let { assertEquals(0, it.size) }
+    }
+
+    @Test
+    fun anAnswerForAnotherAccountShowsNowhereAndTheActiveOneIsAskedAgain() {
+        val reads = HandReads("a")
+        show {
+            CompositionLocalProvider(LocalAddonReads provides reads) {
+                AddonContent(contribution(Template.Cards, Slot.SearchGroup, "find", "find"), Place.Group, values = mapOf("words" to "el"))
+            }
+        }
+        reads.active = "b"
+        compose.waitForIdle()
+        assertEquals(listOf("a el", "b el"), reads.asked)
+        assertEquals("the read for the account before stops", listOf("a"), reads.stopped)
+        reads.answer("a", sintelCards)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("requests · find").fetchSemanticsNodes().let { assertEquals(0, it.size) }
+        reads.answer("b", sintelCards)
+        compose.waitForIdle()
+        compose.onNodeWithText("requests · find").assertExists()
+    }
+
+    @Test
+    fun aPageThatCouldntLoadAsksAgainOnTryAgain() {
+        val reads = HandReads("a")
+        show {
+            CompositionLocalProvider(LocalAddonReads provides reads) {
+                AddonContent(contribution(Template.Cards), Place.Page)
+            }
+        }
+        reads.answer("a", ContentRead.Failed(null))
+        compose.waitForIdle()
+        compose.onNode(hasText(TRY_AGAIN) and isFocused()).assertExists()
+        compose.onNodeWithText(TRY_AGAIN).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertEquals(2, reads.asked.size)
+        reads.answer("a", sintelCards)
+        compose.waitForIdle()
+        compose.onNodeWithText("requests · discover").assertExists()
+    }
+
+    @Test
+    fun nobodyActiveAsksNothing() {
+        val reads = HandReads(null)
+        show {
+            CompositionLocalProvider(LocalAddonReads provides reads) {
+                AddonContent(contribution(Template.Cards), Place.Page)
+            }
+        }
+        assertTrue(reads.asked.isEmpty())
+    }
+
+    @Test
+    fun anAddonsPicturesAreKeptNowhereOnTheTvAndGoWithoutABearer() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val loader = AddonPictures.loader(context)
+        assertNull("no disk cache", loader.diskCache)
+        assertEquals(CachePolicy.DISABLED, loader.defaults.diskCachePolicy)
+        assertEquals(CachePolicy.DISABLED, AddonPictures.request(context, ORIGIN + picture("green")).diskCachePolicy)
+        val client = addonPictureClient()
+        assertNull("no HTTP cache", client.cache)
+        assertFalse("no redirect followed", client.followRedirects)
+        assertFalse(client.followSslRedirects)
+        assertTrue("nothing signs it", client.interceptors.isEmpty() && client.networkInterceptors.isEmpty())
+    }
+}

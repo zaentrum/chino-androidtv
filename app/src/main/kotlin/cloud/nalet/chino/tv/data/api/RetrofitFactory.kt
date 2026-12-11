@@ -64,17 +64,17 @@ object RetrofitFactory {
         tokenProvider: () -> String?,
         forceRefresh: () -> String?,
         accounts: AccountBearers,
-    ): OkHttpClient = httpClient(tokenProvider, forceRefresh, actionBearers(accounts))
+    ): OkHttpClient = httpClient(tokenProvider, forceRefresh, addonBearers(accounts))
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
-    /** [accounts] for an addon's actions: an addon that refuses an action
-     *  with the renewed token too has refused the action, not the person's
-     *  sign-in - the press fails, and nobody is sent to sign in; and only
-     *  chino-api says an account is deleted - an addon's answer signs nobody
-     *  out. */
-    private fun actionBearers(accounts: AccountBearers): AccountBearers = object : AccountBearers by accounts {
+    /** [accounts] for what goes to an addon - a slot's action, and portal-api's
+     *  contribution routes: an addon that refuses a call with the renewed
+     *  token too has refused the call, not the person's sign-in - it fails,
+     *  and nobody is sent to sign in; and only chino-api says an account is
+     *  deleted - an addon's answer signs nobody out. */
+    internal fun addonBearers(accounts: AccountBearers): AccountBearers = object : AccountBearers by accounts {
         override fun refusedAfterRefresh(accountId: String) {}
         override fun deleted(accountId: String) {}
     }

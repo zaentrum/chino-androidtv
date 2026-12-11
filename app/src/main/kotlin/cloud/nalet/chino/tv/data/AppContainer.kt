@@ -2,6 +2,13 @@ package cloud.nalet.chino.tv.data
 
 import android.content.Context
 import cloud.nalet.chino.tv.BuildConfig
+import cloud.nalet.chino.tv.data.addons.ContributionsHttp
+import cloud.nalet.chino.tv.data.addons.ContributionsParts
+import cloud.nalet.chino.tv.data.addons.ContributionsStore
+import cloud.nalet.chino.tv.data.addons.KeptList
+import cloud.nalet.chino.tv.data.addons.KeptLists
+import cloud.nalet.chino.tv.data.addons.ListAnswer
+import cloud.nalet.chino.tv.data.addons.ListSubject
 import cloud.nalet.chino.tv.data.api.AccountBearers
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.RetrofitFactory
@@ -13,6 +20,8 @@ import cloud.nalet.chino.tv.data.auth.SignInLapses
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.auth.TokenManager
 import cloud.nalet.chino.tv.data.auth.TokenStore
+import cloud.nalet.chino.tv.ui.person.acceptLanguage
+import cloud.nalet.chino.tv.ui.person.deviceLanguageTags
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -202,6 +211,21 @@ class AppContainer internal constructor(
     fun forgetAccount(accountId: String) {
         if (accountSettingsLazy.isInitialized()) accountSettings.forget(accountId)
         else lastKnownChoices.forget(accountId)
+        // Its list of what the addons add, held and kept; where nothing
+        // holds it in this process, the copy kept on this TV.
+        appScope.launch {
+            try {
+                if (contributionsLazy.isInitialized()) {
+                    contributions.forget(accountId)
+                } else if (serverConfigStore.contributionsBlocking()?.accountId == accountId) {
+                    serverConfigStore.saveContributions(null)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Unit
+            }
+        }
     }
 
     /** [accountId], which the server has deleted, signed out on this TV as
@@ -238,6 +262,15 @@ class AppContainer internal constructor(
                 zapWarm.activeIs(id)
                 if (userFlagsLazy.isInitialized()) userFlags.activeIs(id)
                 if (accountSettingsLazy.isInitialized()) accountSettings.activeIs(id)
+                if (contributionsLazy.isInitialized()) {
+                    try {
+                        contributions.accountChanged()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Unit
+                    }
+                }
             }
         }
     }
@@ -298,6 +331,57 @@ class AppContainer internal constructor(
             ),
         )
     }
+
+    /** portal-api's contribution routes on this server's origin: each call
+     *  with the bearer of the account it is asked for, and the device's
+     *  languages; no redirect followed (see [ContributionsHttp]). */
+    val contributionsHttp: ContributionsHttp by lazy {
+        ContributionsHttp(baseUrl, accounts = tokenManager) { acceptLanguage(deviceLanguageTags()) }
+    }
+
+    private val contributionsLazy = lazy {
+        val server = baseUrl
+        ContributionsStore(
+            object : ContributionsParts {
+                override fun offered(): Boolean? = runCatching { serverFeatures.extensionsNow() }.getOrNull()
+
+                override suspend fun learnOffered() {
+                    serverFeatures.extensions()
+                }
+
+                override fun subject(): ListSubject? =
+                    runCatching { accountStore.snapshotBlocking().activeAccount?.id }.getOrNull()?.let { ListSubject(server, it) }
+
+                override suspend fun fetch(account: String, tag: String?): ListAnswer = contributionsHttp.list(account, tag)
+
+                override val kept: KeptLists = object : KeptLists {
+                    override fun read(): KeptList? =
+                        serverConfigStore.contributionsBlocking()?.let { KeptList(it.baseUrl, it.accountId, it.tag, it.body) }
+
+                    override suspend fun keep(copy: KeptList) =
+                        serverConfigStore.saveContributions(KeptContributions(copy.server, copy.account, copy.tag, copy.body))
+
+                    override suspend fun drop(subject: ListSubject) {
+                        if (read()?.subject == subject) serverConfigStore.saveContributions(null)
+                    }
+
+                    override suspend fun dropAllBut(subject: ListSubject?) {
+                        val kept = read() ?: return
+                        if (kept.subject != subject) serverConfigStore.saveContributions(null)
+                    }
+                }
+            },
+        ).also { followActiveAccount }
+    }
+
+    /**
+     * What the server's addons add, for the account active (19.8): the list
+     * of this server and that account, kept on this TV with them and dropped
+     * when either changes; nothing while the server can't be reached. Asked
+     * by [cloud.nalet.chino.tv.ui.addons.ContributionsReading], off the main
+     * thread: it reads what this TV keeps.
+     */
+    val contributions: ContributionsStore by contributionsLazy
 
     /** The signed-in person's notices — what addons told them — for the bell
      *  in every top bar and the Notices screen. Like [telemetry] it gets the
