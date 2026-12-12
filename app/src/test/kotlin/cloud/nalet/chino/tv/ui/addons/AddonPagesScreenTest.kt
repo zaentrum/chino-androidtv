@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -47,11 +48,32 @@ import cloud.nalet.chino.tv.data.addons.Template
 import cloud.nalet.chino.tv.ui.library.TvSideRail
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
+import com.composables.icons.lucide.Boxes
+import com.composables.icons.lucide.Clapperboard
+import com.composables.icons.lucide.Database
+import com.composables.icons.lucide.Download
+import com.composables.icons.lucide.FileText
+import com.composables.icons.lucide.Gauge
+import com.composables.icons.lucide.Globe
+import com.composables.icons.lucide.Image
+import com.composables.icons.lucide.LayoutGrid
+import com.composables.icons.lucide.Library
+import com.composables.icons.lucide.ListVideo
+import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.Music
+import com.composables.icons.lucide.Puzzle
+import com.composables.icons.lucide.Radar
+import com.composables.icons.lucide.Server
+import com.composables.icons.lucide.Settings
+import com.composables.icons.lucide.Tv
+import com.composables.icons.lucide.Users
+import com.composables.icons.lucide.Wrench
 import com.dropbox.differ.SimpleImageComparator
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -112,6 +134,10 @@ class AddonPagesScreenTest {
     private var lingers = false
     private val go = RecordedGo(pages = true) { leads -> if (!lingers) stack += leads }
 
+    /** The navigation keeps a page drawn a while after it went back, as its
+     *  transition runs: the page is told, and stays. */
+    private var backLingers = false
+
     /** What was opened last goes over the screen, the transition done. */
     private fun overNow() {
         compose.runOnIdle { stack += go.went.last() }
@@ -151,7 +177,7 @@ class AddonPagesScreenTest {
                                 )
                             }
                             at is Leads.Page -> holder.SaveableStateProvider("${stack.lastIndex} ${at.route}") {
-                                AddonPageScreen(at.route, FrameNav(), activeAccount = null, onBack = { back() })
+                                AddonPageScreen(at.route, FrameNav(), activeAccount = null, onBack = { if (backLingers) backs++ else back() })
                             }
                             else -> Text("what the card opened", modifier = Modifier.focusable())
                         }
@@ -541,6 +567,139 @@ class AddonPagesScreenTest {
         assertEquals(1, backs)
         assertEquals(1, reads.listAskedAgain)
         assertEquals("more", stack.last())
+    }
+
+    @Test
+    fun aPageGoneAgainWhileItIsStillDrawnGoesBackOnlyOnce() {
+        // The navigation's transition keeps the page drawn after it went
+        // back: the list, asked again, then answers without it too.
+        backLingers = true
+        val reads = ListedReads(all) { c, _ -> if (c.key == "discover") ContentRead.Failed(404) else answers(c) }
+        show(reads, page(discover))
+        assertEquals(1, backs)
+        assertEquals(1, reads.listAskedAgain)
+        setList(reads, listOf(asked, title), ListKnown.Answered)
+        assertEquals("however often it is told", 1, backs)
+        assertEquals(1, reads.listAskedAgain)
+    }
+
+    @Test
+    fun aPageForOneThingWaitsForTheListWithTheBlocksOfOne() {
+        val reads = ListedReads(emptyList(), ListKnown.Waiting) { c, _ -> answers(c) }
+        show(reads, page(title, mapOf("id" to "7")))
+        advance(400)
+        compose.onNodeWithContentDescription(LOADING_NAME).assertExists()
+        compose.onRoot().captureRoboImage("src/test/screenshots/addons_page_detail_waiting.png", roborazziOptions = options)
+    }
+
+    @Test
+    fun aPagesRowsRunOnToTheScreensEdge() {
+        show(ListedReads(all) { c, _ -> answers(c) }, page(discover))
+        val edge = compose.onRoot().fetchSemanticsNode().boundsInRoot.right
+        val rows = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+            .fetchSemanticsNodes().map { it.boundsInRoot }
+            // The ones on the screen.
+            .filter { it.height > 0f }
+        assertTrue(rows.isNotEmpty())
+        for (row in rows) assertEquals("a row ends ${edge - row.right} px short of the screen's edge", edge, row.right, 1f)
+    }
+
+    @Test
+    fun downOnThePagesLastRowStaysOnACardShorterThanTheOneBesideIt() {
+        // The card beside it has a badge: taller, it reaches further down.
+        val last = CardRow("new releases", listOf(card("Spring", "", "purple"), card("Sintel", "2010", "brown", IN_LIBRARY)))
+        val reads = ListedReads(all) { c, _ ->
+            if (c.key == "discover") ContentRead.Answered(ContributionContent.Rows(listOf(ROWS[0], last), "")) else answers(c)
+        }
+        show(reads, page(discover))
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN to the last row", "Spring")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last row", "Spring")
+    }
+
+    @Test
+    fun downOnAPageForOneThingsLastSectionStaysOnACardShorterThanTheOneBesideIt() {
+        val section = CardRow("similar", listOf(card("Hero", "2018", "red"), card("Sintel", "2010", "brown", IN_LIBRARY)))
+        val reads = ListedReads(all) { _, _ -> ContentRead.Answered(ContributionContent.OneThing(WING_IT.copy(actions = emptyList(), sections = listOf(section)))) }
+        show(reads, page(title, mapOf("id" to "7")))
+        assertFocusOn("the page", "Hero")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last section", "Hero")
+    }
+
+    @Test
+    fun backToACardOfThePagesFirstRowComesToThatCardNotToTheOneAtItsPlaceInTheNext() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(discover))
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT", "Sintel")
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title("Sintel")), go.went.toList())
+        pressBack()
+        assertFocusOn("back from the title", "Sintel")
+    }
+
+    @Test
+    fun backToACardOfAPageForOneThingsSectionComesToThatCard() {
+        val reads = ListedReads(all) { c, _ -> answers(c) }
+        show(reads, page(title, mapOf("id" to "7")))
+        assertFocusOn("the page", "request")
+        press(Key.DirectionDown)
+        press(Key.DirectionRight)
+        val now = focused()
+        val card = (WING_IT.sections.single().items + more).map { it.title }.first { now.startsWith(it) }
+        press(Key.DirectionCenter)
+        assertEquals(listOf<Leads>(Leads.Title(card)), go.went.toList())
+        pressBack()
+        assertFocusOn("back from the title", card)
+    }
+
+    @Test
+    fun leftFromAPageGoesToMoreOnTheRailNotToTheItemNearest() {
+        show(ListedReads(all) { c, _ -> answers(c) }, page(discover))
+        assertFocusOn("the page", "Monkaa")
+        press(Key.DirectionLeft)
+        assertFocusOn("LEFT from the page", MORE)
+    }
+
+    @Test
+    fun leftFromAPageOfAnAddonWithoutMoreGoesToTheRail() {
+        // The server offers no page for more: no item on the rail is current.
+        val reads = ListedReads(listOf(title)) { _, _ -> wingIt }
+        show(reads, page(title, mapOf("id" to "7")))
+        assertEquals(0, compose.onAllNodesWithContentDescription(MORE).fetchSemanticsNodes().size)
+        assertFocusOn("the page", "request")
+        press(Key.DirectionLeft)
+        val now = focused()
+        assertTrue("LEFT from the page: the focus is on \"$now\", not on the rail", now in listOf("Home", "Movies", "Series", "Watchlist", "Zap", "Settings"))
+    }
+
+    @Test
+    fun eachIconOfThePortalsPaletteIsItsOwnGlyphAndAnyOtherNameThePuzzle() {
+        val palette = mapOf(
+            "library" to Lucide.Library,
+            "radar" to Lucide.Radar,
+            "download" to Lucide.Download,
+            "tv" to Lucide.Tv,
+            "music" to Lucide.Music,
+            "clapperboard" to Lucide.Clapperboard,
+            "settings" to Lucide.Settings,
+            "layout-grid" to Lucide.LayoutGrid,
+            "server" to Lucide.Server,
+            "boxes" to Lucide.Boxes,
+            "globe" to Lucide.Globe,
+            "wrench" to Lucide.Wrench,
+            "file-text" to Lucide.FileText,
+            "image" to Lucide.Image,
+            "list-video" to Lucide.ListVideo,
+            "users" to Lucide.Users,
+            "gauge" to Lucide.Gauge,
+            "database" to Lucide.Database,
+        )
+        for ((name, glyph) in palette) assertSame(name, glyph, pageIcon(name))
+        assertEquals("each its own glyph", palette.size, palette.values.toSet().size)
+        for (other in listOf("puzzle", "", "Globe", "rocket")) assertSame(other, Lucide.Puzzle, pageIcon(other))
     }
 
     private companion object {

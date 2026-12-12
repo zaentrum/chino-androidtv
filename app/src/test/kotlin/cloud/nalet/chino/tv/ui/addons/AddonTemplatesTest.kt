@@ -295,6 +295,17 @@ class AddonTemplatesTest {
     }
 
     @Test
+    fun aRowOfAListThatOpensNothingOffersNothingToPressThoughItNamesWhereItLeads() {
+        // The place the list is drawn in opens nothing, nor holds a row.
+        val list = show { ListTemplate(ITEMS, ORIGIN, onOpen = null, onHold = null, first = it, now = NOW) }
+        focus(list)
+        val monkaa = compose.onNode(hasContentDescription("Monkaa, 2013, on its way, 3h"))
+        assertNull("a row nothing opens can be pressed", monkaa.fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick))
+        assertNull("a row nothing opens is said as a button", monkaa.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Role))
+        monkaa.assert(isFocusable())
+    }
+
+    @Test
     fun aListInItsPlaceOpensARowsActionsOnAHeldOk() {
         val held = CopyOnWriteArrayList<String>()
         show { AddonShown(contribution(Template.List), Shown.Drawn(ContributionContent.ListOf(ITEMS, "")), onRetry = {}, onHold = { item, _ -> held += item.title }) }

@@ -590,6 +590,19 @@ class SearchGroupsScreenTest {
         assertFocusOn("DOWN on the last row", "Monkaa")
     }
 
+    @Test
+    fun theGroupsLastRowKeepsDownOnACardShorterThanTheOnesBesideIt() {
+        // The cards beside it have badges: taller, they reach further down.
+        state = SearchUiState.NoMatches
+        show(ListedReads(listOf(group)) { _, _ -> cards })
+        advance(250)
+        press(Key.DirectionDown)
+        repeat(2) { press(Key.DirectionRight) }
+        assertFocusOn("along the group", "Glass Half")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last row", "Glass Half")
+    }
+
     private companion object {
         val options = RoborazziOptions(
             compareOptions = RoborazziOptions.CompareOptions(

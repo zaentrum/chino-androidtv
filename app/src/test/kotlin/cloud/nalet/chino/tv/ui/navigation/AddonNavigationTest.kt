@@ -91,4 +91,19 @@ class AddonNavigationTest {
             assertEquals(emptyMap<String, String>(), valuesOfRoute(entry?.arguments?.getString("with").orEmpty()))
         }
     }
+
+    @Test
+    fun aPageOpensWithItsAddonAsTheServerNamesItWhateverItHolds() {
+        show()
+        val go = NavigationGo(nav)
+        // A space and a slash in the addon's name are its own, not the
+        // route's.
+        compose.runOnIdle { go.go(Leads.Page(AddonRoute("media requests/2", "discover"))) }
+        compose.runOnIdle {
+            val entry = nav.currentBackStackEntry
+            assertEquals(Routes.ADDON_PAGE, entry?.destination?.route)
+            assertEquals("media requests/2", entry?.arguments?.getString("addon"))
+            assertEquals("discover", entry?.arguments?.getString("key"))
+        }
+    }
 }
