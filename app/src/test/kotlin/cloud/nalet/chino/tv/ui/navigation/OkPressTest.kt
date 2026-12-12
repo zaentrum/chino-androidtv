@@ -57,7 +57,7 @@ class OkPressTest {
                         Focused(
                             Modifier.onKeyEvent { e ->
                                 val first = e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0
-                                if (first && e.nativeKeyEvent.keyCode == NativeKeyEvent.KEYCODE_DPAD_CENTER) {
+                                if (first && e.nativeKeyEvent.keyCode in opensOn) {
                                     nav.navigate("page")
                                     true
                                 } else {
@@ -89,6 +89,9 @@ class OkPressTest {
         LaunchedEffect(Unit) { inputMode.requestInputMode(InputMode.Keyboard) }
     }
 
+    /** The keys a notice opens its page on: OK, and Space as a keyboard's. */
+    private val opensOn = setOf(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.KEYCODE_SPACE)
+
     private fun key(action: Int, code: Int = NativeKeyEvent.KEYCODE_DPAD_CENTER, repeat: Int = 0) {
         compose.onRoot().performKeyPress(KeyEvent(NativeKeyEvent(0L, 0L, action, code, repeat)))
         compose.waitForIdle()
@@ -113,6 +116,21 @@ class OkPressTest {
         key(NativeKeyEvent.ACTION_DOWN, repeat = 1)
         key(NativeKeyEvent.ACTION_UP)
         assertEquals(2, pressed)
+    }
+
+    @Test
+    fun aHeldSpaceThatOpenedAScreenPressesNothingThereAsAClickableTakesSpaceForOk() {
+        show()
+        val space = NativeKeyEvent.KEYCODE_SPACE
+        key(NativeKeyEvent.ACTION_DOWN, space)
+        assertEquals("page", nav.currentDestination?.route)
+        key(NativeKeyEvent.ACTION_DOWN, space, repeat = 1)
+        key(NativeKeyEvent.ACTION_UP, space)
+        assertEquals("the page's first action was pressed by the Space that opened the page", 0, pressed)
+        // The next press is the page's own.
+        key(NativeKeyEvent.ACTION_DOWN, space)
+        key(NativeKeyEvent.ACTION_UP, space)
+        assertEquals(1, pressed)
     }
 
     @Test

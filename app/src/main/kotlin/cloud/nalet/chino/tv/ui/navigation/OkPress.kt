@@ -12,6 +12,17 @@ import androidx.compose.ui.input.key.type
  * focus there once it is let go: a page's first action, a title's play.
  */
 internal class OkPress {
+    private companion object {
+        /** The keys a clickable takes for OK: the remote's, a keyboard's
+         *  Enter and Space. */
+        val OK_KEYS = setOf(
+            android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+            android.view.KeyEvent.KEYCODE_ENTER,
+            android.view.KeyEvent.KEYCODE_NUMPAD_ENTER,
+            android.view.KeyEvent.KEYCODE_SPACE,
+        )
+    }
+
     // The screen the press went down on, while it is held.
     private var downOn: Any? = null
     private var held = false
@@ -19,13 +30,7 @@ internal class OkPress {
     /** Whether [e] is dropped: a repeat or the release of an OK that went
      *  down on another screen than the one showing, [screen]. */
     fun drops(e: KeyEvent, screen: Any?): Boolean {
-        val code = e.nativeKeyEvent.keyCode
-        if (code != android.view.KeyEvent.KEYCODE_DPAD_CENTER &&
-            code != android.view.KeyEvent.KEYCODE_ENTER &&
-            code != android.view.KeyEvent.KEYCODE_NUMPAD_ENTER
-        ) {
-            return false
-        }
+        if (e.nativeKeyEvent.keyCode !in OK_KEYS) return false
         return when (e.type) {
             KeyEventType.KeyDown -> if (e.nativeKeyEvent.repeatCount == 0) {
                 downOn = screen
