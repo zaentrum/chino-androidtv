@@ -97,6 +97,8 @@ class TitleAddonSectionsTest {
     private val movie = Item(id = "m1", title = "Quiet Orchard", kind = "movie", year = 2021, cast = cast)
     private val similar = listOf("Elephants Dream", "Caminandes", "Cosmos Laundromat", "Spring", "Sprite Fright", "Charge")
         .mapIndexed { i, t -> Item(id = "o$i", title = t, kind = "movie", year = 2006 + i * 3) }
+    /** More like this as a test has it; null for [similar]. */
+    private var similarNow: List<Item>? = null
     // A movie with its actors alone, and nothing like it.
     private val lone = Item(id = "m2", title = "Lone Pier", kind = "movie", cast = cast.filter { it.role == "actor" })
     private val series = Item(id = "s1", title = "Paper Station", kind = "series")
@@ -118,7 +120,7 @@ class TitleAddonSectionsTest {
                 else -> if (showFails) throw java.io.IOException("no answer") else series
             }
             "getProgress" -> ProgressResponse(positionSec = 0)
-            "similar" -> ItemsPage(if (args[0] == "m1") similar else emptyList())
+            "similar" -> ItemsPage(if (args[0] == "m1") similarNow ?: similar else emptyList())
             "seriesEpisodes" -> SeriesEpisodes(listOf(Season(1, episodes)))
             "continueWatching" -> ContinueWatchingResponse(emptyList())
             "mintStreamToken" -> StreamTokenResponse(token = "t")
@@ -265,6 +267,12 @@ class TitleAddonSectionsTest {
         // The page's last row: DOWN stays on it.
         press(Key.DirectionDown)
         assertFocusOn("DOWN on the last row", "Sintel")
+        // Nor sideways from a card shorter than the ones beside it, which
+        // have badges.
+        press(Key.DirectionRight)
+        assertFocusOn("RIGHT along the row", "Glass Half")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on the last row", "Glass Half")
         press(Key.DirectionUp)
         val now = focused()
         assertTrue("UP from the row: the focus is on \"$now\", not more like this", similar.any { now.contains(it.title) })
@@ -346,6 +354,17 @@ class TitleAddonSectionsTest {
     }
 
     private fun manyFacts(n: Int) = (1..n).map { Fact("fact $it", "value number $it", "") }
+
+    @Test
+    fun downOnMoreLikeThisThePagesLastRowStaysOnACardShorterThanTheOnesBesideIt() {
+        // A title of no year and no rating: its card has no line under its
+        // title.
+        similarNow = similar.mapIndexed { i, it -> if (i == 1) it.copy(year = null) else it }
+        show(answering())
+        focusCard("Caminandes")
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN on more like this, the last row", "Caminandes")
+    }
 
     @Test
     fun withFactsAloneMoreLikeThisStaysThePagesLastRowAndTheFactsComeIntoViewWithIt() {
