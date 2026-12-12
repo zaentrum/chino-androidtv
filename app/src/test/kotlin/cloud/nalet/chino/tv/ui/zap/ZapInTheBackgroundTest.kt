@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.ui.zap
 
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -27,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.concurrent.CountDownLatch
 import kotlin.random.Random
@@ -85,7 +87,13 @@ class ZapInTheBackgroundTest {
             random = Random(28),
         )
         compose.setContent { ZapScreen(viewModel = viewModel, onExpand = { _, _ -> }, onHome = {}) }
-        compose.waitUntil(5_000) { viewModel.state.value is ZapUiState.Active }
+        // Zap reads off the main thread and is handed back to it: under
+        // Robolectric what comes back runs only when the main thread is
+        // idled, and waiting alone doesn't.
+        compose.waitUntil(5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            viewModel.state.value is ZapUiState.Active
+        }
         compose.waitForIdle()
     }
 
