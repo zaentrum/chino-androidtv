@@ -18,6 +18,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -224,6 +225,16 @@ class AddonActionsScreenTest {
     }
 
     @Test
+    fun aButtonRestingShowsTheSpinnerBeforeItsLabelDimmed() {
+        val reads = reads()
+        val waiting = reads.held()
+        show(reads, page(title, mapOf("item" to "wing-it")))
+        press(Key.DirectionCenter)
+        compose.onNode(isFocused()).captureRoboImage("src/test/screenshots/addons_action_resting_focused.png", roborazziOptions = options)
+        release(waiting, ActionOutcome.Done("Asked for Wing It!"))
+    }
+
+    @Test
     fun theQuestionAsksFirstWithItsFocusOnCancelAndCancelOrBackSendNothing() {
         val reads = reads()
         show(reads, page(title, mapOf("item" to "wing-it")))
@@ -349,6 +360,38 @@ class AddonActionsScreenTest {
     }
 
     @Test
+    fun aContributionFoundGoneOnceThePageWentAsksForTheListNoMore() {
+        val reads = reads()
+        val waiting = reads.held()
+        show(reads, page(title, mapOf("item" to "wing-it")))
+        press(Key.DirectionCenter)
+        compose.runOnIdle { stack += "elsewhere" }
+        compose.waitForIdle()
+        release(waiting, ActionOutcome.Failed(refused = true, status = 404))
+        assertEquals("what it came to settles nothing", 0, reads.listAskedAgain)
+    }
+
+    @Test
+    fun theQuestionConfirmsWithTheDangerButtonWhereTheAddonMarksTheActionSoElseTheEmphasizedOne() {
+        val later = WING_IT.actions[1].copy(confirm = "Ask for Wing It! later?")
+        answers += ContentRead.Answered(ContributionContent.OneThing(WING_IT.copy(actions = listOf(REQUEST, later, WING_IT.actions[2]))))
+        val reads = reads()
+        show(reads, page(title, mapOf("item" to "wing-it")))
+        press(Key.DirectionRight)
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        assertTrue(menuNamed("remove"))
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "remove"))
+            .captureRoboImage("src/test/screenshots/addons_question_danger.png", roborazziOptions = options)
+        pressBack()
+        press(Key.DirectionLeft)
+        press(Key.DirectionCenter)
+        assertTrue(menuNamed("later"))
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "later"))
+            .captureRoboImage("src/test/screenshots/addons_question_emphasized.png", roborazziOptions = options)
+    }
+
+    @Test
     fun aReadAgainThatTakesAwayTheButtonFocusedGivesTheFocusToThePagesFirst() {
         val reads = reads()
         show(reads, page(title, mapOf("item" to "wing-it")))
@@ -380,6 +423,21 @@ class AddonActionsScreenTest {
         press(Key.DirectionCenter)
         assertEquals(listOf("requests decline"), reads.acted.toList())
         assertTrue(!menuNamed("actions for Wing It!"))
+        assertFocusOn("back on the row", "Wing It!")
+    }
+
+    @Test
+    fun aRowsActionThatFailedShowsTheBannerAtTheHeadOfTheList() {
+        val reads = reads()
+        reads.acting = { ActionOutcome.Failed(refused = true, status = 409) }
+        show(reads, page(asked))
+        holdOk()
+        press(Key.DirectionCenter)
+        assertEquals(listOf("requests approve"), reads.acted.toList())
+        assertTrue(says("That didn't work: requests refused it."))
+        val banner = compose.onNodeWithText("That didn't work: requests refused it.", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val row = compose.onNodeWithText("Wing It!", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("the banner $banner over the list's first row $row", banner.bottom <= row.top)
         assertFocusOn("back on the row", "Wing It!")
     }
 

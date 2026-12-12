@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.addons.ActionOutcome
 import cloud.nalet.chino.tv.data.addons.CONTRIBUTIONS_PATH
+import cloud.nalet.chino.tv.data.addons.ContentAction
 import cloud.nalet.chino.tv.data.addons.HeaderServer
 import cloud.nalet.chino.tv.data.addons.LIST
 import cloud.nalet.chino.tv.data.addons.ListKnown
@@ -12,6 +14,7 @@ import cloud.nalet.chino.tv.data.addons.Reply
 import cloud.nalet.chino.tv.data.addons.contributionListOf
 import cloud.nalet.chino.tv.ui.addons.containerAddonReads
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import cloud.nalet.chino.tv.data.auth.Account
 import cloud.nalet.chino.tv.data.auth.AccountStore
 import kotlinx.coroutines.runBlocking
@@ -122,6 +125,23 @@ class ContributionsWiringTest {
         val asked = listAsked.single()
         assertEquals("$CONTRIBUTIONS_PATH/sample/find?words=el", asked.path)
         assertEquals("Bearer viewer-token", asked.headers["authorization"])
+    }
+
+    @Test
+    fun anActionIsSentForTheAccountActiveAloneAndWithItsBearer() {
+        val c = AppContainer(ctx, accounts)
+        val reads = containerAddonReads(c) { "viewer" }
+        val find = contributionListOf(Json.parseToJsonElement(LIST))!!.contributions.first { it.key == "find" }
+        val keep = ContentAction("keep", "keep", mapOf("item" to JsonPrimitive("el")), danger = false, confirm = "")
+        // Another account than the one active: nothing is sent.
+        assertEquals(ActionOutcome.Dropped, runBlocking { reads.act("other", find, keep) })
+        assertTrue(server.seen.toString(), listAsked.isEmpty())
+        assertEquals(ActionOutcome.Done(""), runBlocking { reads.act("viewer", find, keep) })
+        val sent = listAsked.single()
+        assertEquals("POST", sent.method)
+        assertEquals("$CONTRIBUTIONS_PATH/sample/find/actions/keep", sent.path)
+        assertEquals("Bearer viewer-token", sent.headers["authorization"])
+        assertEquals("""{"item":"el"}""", sent.body)
     }
 
     @Test
