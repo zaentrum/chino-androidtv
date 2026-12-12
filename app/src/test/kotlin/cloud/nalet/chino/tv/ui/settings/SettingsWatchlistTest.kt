@@ -148,7 +148,9 @@ class SettingsWatchlistTest {
     private val onPage = mutableStateOf(true)
 
     /** Settings open, the server's features known as [offered] - and [asked],
-     *  what asking the server answers; [wait]: until the group is drawn. */
+     *  what asking the server answers; [wait]: until the group is drawn and,
+     *  unless the reads are held, the account's choice read. Until then the
+     *  switch rests and shows the choice last known on this device (16.4.7). */
     private fun show(offered: Boolean = true, asked: suspend () -> Boolean = { offered }, wait: Boolean = true) {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
         viewModel = ViewModelProvider(
@@ -180,6 +182,10 @@ class SettingsWatchlistTest {
         if (!wait) return
         compose.waitForIdle()
         if (offered) waitFor { exists("Separate movies and shows") }
+        // Who is active is looked up off the main thread before the choice
+        // is read: on a loaded machine the read can still be out once the
+        // group is drawn.
+        if (offered && !holdReads) waitFor { !viewModel.listsByKind.value.busy }
     }
 
     /** Settings left: the page goes, and its view model is cleared with it. */
