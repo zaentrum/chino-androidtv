@@ -108,7 +108,7 @@ class SettingsWatchlistTest {
             }
             "changeAccountSettings" -> {
                 val account = (args!![1] as RequestAccount).accountId
-                val on = (args[0] as AccountSettingsChange).watchlistByKind
+                val on = (args[0] as AccountSettingsChange).watchlistByKind!!
                 saves += account to on
                 if (holdSaves) {
                     @Suppress("UNCHECKED_CAST")

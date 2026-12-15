@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -253,6 +254,8 @@ fun ChinoTvNavHost(container: AppContainer) {
     }
     val snapshot = bootState.accounts
     val navController = rememberNavController()
+    // Settings opened from home's manage home: at the group home, with the focus on it.
+    var settingsAtHome by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     // The bell in every top bar: the person's notices, and the way to them.
     // Building it builds no API client (AppContainer.notices) — only the
     // bell, on the screens that exist once signed in, asks for notices.
@@ -499,6 +502,10 @@ fun ChinoTvNavHost(container: AppContainer) {
                     },
                     onSearch = { navController.navigate(Routes.SEARCH) },
                     onSettings = { navController.navigate(Routes.SETTINGS) },
+                    onManageHome = {
+                        settingsAtHome = true
+                        navController.navigate(Routes.SETTINGS)
+                    },
                     // launchSingleTop: the rail Watchlist button routes here from
                     // every screen — re-pressing it while the hub is already on
                     // top must not stack a second copy.
@@ -644,6 +651,8 @@ fun ChinoTvNavHost(container: AppContainer) {
                 val vm: SettingsViewModel = viewModel(factory = SettingsViewModel.factory(container))
                 SettingsScreen(
                     viewModel = vm,
+                    focusHomeGroup = settingsAtHome,
+                    onHomeGroupFocused = { settingsAtHome = false },
                     onSwitchAccount = {
                         navController.navigate(Routes.PICKER) {
                             popUpTo(Routes.LIBRARY) { inclusive = false }

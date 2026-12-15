@@ -14,9 +14,13 @@ import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import cloud.nalet.chino.tv.data.api.LoadFailure
@@ -72,6 +76,13 @@ class LibraryViewModel(
      *  it goes out under ([RequestAccount]). Blocking, so it is read off the
      *  main thread. */
     openedFor: () -> String?,
+    /** The ids of the home rows the active account switched off (change
+     *  4.C26): what home leaves out, as soon as it changes. */
+    hiddenRows: Flow<Set<String>> = flowOf(emptySet()),
+    /** Reads the account's choice of rows again, where the server keeps it:
+     *  as home opens and as the app comes back to the front, another device
+     *  may have changed it. */
+    private val refreshHiddenRows: suspend () -> Unit = {},
 ) : ViewModel() {
 
     /** The account the screen was opened for, read once off the main thread:
@@ -82,6 +93,11 @@ class LibraryViewModel(
     private val writesUnder = cloud.nalet.chino.tv.data.api.OpenedFor(viewModelScope, openedFor)
     private val _state = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
+
+    /** The ids of the home rows switched off (`HomeRow.id`); none while the
+     *  account's choice is not known. */
+    val hiddenRows: StateFlow<Set<String>> =
+        hiddenRows.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     /** The ids in the Watchlist, the shared cache every screen marks its
      *  cards from: Home is the first screen, so it warms it itself. */
@@ -111,6 +127,7 @@ class LibraryViewModel(
     init {
         telemetry.event("screen_view", extra = mapOf("screen" to "library"))
         viewModelScope.launch { userFlags.warm() }
+        viewModelScope.launch { runCatching { refreshHiddenRows() } }
         refresh()
         // Independent ticker for hero rotation — doesn't restart on filter
         // changes so the hero feels alive even when the grid is reloading.
@@ -295,6 +312,7 @@ class LibraryViewModel(
             firstResumeConsumed = true
             return
         }
+        viewModelScope.launch { runCatching { refreshHiddenRows() } }
         refreshContinueWatching()
     }
 
@@ -433,6 +451,13 @@ class LibraryViewModel(
                     container.chinoApi, container.streamTokenManager, container.telemetry, container.baseUrl, container.userFlags,
                     progressSaves = container.progressSaves,
                     openedFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
+                    // Left alone where the server keeps no such choice.
+                    hiddenRows = kotlinx.coroutines.flow.combine(
+                        container.serverFeatures.homeRowsChanges, container.accountSettings.homeRowsHidden,
+                    ) { offered, hidden -> if (offered) hidden ?: emptySet() else emptySet() },
+                    refreshHiddenRows = {
+                        if (container.serverFeatures.homeRows()) container.accountSettings.watchlistByKind(fresh = true)
+                    },
                 ) as T
         }
     }

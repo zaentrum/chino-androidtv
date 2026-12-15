@@ -289,6 +289,8 @@ class AppContainer internal constructor(
         ServerFeatures(
             kept = serverConfigStore.watchlistKindsBlocking(baseUrl),
             keep = { serverConfigStore.saveWatchlistKinds(baseUrl, it) },
+            keptHomeRows = serverConfigStore.homeRowsBlocking(baseUrl),
+            keepHomeRows = { serverConfigStore.saveHomeRows(baseUrl, it) },
         ) { chinoApi.serverConfig().features }
     }
 
@@ -306,6 +308,7 @@ class AppContainer internal constructor(
     suspend fun holdListsByKind() {
         // Built here, off the main thread: it reads what this TV kept.
         serverFeatures.watchlistKindsNow()
+        serverFeatures.homeRowsNow()
         accountSettings.holdActive()
     }
 
@@ -314,7 +317,9 @@ class AppContainer internal constructor(
      *  watchlist have both at their first frame. Fire-and-forget; a failure
      *  leaves them to ask again as they open. */
     fun warmListsByKind() {
-        appScope.launch { runCatching { listsByKind.ask(fresh = false) } }
+        appScope.launch {
+            runCatching { listsByKind.ask(fresh = false) }
+        }
     }
 
     /** Sends the actions addons put in a UI slot: a POST with the bearer that

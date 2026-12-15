@@ -30,6 +30,9 @@ class ServerFeatures(
     kept: Boolean?,
     /** Keeps features.watchlist_kinds as the server says it now. */
     private val keep: suspend (Boolean) -> Unit,
+    /** features.home_rows as the server said it the last time, as [kept]. */
+    keptHomeRows: Boolean? = null,
+    private val keepHomeRows: suspend (Boolean) -> Unit = {},
     private val fetch: suspend () -> ServerConfigResponse.Features,
 ) {
     private val mutex = Mutex()
@@ -42,6 +45,13 @@ class ServerFeatures(
     private var keptKinds: Boolean? = kept
 
     private val _watchlistKindsNow = MutableStateFlow(kept ?: false)
+
+    @Volatile
+    private var keptRows: Boolean? = keptHomeRows
+    private val _homeRowsNow = MutableStateFlow(keptHomeRows ?: false)
+
+    /** [homeRowsNow] as it changes. */
+    val homeRowsChanges: StateFlow<Boolean> = _homeRowsNow.asStateFlow()
 
     /** [watchlistKindsNow] as it changes: the server's answer where it
      *  differs from what was kept. */
@@ -58,7 +68,7 @@ class ServerFeatures(
             } catch (e: Exception) {
                 null
             }
-            answer?.let { keepKinds(it.watchlistKinds) }
+            answer?.let { keepKinds(it.watchlistKinds); keepRows(it.homeRows) }
             answer
         }
     }
@@ -77,6 +87,27 @@ class ServerFeatures(
             Unit
         }
     }
+
+    private suspend fun keepRows(on: Boolean) {
+        _homeRowsNow.value = on
+        if (keptRows == on) return
+        try {
+            keepHomeRows(on)
+            keptRows = on
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Unit
+        }
+    }
+
+    /** Whether the server keeps which rows of home are shown
+     *  (features.home_rows, change 16.C28): asked where it hasn't answered in
+     *  this session; where that fails, as it said before. */
+    suspend fun homeRows(): Boolean = features()?.homeRows ?: keptRows ?: false
+
+    /** [homeRows] as far as is known now, asking nothing. */
+    fun homeRowsNow(): Boolean = _homeRowsNow.value
 
     /** Whether the server takes bug reports (features.feedback). */
     suspend fun feedback(): Boolean = features()?.feedback ?: false

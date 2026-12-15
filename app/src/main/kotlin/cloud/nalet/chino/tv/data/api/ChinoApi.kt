@@ -595,6 +595,9 @@ data class ServerConfigResponse(val features: Features = Features()) {
         /** The account keeps Separate movies and shows, and a list is
          *  answered by kind (changes 8.C18 and 16.C25). */
         @SerialName("watchlist_kinds") val watchlistKinds: Boolean = false,
+        /** The account keeps which rows of home are shown, as home_rows_hidden
+         *  of its settings (change 16.C28). */
+        @SerialName("home_rows") val homeRows: Boolean = false,
         /** portal-api serves what the server's addons add to the apps
          *  (docs/chino, addons in the apps, 19.4.1): without it the app asks
          *  for no list of them. */
@@ -608,12 +611,25 @@ data class AccountSettingsResponse(
     /** Every list shows its movies and its shows apart; false while nothing
      *  is set. */
     @SerialName("watchlist_by_kind") val watchlistByKind: Boolean = false,
+    /** The ids of the home rows switched off (change 16.C28); none while
+     *  nothing is set: every row shows. */
+    @SerialName("home_rows_hidden") val homeRowsHidden: List<String> = emptyList(),
 )
 
-/** PATCH /v1/me/settings: the one field the switch sets. */
+/** PATCH /v1/me/settings: the field a switch sets; a field left null is
+ *  not sent, so the server keeps what it holds. */
 @Serializable
 data class AccountSettingsChange(
-    @SerialName("watchlist_by_kind") val watchlistByKind: Boolean,
+    @SerialName("watchlist_by_kind") val watchlistByKind: Boolean? = null,
+    @SerialName("home_rows_hidden") val homeRowsHidden: HomeRowsChange? = null,
+)
+
+/** The rows a device changed, and no others: the server applies it to the
+ *  list it holds (change 16.C28). */
+@Serializable
+data class HomeRowsChange(
+    val add: List<String>,
+    val remove: List<String>,
 )
 
 /** GET /v1/subtitles/languages: the server's subtitle languages, its order. */

@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.data
 
 import cloud.nalet.chino.tv.data.api.AccountSettingsChange
 import cloud.nalet.chino.tv.data.api.AccountSettingsResponse
+import cloud.nalet.chino.tv.data.api.HomeRowsChange
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.RequestAccount
@@ -35,6 +36,11 @@ interface LastKnownChoices {
     fun of(accountId: String): Boolean?
     fun keep(accountId: String, on: Boolean)
 
+    /** The ids of the home rows the account switched off (change 16.C28), as
+     *  last read or saved here; null where none was. */
+    fun hiddenRowsOf(accountId: String): Set<String>?
+    fun keepHiddenRows(accountId: String, hidden: Set<String>)
+
     /** The account has left this device: its choice goes with it. */
     fun forget(accountId: String)
 }
@@ -42,17 +48,25 @@ interface LastKnownChoices {
 /** [LastKnownChoices] held in memory only. */
 class LastKnownInMemory : LastKnownChoices {
     private val choices = ConcurrentHashMap<String, Boolean>()
+    private val hiddenRows = ConcurrentHashMap<String, Set<String>>()
     override fun of(accountId: String): Boolean? = choices[accountId]
     override fun keep(accountId: String, on: Boolean) { choices[accountId] = on }
-    override fun forget(accountId: String) { choices.remove(accountId) }
+    override fun hiddenRowsOf(accountId: String): Set<String>? = hiddenRows[accountId]
+    override fun keepHiddenRows(accountId: String, hidden: Set<String>) { hiddenRows[accountId] = hidden }
+    override fun forget(accountId: String) {
+        choices.remove(accountId)
+        hiddenRows.remove(accountId)
+    }
 }
 
 /** [LastKnownChoices] kept in the app's own preferences, each account under a
  *  digest of its id rather than the id itself. */
 class LastKnownOnDevice(private val prefs: android.content.SharedPreferences) : LastKnownChoices {
-    private fun key(accountId: String): String =
-        "watchlist_by_kind." + MessageDigest.getInstance("SHA-256")
-            .digest(accountId.toByteArray()).joinToString("") { "%02x".format(it) }
+    private fun digest(accountId: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(accountId.toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private fun key(accountId: String): String = "watchlist_by_kind." + digest(accountId)
+    private fun rowsKey(accountId: String): String = "home_rows_hidden." + digest(accountId)
 
     override fun of(accountId: String): Boolean? =
         key(accountId).let { if (prefs.contains(it)) prefs.getBoolean(it, false) else null }
@@ -61,8 +75,15 @@ class LastKnownOnDevice(private val prefs: android.content.SharedPreferences) : 
         prefs.edit().putBoolean(key(accountId), on).apply()
     }
 
+    override fun hiddenRowsOf(accountId: String): Set<String>? =
+        rowsKey(accountId).let { if (prefs.contains(it)) prefs.getStringSet(it, null)?.toSet() else null }
+
+    override fun keepHiddenRows(accountId: String, hidden: Set<String>) {
+        prefs.edit().putStringSet(rowsKey(accountId), hidden.toSet()).apply()
+    }
+
     override fun forget(accountId: String) {
-        prefs.edit().remove(key(accountId)).apply()
+        prefs.edit().remove(key(accountId)).remove(rowsKey(accountId)).apply()
     }
 }
 
@@ -70,7 +91,8 @@ class LastKnownOnDevice(private val prefs: android.content.SharedPreferences) : 
  * The settings the account keeps on the server, the same on every device it
  * signs in on (change 16.C25 of the specification): here Separate movies and
  * shows, which splits every list into its movies and its shows (section
- * 8.8.1). Read and written through GET and PATCH /api/v1/me/settings only.
+ * 8.8.1), and the home rows switched off (change 16.C28), held beside it the
+ * same way ([homeRowsHidden]). Read and written through GET and PATCH /api/v1/me/settings only.
  *
  * What is held is one account's: that of the choice of the account that was
  * active when it was asked for (change P.C16). Another account chosen takes
@@ -132,6 +154,27 @@ class AccountSettings(
      *  signed in, or another account chosen since. */
     val watchlistByKind: StateFlow<Boolean?> = _watchlistByKind.asStateFlow()
 
+    /** A change of one home row still to be saved: the row's id, and whether
+     *  it was switched off. */
+    private class RowChange(val id: String, val hidden: Boolean)
+
+    /** The rows' choice as last saved, read or last known; the changes made
+     *  and not yet answered, in order. Both under [lock]. */
+    private var savedRows: Set<String> = emptySet()
+    private val pendingRows = mutableListOf<RowChange>()
+
+    /** The last save of a row's change: the next waits for it. */
+    private var lastRowSave: Deferred<*>? = null
+
+    private val _homeRowsHidden = MutableStateFlow<Set<String>?>(null)
+
+    /** The ids of the home rows the active account switched off, as read or
+     *  saved for it, or as last known on this device (none) while it is read
+     *  or where that read failed, and the changes made since that are on
+     *  their way (a failed one goes again); null while nothing is held, as
+     *  [watchlistByKind]. */
+    val homeRowsHidden: StateFlow<Set<String>?> = _homeRowsHidden.asStateFlow()
+
     private val _reading = MutableStateFlow(false)
 
     /** Whether the active account's choice is being read. */
@@ -174,7 +217,7 @@ class AccountSettings(
             }
             synchronized(lock) {
                 readDoneLocked()
-                if (read != null) keepLocked(account, read.watchlistByKind, ask)
+                if (read != null) keepLocked(account, read.watchlistByKind, read.homeRowsHidden.toSet(), ask)
                 // Chosen anew while it was read: it is another choice's, and
                 // not shown.
                 if (now != choice || heldFor != choice) {
@@ -183,7 +226,11 @@ class AccountSettings(
                 }
                 askedFor = choice
                 // Not read: the choice held stays, and works.
-                if (read != null) _watchlistByKind.value = read.watchlistByKind
+                if (read != null) {
+                    _watchlistByKind.value = read.watchlistByKind
+                    savedRows = read.homeRowsHidden.toSet()
+                    publishRowsLocked()
+                }
                 _watchlistByKind.value
             }
         }
@@ -226,25 +273,56 @@ class AccountSettings(
      * ([LoadFailure]) - never by the server's words or codes.
      */
     fun saveWatchlistByKind(on: Boolean, under: ActiveChoice): Deferred<LoadFailure?> =
-        scope.async { save(on, under) }
+        scope.async { save(AccountSettingsChange(watchlistByKind = on), under) }
 
-    private suspend fun save(on: Boolean, under: ActiveChoice): LoadFailure? {
+    /** Saves one home row switched off or on again, in the same way as
+     *  [saveWatchlistByKind], sending that row alone (change 16.C28): it shows
+     *  as changed at once, waits for the changes before it, and goes back
+     *  where it is refused or not answered. */
+    fun saveHomeRow(id: String, hidden: Boolean, under: ActiveChoice): Deferred<LoadFailure?> {
+        val change = RowChange(id, hidden)
+        synchronized(lock) {
+            if (heldFor == under) {
+                pendingRows += change
+                publishRowsLocked()
+            }
+        }
+        val body = HomeRowsChange(
+            add = if (hidden) listOf(id) else emptyList(),
+            remove = if (hidden) emptyList() else listOf(id),
+        )
+        return synchronized(this) {
+            val before = lastRowSave
+            // One request at a time, in the order of the changes.
+            scope.async {
+                before?.join()
+                save(AccountSettingsChange(homeRowsHidden = body), under, change)
+            }.also { lastRowSave = it }
+        }
+    }
+
+    private suspend fun save(change: AccountSettingsChange, under: ActiveChoice, row: RowChange? = null): LoadFailure? {
         val account = under.accountId
             ?: return LoadFailure(LoadFailure.Kind.SignedOut, "nobody was signed in")
         val ask = asks.incrementAndGet()
         val kept = try {
-            api.changeAccountSettings(AccountSettingsChange(watchlistByKind = on), RequestAccount(account))
+            api.changeAccountSettings(change, RequestAccount(account))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // Back to the choice last saved.
+            if (row != null) synchronized(lock) { if (pendingRows.remove(row)) publishRowsLocked() }
             return loadFailureOf(e)
         }
         reads.withLock {
             val now = choiceNow()
             synchronized(lock) {
-                keepLocked(account, kept.watchlistByKind, ask)
+                keepLocked(account, kept.watchlistByKind, kept.homeRowsHidden.toSet(), ask)
+                row?.let { pendingRows.remove(it) }
                 if (heldFor == under && now == under) {
                     _watchlistByKind.value = kept.watchlistByKind
+                    savedRows = kept.homeRowsHidden.toSet()
+                    publishRowsLocked()
                     askedFor = under
                 }
             }
@@ -287,13 +365,19 @@ class AccountSettings(
         heldFor = choice
         askedFor = null
         _watchlistByKind.value = lastKnown.of(account) ?: false
+        savedRows = lastKnown.hiddenRowsOf(account) ?: emptySet()
+        pendingRows.clear()
+        publishRowsLocked()
         showReadingLocked()
     }
 
-    /** [on] kept as [account]'s last known, unless the account was forgotten
-     *  after [ask] began. Must hold [lock]. */
-    private fun keepLocked(account: String, on: Boolean, ask: Long) {
-        if (ask > (forgottenAt[account] ?: 0L)) lastKnown.keep(account, on)
+    /** [on] and [hidden] kept as [account]'s last known, unless the account
+     *  was forgotten after [ask] began. Must hold [lock]. */
+    private fun keepLocked(account: String, on: Boolean, hidden: Set<String>, ask: Long) {
+        if (ask > (forgottenAt[account] ?: 0L)) {
+            lastKnown.keep(account, on)
+            lastKnown.keepHiddenRows(account, hidden)
+        }
     }
 
     /** The read out is done. Must hold [lock]. */
@@ -312,7 +396,17 @@ class AccountSettings(
         heldFor = null
         askedFor = null
         _watchlistByKind.value = null
+        savedRows = emptySet()
+        pendingRows.clear()
+        publishRowsLocked()
         showReadingLocked()
+    }
+
+    /** [homeRowsHidden] from what was saved and what is on its way. Must
+     *  hold [lock]. */
+    private fun publishRowsLocked() {
+        _homeRowsHidden.value = if (heldFor == null) null else
+            pendingRows.fold(savedRows) { rows, c -> if (c.hidden) rows + c.id else rows - c.id }
     }
 }
 

@@ -296,7 +296,7 @@ class AccountSettingsTest {
                     COROUTINE_SUSPENDED
                 }
                 "changeAccountSettings" -> {
-                    val change = (args!![1] as RequestAccount).accountId to (args[0] as AccountSettingsChange).watchlistByKind
+                    val change = (args!![1] as RequestAccount).accountId to (args[0] as AccountSettingsChange).watchlistByKind!!
                     saves.put((args.last() as Continuation<Any?>) to change)
                     COROUTINE_SUSPENDED
                 }

@@ -138,7 +138,7 @@ class WatchlistByKindTest {
             } else {
                 AccountSettingsResponse(serverOn)
             }
-            "changeAccountSettings" -> AccountSettingsResponse((args!![0] as AccountSettingsChange).watchlistByKind)
+            "changeAccountSettings" -> AccountSettingsResponse((args!![0] as AccountSettingsChange).watchlistByKind!!)
             "getWatchlistOfKind" -> {
                 val listId = args!![0] as String
                 val kind = args[1] as String

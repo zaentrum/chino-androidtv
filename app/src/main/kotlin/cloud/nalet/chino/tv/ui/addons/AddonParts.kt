@@ -528,10 +528,10 @@ private fun StateBlock(error: Boolean, title: String, modifier: Modifier, conten
 }
 
 /** The design system's empty state of the nothing-yet kind, [title] alone
- *  under its picture, with nothing under it. */
+ *  under its picture, with nothing under it unless [content] is given. */
 @Composable
-fun EmptyState(title: String, modifier: Modifier = Modifier) {
-    StateBlock(error = false, title = title, modifier = modifier)
+fun EmptyState(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit = {}) {
+    StateBlock(error = false, title = title, modifier = modifier, content = content)
 }
 
 /** A list with nothing in it, or a page all of whose rows are left out:

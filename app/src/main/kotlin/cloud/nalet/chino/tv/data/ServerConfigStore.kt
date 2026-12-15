@@ -112,9 +112,33 @@ class ServerConfigStore(context: Context) {
      *  one server's, the one connected. */
     suspend fun saveWatchlistKinds(baseUrl: String, on: Boolean) {
         ds.edit { p ->
-            p[KEY_FEATURES_OF] = baseUrl
+            ownFeatures(p, baseUrl)
             p[KEY_WATCHLIST_KINDS] = on
         }
+    }
+
+    /** Whether the server at [baseUrl] said features.home_rows the last time
+     *  it answered (change 16.C28), as [watchlistKindsBlocking]. */
+    fun homeRowsBlocking(baseUrl: String): Boolean? = runBlocking {
+        val p = ds.data.first()
+        p[KEY_HOME_ROWS]?.takeIf { p[KEY_FEATURES_OF] == baseUrl }
+    }
+
+    /** Keeps what the server at [baseUrl] said ([homeRowsBlocking]). */
+    suspend fun saveHomeRows(baseUrl: String, on: Boolean) {
+        ds.edit { p ->
+            ownFeatures(p, baseUrl)
+            p[KEY_HOME_ROWS] = on
+        }
+    }
+
+    /** What is kept of the features is one server's: another's goes. */
+    private fun ownFeatures(p: androidx.datastore.preferences.core.MutablePreferences, baseUrl: String) {
+        if (p[KEY_FEATURES_OF] != baseUrl) {
+            p.remove(KEY_WATCHLIST_KINDS)
+            p.remove(KEY_HOME_ROWS)
+        }
+        p[KEY_FEATURES_OF] = baseUrl
     }
 
     /** The list of what the server's addons add, as last answered, kept for
@@ -183,6 +207,7 @@ class ServerConfigStore(context: Context) {
         /** The server [KEY_WATCHLIST_KINDS] is of. */
         val KEY_FEATURES_OF = stringPreferencesKey("features_base_url")
         val KEY_WATCHLIST_KINDS = booleanPreferencesKey("features_watchlist_kinds")
+        val KEY_HOME_ROWS = booleanPreferencesKey("features_home_rows")
 
         /** The copy of the list of what the addons add: whose, its tag, the
          *  answer as it came. */

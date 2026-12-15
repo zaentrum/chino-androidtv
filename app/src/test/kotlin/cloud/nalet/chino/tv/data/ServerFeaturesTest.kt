@@ -104,4 +104,23 @@ class ServerFeaturesTest {
         assertTrue(features.watchlistKinds())
         assertTrue(features.watchlistKindsNow())
     }
+
+    @Test
+    fun `16_C28 features home_rows is read from the config, off where the server doesn't say, and kept on the device`() = runBlocking {
+        val json = Json { ignoreUnknownKeys = true }
+        assertTrue(json.decodeFromString(ServerConfigResponse.serializer(), """{"features":{"home_rows":true}}""").features.homeRows)
+        assertFalse(json.decodeFromString(ServerConfigResponse.serializer(), """{"features":{"feedback":true}}""").features.homeRows)
+        val kept = mutableListOf<Boolean>()
+        val features = ServerFeatures(kept = null, keep = {}, keptHomeRows = null, keepHomeRows = { kept += it }) {
+            ServerConfigResponse.Features(homeRows = true)
+        }
+        assertFalse(features.homeRowsNow())
+        assertTrue(features.homeRows())
+        assertTrue(features.homeRowsNow())
+        assertEquals(listOf(true), kept)
+        // Said before, the server's answer failing: as it said.
+        val failed = ServerFeatures(kept = null, keep = {}, keptHomeRows = true) { throw IOException("no connection") }
+        assertTrue(failed.homeRowsNow())
+        assertTrue(failed.homeRows())
+    }
 }

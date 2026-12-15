@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AccountSettings
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.AppSettings
+import cloud.nalet.chino.tv.data.HomeRow
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.loadFailureOf
@@ -67,6 +68,25 @@ private fun listsByKindShown(
         failure = failure.takeIf { saving == null },
     )
 
+/**
+ * The home group as settings show it (change 16.C28): the ids of the rows
+ * switched off - [hidden], the account's with the changes on their way, or
+ * the one last known on this device while it is read - and null leaves the
+ * group out, where it isn't offered or nothing is held for the account. The
+ * switches are busy while the choice is [reading]; [failure] says why the
+ * last save failed, until a switch is used again.
+ */
+data class HomeRowsSetting(
+    val hidden: Set<String>? = null,
+    val reading: Boolean = false,
+    val failure: LoadFailure? = null,
+) {
+    /** Busy: the switches show their choice and take no press. */
+    val busy: Boolean get() = reading
+
+    fun shown(row: HomeRow): Boolean = hidden?.let { row.id !in it } ?: true
+}
+
 class SettingsViewModel(
     private val store: SettingsStore,
     private val telemetry: Telemetry,
@@ -90,6 +110,12 @@ class SettingsViewModel(
     private val kindsOfferedNow: () -> Boolean,
     /** The settings the active account keeps on the server. */
     private val accountSettings: AccountSettings,
+    /** Whether the server keeps the home rows' choice (features.home_rows,
+     *  change 16.C28), asked where it hasn't answered yet; where that fails,
+     *  as it said before. */
+    private val homeRowsOffered: suspend () -> Boolean = { false },
+    /** The same as far as is known, asking nothing. */
+    private val homeRowsOfferedNow: () -> Boolean = { false },
 ) : ViewModel() {
     init { telemetry.event("screen_view", extra = mapOf("screen" to "settings")) }
 
@@ -97,6 +123,9 @@ class SettingsViewModel(
      *  page opens - the server's answer, or what it said before, kept on
      *  this device - then as it answers. */
     private val kindsAvailable = MutableStateFlow(kindsOfferedNow())
+
+    /** Whether the home group is offered, as [kindsAvailable] is known. */
+    private val homeAvailable = MutableStateFlow(homeRowsOfferedNow())
 
     /** The read the page makes as it opens is still out: the switch is busy
      *  from the first frame until it has answered. */
@@ -124,13 +153,32 @@ class SettingsViewModel(
         listsByKindShown(kindsAvailable.value, accountSettings.watchlistByKind.value, true, null, null),
     )
 
+    private val homeFailure = MutableStateFlow<LoadFailure?>(null)
+
+    /** The home group (change 16.C28), from the first frame what is known
+     *  already - the rows switched off as last known on this device - then as
+     *  the read and a save answer. */
+    val homeRows: StateFlow<HomeRowsSetting> = combine(
+        combine(homeAvailable, accountSettings.homeRowsHidden) { offered, held -> held.takeIf { offered } },
+        combine(accountSettings.reading, kindsOpening) { reading, opening -> reading || opening },
+        homeFailure,
+    ) { held, reading, failure ->
+        HomeRowsSetting(held, reading, failure).takeIf { held != null } ?: HomeRowsSetting()
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        accountSettings.homeRowsHidden.value.takeIf { homeAvailable.value }
+            ?.let { HomeRowsSetting(it, reading = true) } ?: HomeRowsSetting(),
+    )
+
     init {
         viewModelScope.launch {
-            if (kindsAvailable.value) {
+            if (kindsAvailable.value || homeAvailable.value) {
                 // Known as offered: the choice is read again at once - it may
                 // have been changed on another device - beside asking the
                 // server where it hasn't answered.
                 launch { kindsAvailable.value = kindsOffered() }
+                launch { homeAvailable.value = homeRowsOffered() }
                 try {
                     accountSettings.watchlistByKind(fresh = true)
                 } finally {
@@ -138,11 +186,10 @@ class SettingsViewModel(
                 }
             } else {
                 try {
-                    if (kindsOffered()) {
-                        kindsAvailable.value = true
-                        // Read again: it may have been changed on another device.
-                        accountSettings.watchlistByKind(fresh = true)
-                    }
+                    if (kindsOffered()) kindsAvailable.value = true
+                    if (homeRowsOffered()) homeAvailable.value = true
+                    // Read again: it may have been changed on another device.
+                    if (kindsAvailable.value || homeAvailable.value) accountSettings.watchlistByKind(fresh = true)
                 } finally {
                     kindsOpening.value = false
                 }
@@ -171,6 +218,29 @@ class SettingsViewModel(
                 loadFailureOf(e)
             }
             kindsSaving.value = null
+        }
+    }
+
+    /** A home row's switch pressed: [row] shown or not, at once on the page
+     *  and on home, and saved for the account whose choice it shows - that
+     *  row alone, after the changes made before it. A press while the choice
+     *  is read does nothing. Where the save fails the switch goes back to
+     *  the choice last saved, and says so until a switch is used again. */
+    fun setHomeRow(row: HomeRow, shown: Boolean) {
+        if (kindsOpening.value) return
+        val under = accountSettings.pressedUnder() ?: return
+        telemetry.event("setting_change", extra = mapOf("key" to "homeRow.${row.id}", "value" to shown.toString()))
+        homeFailure.value = null
+        val save = accountSettings.saveHomeRow(row.id, hidden = !shown, under = under)
+        viewModelScope.launch {
+            val failure = try {
+                save.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                loadFailureOf(e)
+            }
+            if (failure != null) homeFailure.value = failure
         }
     }
 
@@ -284,6 +354,8 @@ class SettingsViewModel(
                     subtitleLanguages = container.subtitleLanguages::get,
                     kindsOffered = container.serverFeatures::watchlistKinds,
                     kindsOfferedNow = container.serverFeatures::watchlistKindsNow,
+                    homeRowsOffered = container.serverFeatures::homeRows,
+                    homeRowsOfferedNow = container.serverFeatures::homeRowsNow,
                     accountSettings = container.accountSettings,
                 ) as T
         }

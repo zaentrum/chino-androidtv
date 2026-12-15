@@ -1,5 +1,7 @@
 package cloud.nalet.chino.tv.ui.settings
 
+import cloud.nalet.chino.tv.data.HomeRow
+import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoPage
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -112,10 +114,16 @@ fun SettingsScreen(
     onAccountClick: () -> Unit = {},
     noticesBell: cloud.nalet.chino.tv.ui.notices.NoticesBell? = null,
     activeAccount: cloud.nalet.chino.tv.data.auth.Account? = null,
+    /** Opened by home's manage home (change 4.C26): the focus goes to the
+     *  first switch of the home group, not the rail. */
+    focusHomeGroup: Boolean = false,
+    /** The focus was placed, or the page was left: the request is spent. */
+    onHomeGroupFocused: () -> Unit = {},
 ) {
     val s by viewModel.state.collectAsState()
     val reportsTaken by viewModel.reportsTaken.collectAsState()
     val listsByKind by viewModel.listsByKind.collectAsState()
+    val homeRows by viewModel.homeRows.collectAsState()
     val bugReport by viewModel.bugReport.collectAsState()
     var showReportPanel by remember { mutableStateOf(false) }
     // The languages each setting offers (LanguageChoices.kt): the server's
@@ -143,6 +151,7 @@ fun SettingsScreen(
     val keys = listOfNotNull(
         "intro", "credits", "next", "fewer", "more",
         "kinds".takeIf { listsByKind.shown != null },
+        *(if (homeRows.hidden != null) HomeRow.entries.map { homeRowKey(it) } else emptyList()).toTypedArray(),
         "audio", "subtitles",
         "profile".takeIf { onProfile != null },
         "switch".takeIf { onSwitchAccount != null },
@@ -161,8 +170,15 @@ fun SettingsScreen(
     fun endAlong(vararg sectionKeys: String): FocusAlong? = pageEnd.bottom.takeIf { endsPage(*sectionKeys) }
     fun endKeys(vararg sectionKeys: String): Modifier = if (endsPage(*sectionKeys)) pageEnd.onDown else Modifier
     LaunchedEffect(Unit) {
-        if (!back.restore()) requestSoon(railFocus)
+        if (!focusHomeGroup && !back.restore()) requestSoon(railFocus)
     }
+    LaunchedEffect(focusHomeGroup, homeRows.hidden != null) {
+        if (focusHomeGroup && homeRows.hidden != null) {
+            requestSoon(order[homeRowKey(HomeRow.entries.first())])
+            onHomeGroupFocused()
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onHomeGroupFocused() } }
     // A menu or the report dialog that closes - a pick, BACK, close - takes
     // its focused row with it: the focus goes back to the row or the button
     // that opened it, never to the first item on the screen (the rail's
@@ -272,6 +288,14 @@ fun SettingsScreen(
                     setting = listsByKind,
                     onChange = viewModel::setListsByKind,
                     modifier = Modifier.inReadingOrder(order, "kinds"),
+                )
+            }
+            // After the watchlist group: a switch for each row of home.
+            if (homeRows.hidden != null) {
+                HomeRowsGroup(
+                    setting = homeRows,
+                    onChange = viewModel::setHomeRow,
+                    modifierOf = { row -> Modifier.inReadingOrder(order, homeRowKey(row)) },
                 )
             }
             Section(
@@ -775,27 +799,63 @@ internal fun ListsByKindGroup(
             onChange = onChange,
             modifier = modifier,
         )
-        setting.failure?.let { failure ->
-            val cause = causeSentence(failure)
-            Text(
-                text = listOfNotNull(LISTS_BY_KIND_SAVE_FAILED, cause).joinToString(" "),
-                color = ChinoFg,
-                modifier = Modifier
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .fillMaxWidth()
-                    .background(ChinoErrorBg)
-                    .border(1.dp, ChinoError, RectangleShape)
-                    .semantics { liveRegion = LiveRegionMode.Polite }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+        setting.failure?.let { failure -> SaveFailedBanner(failure) }
+    }
+}
+
+/** The one line under the home group's heading (section 16.4.8). */
+internal const val HOME_GROUP_LINE = "Choose which rows home shows. Your choice goes with your account, to every device you sign in on."
+
+internal fun homeRowKey(row: HomeRow): String = "home:" + row.id
+
+/**
+ * The home group (change 16.C28): a switch for each row of home, named as the
+ * row is, its line under it, all on at first. Busy while read or saved, a
+ * failed save said under the group as the watchlist group says it.
+ * [modifierOf] gives each switch's own modifier.
+ */
+@Composable
+internal fun HomeRowsGroup(
+    setting: HomeRowsSetting,
+    onChange: (HomeRow, Boolean) -> Unit,
+    modifierOf: (HomeRow) -> Modifier = { Modifier },
+) {
+    if (setting.hidden == null) return
+    Section(title = "home", subtitle = HOME_GROUP_LINE) {
+        HomeRow.entries.forEach { row ->
+            ToggleRow(
+                label = row.label,
+                help = null,
+                value = setting.shown(row),
+                busy = setting.busy,
+                onChange = { onChange(row, it) },
+                modifier = modifierOf(row),
             )
         }
+        setting.failure?.let { failure -> SaveFailedBanner(failure) }
     }
+}
+
+@Composable
+private fun SaveFailedBanner(failure: LoadFailure) {
+    val cause = causeSentence(failure)
+    Text(
+        text = listOfNotNull(LISTS_BY_KIND_SAVE_FAILED, cause).joinToString(" "),
+        color = ChinoFg,
+        modifier = Modifier
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .fillMaxWidth()
+            .background(ChinoErrorBg)
+            .border(1.dp, ChinoError, RectangleShape)
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    )
 }
 
 @Composable
 private fun ToggleRow(
     label: String,
-    help: String,
+    help: String?,
     value: Boolean,
     onChange: (Boolean) -> Unit,
     /** On its on/off button. */
@@ -813,7 +873,7 @@ private fun ToggleRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = label, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-            Text(
+            if (help != null) Text(
                 text = help,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,

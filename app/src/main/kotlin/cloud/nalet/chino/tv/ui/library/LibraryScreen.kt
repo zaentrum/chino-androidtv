@@ -69,6 +69,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
+import cloud.nalet.chino.tv.data.HomeRow
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.episodeCode
 import cloud.nalet.chino.tv.ui.addons.LocalAddonMore
@@ -133,6 +134,8 @@ fun LibraryScreen(
     onPlayCard: (itemId: String, resumeSec: Int) -> Unit = { id, _ -> onHeroPlay(id) },
     onSearch: () -> Unit = {},
     onSettings: () -> Unit = {},
+    /** manage home, on home's empty state: settings at the group home. */
+    onManageHome: () -> Unit = onSettings,
     onWatchlist: () -> Unit = {},
     onAccountClick: () -> Unit = {},
     onMoviesNav: () -> Unit = {},
@@ -144,6 +147,7 @@ fun LibraryScreen(
     val state by viewModel.state.collectAsState()
     val homeEntryNonce by viewModel.homeEntryNonce.collectAsState()
     // The ids in the Watchlist: every card's bookmark.
+    val hiddenRows by viewModel.hiddenRows.collectAsState()
     val watchlist by viewModel.watchlist.collectAsState()
     // Refresh the continue-watching shelf whenever the screen comes back to
     // the foreground — covers "user finished an episode and pressed BACK"
@@ -194,6 +198,8 @@ fun LibraryScreen(
                     heroIndex = s.heroIndex,
                     heroCount = s.heroPool.size,
                     topRated = s.topRated,
+                    hiddenRows = hiddenRows,
+                    onManageHome = onManageHome,
                     onItemSelected = onItemSelected,
                     onHeroPlay = onHeroPlay,
                     onSearch = onSearch,
@@ -233,6 +239,13 @@ internal fun LibraryContent(
     heroIndex: Int = 0,
     heroCount: Int = 0,
     topRated: List<Item> = emptyList(),
+    /** The ids of the home rows switched off in settings ([HomeRow.id]): left
+     *  out as an empty row is; the others keep their order, the hero stays
+     *  (change 4.C26). */
+    hiddenRows: Set<String> = emptySet(),
+    /** manage home, on the empty state that stands for a home whose every row
+     *  is switched off and that has no hero: settings at the group home. */
+    onManageHome: () -> Unit = {},
     onItemSelected: (String) -> Unit,
     onHeroPlay: (String) -> Unit,
     onSearch: () -> Unit,
@@ -255,6 +268,18 @@ internal fun LibraryContent(
     onPlayCard: (itemId: String, resumeSec: Int) -> Unit = { id, _ -> onHeroPlay(id) },
 ) {
     val featured = heroItem
+    // Titles in the library, but nothing for home to show: no hero, and every
+    // row that has titles is switched off (change 4.C26).
+    val rowsToShow = listOf(
+        HomeRow.ContinueWatching to continueWatching.any { !it.upNext },
+        HomeRow.NextUp to continueWatching.any { it.upNext },
+        HomeRow.RecentlyAddedMovies to movies.isNotEmpty(),
+        HomeRow.RecentlyAddedShows to series.isNotEmpty(),
+        HomeRow.TopRated to topRated.isNotEmpty(),
+    )
+    val nothingOnHome = featured == null &&
+        rowsToShow.any { it.second } && rowsToShow.none { (row, has) -> has && row.id !in hiddenRows }
+    val manageHomeFocus = remember { FocusRequester() }
     // Hold-OK on any card opens a single shared actions menu hosted here at the
     // top of the content (so its scrim covers the whole page). Cards request it
     // via onShowCardMenu; null = closed.
@@ -288,10 +313,12 @@ internal fun LibraryContent(
     // BACK from what a card opened - a title's page, the player from its
     // menu - gives the focus back to that card instead.
     val back = rememberReturnFocus()
-    LaunchedEffect(homeEntryNonce) {
+    LaunchedEffect(homeEntryNonce, nothingOnHome) {
         if (back.restore()) return@LaunchedEffect
         repeat(3) {
-            if (runCatching { heroPlayFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            // Nothing on home: no Play button or card to take the focus.
+            val first = if (nothingOnHome) manageHomeFocus else heroPlayFocus
+            if (runCatching { first.requestFocus() }.isSuccess) return@LaunchedEffect
             androidx.compose.runtime.withFrameNanos { }
         }
         runCatching { searchFocus.requestFocus() }
@@ -371,9 +398,22 @@ internal fun LibraryContent(
             // rows where the user is mid-progress; "Next Up" gets rows where
             // chino-api substituted the next episode (server stamps
             // up_next: true; no saved position).
+            if (nothingOnHome) {
+                cloud.nalet.chino.tv.ui.addons.EmptyState(title = "nothing on home") {
+                    Text(
+                        text = "Every row is switched off in settings.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
+                    )
+                    ChinoButton(onClick = onManageHome, modifier = Modifier.focusRequester(manageHomeFocus)) {
+                        Text(text = "manage home", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
             val cwRows = continueWatching.filterNot { it.upNext }
             val nextUpRows = continueWatching.filter { it.upNext }
-            if (cwRows.isNotEmpty()) {
+            if (cwRows.isNotEmpty() && HomeRow.ContinueWatching.id !in hiddenRows) {
                 ShelfHeading("continue watching")
                 ContinueWatchingRow(
                     items = cwRows,
@@ -393,7 +433,7 @@ internal fun LibraryContent(
                 )
                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(20.dp))
             }
-            if (nextUpRows.isNotEmpty()) {
+            if (nextUpRows.isNotEmpty() && HomeRow.NextUp.id !in hiddenRows) {
                 ShelfHeading("next up")
                 ContinueWatchingRow(
                     items = nextUpRows,
@@ -420,7 +460,7 @@ internal fun LibraryContent(
             // the full Movies/Series overview (#150 web parity). No inline
             // paging — the shelf no longer grows endlessly as the user
             // D-pads right; paging-to-full lives on the BrowseScreen.
-            if (movies.isNotEmpty()) {
+            if (movies.isNotEmpty() && HomeRow.RecentlyAddedMovies.id !in hiddenRows) {
                 ShelfHeading("recently added movies")
                 ItemGrid(
                     items = movies,
@@ -437,7 +477,7 @@ internal fun LibraryContent(
                 )
                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(20.dp))
             }
-            if (series.isNotEmpty()) {
+            if (series.isNotEmpty() && HomeRow.RecentlyAddedShows.id !in hiddenRows) {
                 ShelfHeading("recently added shows")
                 ItemGrid(
                     items = series,
@@ -453,7 +493,7 @@ internal fun LibraryContent(
                 )
                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(20.dp))
             }
-            if (topRated.isNotEmpty()) {
+            if (topRated.isNotEmpty() && HomeRow.TopRated.id !in hiddenRows) {
                 ShelfHeading("top rated")
                 ItemGrid(
                     items = topRated,
@@ -470,7 +510,7 @@ internal fun LibraryContent(
                     shelf = "top",
                 )
             }
-            if (movies.isEmpty() && series.isEmpty()) {
+            if (movies.isEmpty() && series.isEmpty() && !nothingOnHome) {
                 Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                     Text(
                         text = if (filter.isActive) "No items match the current filter." else stringResource(R.string.library_empty),

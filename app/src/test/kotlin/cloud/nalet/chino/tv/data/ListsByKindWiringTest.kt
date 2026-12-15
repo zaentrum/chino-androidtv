@@ -98,8 +98,9 @@ class ListsByKindWiringTest {
         assertEquals(ListsByKindSetting(shown = true, reading = true), settings.listsByKind.value)
         waitFor { !settings.listsByKind.value.busy }
         assertEquals(true, settings.listsByKind.value.shown)
-        // The choice last known, under a digest of the account's id.
-        assertEquals(1, lastKnownOnDevice.all.size)
+        // The choices last known - Separate movies and shows, the home rows
+        // switched off - under a digest of the account's id.
+        assertEquals(2, lastKnownOnDevice.all.size)
         assertTrue(lastKnownOnDevice.all.keys.none { "viewer" in it })
         // The account gone from the TV: its choice too.
         container.forgetAccount("viewer")
