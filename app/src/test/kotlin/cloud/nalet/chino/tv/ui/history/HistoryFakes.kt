@@ -1,0 +1,125 @@
+package cloud.nalet.chino.tv.ui.history
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.api.ViewingMonth
+import cloud.nalet.chino.tv.data.api.ViewingMonths
+import cloud.nalet.chino.tv.data.auth.ActiveChoice
+import cloud.nalet.chino.tv.data.auth.StreamTokenManager
+import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+
+/**
+ * chino-api's two answers of change 16.C29, faked in the shape of the
+ * contract: `GET /me/viewings/months?kind=&tz=` and
+ * `GET /me/viewings?month=&kind=&tz=&limit=&offset=`. Made-up titles only.
+ */
+class FakeHistoryServer {
+    /** kind -> the months, newest first. */
+    val months = mutableMapOf(
+        "all" to listOf(
+            ViewingMonth("2026-11", 3), ViewingMonth("2026-10", 2),
+            ViewingMonth("2026-03", 1), ViewingMonth("2025-12", 4),
+        ),
+        "movies" to listOf(ViewingMonth("2026-11", 1), ViewingMonth("2025-12", 1)),
+        "shows" to emptyList(),
+    )
+
+    /** "kind month" -> the viewings of that month, newest first. */
+    val rows = mutableMapOf<String, List<Item>>(
+        "all 2026-11" to listOf(
+            row("m3", "movie", "2026-11-20T10:00:00+01:00"),
+            row("e2", "episode", "2026-11-10T10:00:00+01:00"),
+            row("m3", "movie", "2026-11-02T00:30:00+01:00"),
+        ),
+        "all 2026-10" to listOf(row("m2", "movie", "2026-10-30T10:00:00+01:00"), row("e1", "episode", "2026-10-03T10:00:00+01:00")),
+        "all 2026-03" to listOf(row("m1", "movie", "2026-03-09T10:00:00+01:00")),
+        "all 2025-12" to listOf(
+            row("m4", "movie", "2025-12-24T10:00:00+01:00"), row("m4", "movie", "2025-12-12T10:00:00+01:00"),
+            row("m5", "movie", "2025-12-05T10:00:00+01:00"), row("m6", "movie", "2025-12-01T10:00:00+01:00"),
+        ),
+        "movies 2026-11" to listOf(row("m3", "movie", "2026-11-20T10:00:00+01:00")),
+        "movies 2025-12" to listOf(row("m4", "movie", "2025-12-24T10:00:00+01:00")),
+    )
+
+    /** Every request as made: "months all Europe/Zurich", "viewings all 2026-11 Europe/Zurich 60 0". */
+    val asked = CopyOnWriteArrayList<String>()
+
+    /** Months whose viewings fail once. */
+    @Volatile var failMonth: String? = null
+
+    /** The months of the movies are held until this is counted down. */
+    @Volatile var movieHold: CountDownLatch? = null
+
+    /** Counted down once the held answer of the movies is on its way back. */
+    val movieAnswered = CountDownLatch(1)
+
+    /** The next this-many getItem calls fail. */
+    @Volatile var itemFailures = 0
+
+    fun row(id: String, kind: String, at: String) =
+        Item(id = id, title = "Title $id", kind = kind, watchedAt = at, year = 2001, parentId = if (kind == "episode") "show" else null)
+
+    val api: ChinoApi = java.lang.reflect.Proxy.newProxyInstance(
+        ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "viewingMonths" -> {
+                val kind = args!![0] as String
+                asked += "months $kind ${args[1]}"
+                if (kind == "movies") movieHold?.await()
+                ViewingMonths(months.getValue(kind)).also { if (kind == "movies") movieAnswered.countDown() }
+            }
+            "viewings" -> {
+                // viewings(month, kind, tz, limit, offset)
+                val month = args!![0] as String
+                val kind = args[1] as String
+                asked += "viewings $kind $month ${args[2]} ${args[3]} ${args[4]}"
+                if (failMonth == month) {
+                    failMonth = null
+                    throw java.io.IOException("the server can't be reached")
+                }
+                val all = rows["$kind $month"].orEmpty()
+                val offset = args[4] as Int
+                val limit = args[3] as Int
+                ItemsPage(all.drop(offset).take(limit))
+            }
+            "getItem" -> if (itemFailures-- > 0) throw java.io.IOException("no show") else row("show", "series", "2026-01-01T00:00:00+01:00").copy(title = "Show")
+            "mintStreamToken" -> StreamTokenResponse(token = "t")
+            "hashCode" -> 0
+            "equals" -> false
+            "toString" -> "the server"
+            else -> throw java.io.IOException("not asked here")
+        }
+    } as ChinoApi
+
+    fun viewModel(zone: String = "Europe/Zurich", now: String = "2026-11"): HistoryViewModel {
+        val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+        return HistoryViewModel(
+            api = api,
+            streamTokens = StreamTokenManager(api) { ActiveChoice("viewer", 0) },
+            telemetry = Telemetry(ctx) { null },
+            baseUrl = "https://media.test/api",
+            zone = zone,
+            currentMonth = { now },
+        )
+    }
+}
+
+fun await(vm: HistoryViewModel, until: (HistoryUiState.Ready) -> Boolean): HistoryUiState.Ready {
+    repeat(2_000_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        (vm.state.value as? HistoryUiState.Ready)?.let { if (until(it)) return it }
+        // Let the answers on the IO threads arrive; no fixed wait.
+        Thread.yield()
+    }
+    error("never got there; state is ${vm.state.value}")
+}
+
+fun HistoryUiState.Ready.loaded() = months.filter { it.loaded }.map { it.month }

@@ -84,6 +84,8 @@ object Routes {
      *  account on the server and signs it out here. */
     const val DELETE_ACCOUNT = "delete_account"
     const val PROFILE = "profile"
+    /** The watch history on a page of its own, from settings' account group. */
+    const val HISTORY = "history"
     const val WATCHLIST = "watchlist"
     /** What addons told the signed-in person — reached from the bell in
      *  every top bar. */
@@ -662,6 +664,7 @@ fun ChinoTvNavHost(container: AppContainer) {
                     // the Account section. launchSingleTop so re-pressing the row
                     // doesn't stack copies.
                     onProfile = { navController.navigate(Routes.PROFILE) { launchSingleTop = true } },
+                    onHistory = { navController.navigate(Routes.HISTORY) { launchSingleTop = true } },
                     onDeleteAccount = if (activeAccount != null) {
                         { navController.navigate(Routes.DELETE_ACCOUNT) { launchSingleTop = true } }
                     } else null,
@@ -690,9 +693,30 @@ fun ChinoTvNavHost(container: AppContainer) {
                 viewModel(factory = cloud.nalet.chino.tv.ui.settings.DeleteAccountViewModel.factory(container))
             }
             screen(Routes.PROFILE) {
-                val vm: cloud.nalet.chino.tv.ui.profile.ProfileViewModel =
-                    viewModel(factory = cloud.nalet.chino.tv.ui.profile.ProfileViewModel.factory(container))
+                // The account page: who is signed in. Its view model only
+                // counts the screen view.
+                viewModel<cloud.nalet.chino.tv.ui.profile.ProfileViewModel>(
+                    factory = cloud.nalet.chino.tv.ui.profile.ProfileViewModel.factory(container),
+                )
                 cloud.nalet.chino.tv.ui.profile.ProfileScreen(
+                    onHomeNav = { navController.navigate(Routes.LIBRARY) { popUpTo(Routes.LIBRARY) { inclusive = true } } },
+                    onMoviesNav = { navController.navigate(Routes.MOVIES) },
+                    onSeriesNav = { navController.navigate(Routes.SERIES) },
+                    onSearch = { navController.navigate(Routes.SEARCH) },
+                    onSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
+                    onWatchlist = { navController.navigate(Routes.WATCHLIST) { launchSingleTop = true } },
+                    onZapNav = { navController.navigate(Routes.ZAP) },
+                    onAccountClick = {
+                        navController.navigate(Routes.PICKER) { popUpTo(Routes.LIBRARY) { inclusive = false } }
+                    },
+                    noticesBell = noticesBell,
+                    activeAccount = activeAccount,
+                )
+            }
+            screen(Routes.HISTORY) {
+                val vm: cloud.nalet.chino.tv.ui.history.HistoryViewModel =
+                    viewModel(factory = cloud.nalet.chino.tv.ui.history.HistoryViewModel.factory(container))
+                cloud.nalet.chino.tv.ui.history.HistoryScreen(
                     viewModel = vm,
                     onItemSelected = { id -> navController.navigate(Routes.detail(id)) },
                     onHomeNav = { navController.navigate(Routes.LIBRARY) { popUpTo(Routes.LIBRARY) { inclusive = true } } },

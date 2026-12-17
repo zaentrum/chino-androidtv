@@ -449,6 +449,24 @@ interface ChinoApi {
     @GET("v1/me/watched")
     suspend fun watched(@Query("limit") limit: Int? = null): ItemsPage
 
+    /** The months of the watch history with a count each, newest first, zero
+     *  months left out; [kind] is all, movies or shows, [tz] the device's zone
+     *  (change 16.C29). */
+    @GET("v1/me/viewings/months")
+    suspend fun viewingMonths(@Query("kind") kind: String, @Query("tz") tz: String): ViewingMonths
+
+    /** One month's viewings, newest first, one row for each viewing, a title
+     *  appearing as often as it was watched; each row carries watched_at in the
+     *  zone's offset. [limit] is 1..200 (chino-api falls back to 60 outside). */
+    @GET("v1/me/viewings")
+    suspend fun viewings(
+        @Query("month") month: String,
+        @Query("kind") kind: String,
+        @Query("tz") tz: String,
+        @Query("limit") limit: Int,
+        @Query("offset") offset: Int,
+    ): ItemsPage
+
     /** Raw multipart POST behind [submitFeedback] — Retrofit needs the parts
      *  pre-built (the "report" model is a multipart part, not a request body,
      *  so the converter factory doesn't apply). Call the extension, not this. */
@@ -902,3 +920,10 @@ data class FeedbackResponse(
      *  instead of opening a new one (HTTP 201). */
     val duplicate: Boolean = false,
 )
+
+/** A month of the watch history and its number of viewings: "2026-11". */
+@Serializable
+data class ViewingMonth(val month: String, val count: Int)
+
+@Serializable
+data class ViewingMonths(val months: List<ViewingMonth> = emptyList())

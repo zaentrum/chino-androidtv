@@ -97,6 +97,9 @@ fun SettingsScreen(
     /** Opens the Profile + watch-history surface (web/mobile parity). Null
      *  hides the row. */
     onProfile: (() -> Unit)? = null,
+    /** Opens the watch history's page of its own (change 16.C29): a row of
+     *  the account group beside the account row. Null hides the row. */
+    onHistory: (() -> Unit)? = null,
     /** Opens Delete Account (the signed-in account and what the server keeps
      *  of it, asked first). Null hides the button. */
     onDeleteAccount: (() -> Unit)? = null,
@@ -154,6 +157,7 @@ fun SettingsScreen(
         *(if (homeRows.hidden != null) HomeRow.entries.map { homeRowKey(it) } else emptyList()).toTypedArray(),
         "audio", "subtitles",
         "profile".takeIf { onProfile != null },
+        "history".takeIf { onHistory != null },
         "switch".takeIf { onSwitchAccount != null },
         "delete".takeIf { onDeleteAccount != null },
         "server".takeIf { onChangeServer != null },
@@ -329,14 +333,14 @@ fun SettingsScreen(
                     modifier = Modifier.inReadingOrder(order, "subtitles"),
                 )
             }
-            if (onSwitchAccount != null || onProfile != null || onDeleteAccount != null) {
+            if (onSwitchAccount != null || onProfile != null || onHistory != null || onDeleteAccount != null) {
                 Section(
                     title = "account",
                     // "account", the word for who is watching (docs/chino words).
                     subtitle = "See your account and its watch history, sign in to another " +
                         "account or add one, or delete your account.",
-                    along = endAlong("profile", "switch", "delete"),
-                    modifier = endKeys("profile", "switch", "delete"),
+                    along = endAlong("profile", "history", "switch", "delete"),
+                    modifier = endKeys("profile", "history", "switch", "delete"),
                 ) {
                     SettingButtons {
                         // Profile first (mirrors chino-mobile's Settings Account
@@ -347,6 +351,15 @@ fun SettingsScreen(
                                 modifier = Modifier.inReadingOrder(order, "profile"),
                             ) {
                                 Text("see your account")
+                            }
+                        }
+                        // The watch history, a page of its own beside the account.
+                        if (onHistory != null) {
+                            ChinoButton(
+                                onClick = { back.opens("history"); onHistory() },
+                                modifier = Modifier.inReadingOrder(order, "history"),
+                            ) {
+                                Text("watch history")
                             }
                         }
                         if (onSwitchAccount != null) {
