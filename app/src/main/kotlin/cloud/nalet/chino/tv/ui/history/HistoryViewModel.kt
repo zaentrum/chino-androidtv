@@ -6,10 +6,13 @@ import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.LoadFailure
+import cloud.nalet.chino.tv.data.api.WatchedOnBody
 import cloud.nalet.chino.tv.data.api.loadFailureOf
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import cloud.nalet.chino.tv.ui.detail.Day
+import cloud.nalet.chino.tv.ui.detail.MarkOutcome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,6 +26,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.TimeZone
+
+/** What a row says when its action failed (section 16.9). */
+internal const val CHANGE_DAY_FAILED = "Couldn't change the day."
+internal const val DELETE_FAILED = "Couldn't delete the viewing."
 
 /** Viewings asked for at a time within one month (chino-api's default). */
 internal const val MONTH_PAGE = 60
@@ -47,6 +54,10 @@ sealed interface HistoryUiState {
         val seriesTitles: Map<String, String>,
         val baseUrl: String,
         val streamToken: String,
+        /** The viewings (their `viewing_id`) whose day or deletion is being saved (16.C31). */
+        val busy: Set<Long> = emptySet(),
+        /** viewing_id -> what couldn't be done to it; the row stays as it was. */
+        val rowFailures: Map<Long, String> = emptyMap(),
     ) : HistoryUiState {
         val years: List<YearGroup> get() = yearsOf(months)
     }
@@ -72,6 +83,7 @@ class HistoryViewModel(
     private val zone: String = TimeZone.getDefault().id,
     /** The current month in that zone, "2026-11". */
     private val currentMonth: () -> String = { monthNow(zone) },
+    private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     private val _state = MutableStateFlow<HistoryUiState>(HistoryUiState.Loading)
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
@@ -137,7 +149,89 @@ class HistoryViewModel(
 
     private fun <T> Set<T>.flip(v: T): Set<T> = if (v in this) this - v else this + v
 
-    private fun read(kind: HistoryKind, first: Boolean) {
+    /** Today where the TV is: the last day a viewing can be moved to. */
+    fun today(): Day {
+        val c = Calendar.getInstance(TimeZone.getTimeZone(zone)).apply { timeInMillis = now() }
+        return Day(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+    }
+
+    /**
+     * Moves the viewing [viewingId] to [day] (16.C31), waiting for the
+     * answer: the row is busy meanwhile, the server can refuse a later day
+     * ([MarkOutcome.InFuture], nothing else changes) and the page is read
+     * again once it took it. A viewing that is gone already (404) is a page
+     * to read again. Any other failure leaves the row as it was, with its line.
+     */
+    suspend fun changeDay(viewingId: Long, day: Day): MarkOutcome {
+        if (!begin(viewingId)) return MarkOutcome.Failed
+        return try {
+            withContext(Dispatchers.IO) { api.patchViewing(viewingId, zone, WatchedOnBody(day.toString())) }
+            finish(viewingId, null)
+            MarkOutcome.Done
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: retrofit2.HttpException) {
+            val body = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
+            when {
+                e.code() == 400 && "watched_on_in_future" in body -> {
+                    end(viewingId, null)
+                    MarkOutcome.InFuture
+                }
+                e.code() == 404 -> { finish(viewingId, null); MarkOutcome.Done }
+                else -> { end(viewingId, CHANGE_DAY_FAILED); MarkOutcome.Failed }
+            }
+        } catch (e: Exception) {
+            end(viewingId, CHANGE_DAY_FAILED)
+            MarkOutcome.Failed
+        }
+    }
+
+    /** Deletes the viewing [viewingId] (16.C31), after the question. As
+     *  [changeDay]: busy meanwhile, 404 is gone (read again), a failure keeps
+     *  the row with its line. True when it is gone. */
+    suspend fun delete(viewingId: Long): Boolean {
+        if (!begin(viewingId)) return false
+        return try {
+            withContext(Dispatchers.IO) { api.deleteViewing(viewingId) }
+            finish(viewingId, null)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: retrofit2.HttpException) {
+            if (e.code() == 404) { finish(viewingId, null); true }
+            else { end(viewingId, DELETE_FAILED); false }
+        } catch (e: Exception) {
+            end(viewingId, DELETE_FAILED)
+            false
+        }
+    }
+
+    /** The row's action starts: busy, its old line gone. False if it was busy. */
+    private fun begin(viewingId: Long): Boolean {
+        val cur = _state.value as? HistoryUiState.Ready ?: return false
+        if (viewingId in cur.busy) return false
+        _state.value = cur.copy(busy = cur.busy + viewingId, rowFailures = cur.rowFailures - viewingId)
+        return true
+    }
+
+    /** The action ended without a change: not busy, with [failure] if any. */
+    private fun end(viewingId: Long, failure: String?) {
+        val cur = _state.value as? HistoryUiState.Ready ?: return
+        _state.value = cur.copy(
+            busy = cur.busy - viewingId,
+            rowFailures = if (failure == null) cur.rowFailures else cur.rowFailures + (viewingId to failure),
+        )
+    }
+
+    /** The server changed the history: the months and their counts and the
+     *  rows of the open months are read again, the page keeping what is open. */
+    private fun finish(viewingId: Long, failure: String?) {
+        end(viewingId, failure)
+        val cur = _state.value as? HistoryUiState.Ready ?: return
+        read(cur.kind, first = false, keep = true)
+    }
+
+    private fun read(kind: HistoryKind, first: Boolean, keep: Boolean = false) {
         readJob?.cancel()
         pageJobs.values.forEach { it.cancel() }
         pageJobs.clear()
@@ -148,7 +242,7 @@ class HistoryViewModel(
                     runCatching { streamTokens.valid() }.getOrDefault("")
                 }
             }
-            (_state.value as? HistoryUiState.Ready)?.let {
+            (_state.value as? HistoryUiState.Ready)?.takeIf { !keep }?.let {
                 _state.value = it.copy(
                     kind = kind, months = emptyList(), openYears = emptySet(), openMonths = emptySet(),
                     monthsFailure = null, reading = true,
@@ -169,8 +263,14 @@ class HistoryViewModel(
                 else cur.copy(monthsFailure = failure, reading = false)
                 return@launch
             }
-            val opening = openingOf(months, currentMonth())
             val cur = _state.value as? HistoryUiState.Ready
+            // Read again after a change: what was open stays open.
+            val opening = if (keep && cur != null) {
+                Opening(
+                    cur.openYears.filter { y -> months.any { yearOf(it.month) == y } }.toSet(),
+                    cur.openMonths.filter { m -> months.any { it.month == m } }.toSet(),
+                )
+            } else openingOf(months, currentMonth())
             _state.value = HistoryUiState.Ready(
                 kind = kind,
                 months = months,
@@ -181,6 +281,8 @@ class HistoryViewModel(
                 seriesTitles = cur?.seriesTitles.orEmpty(),
                 baseUrl = baseUrl,
                 streamToken = token,
+                busy = cur?.busy.orEmpty(),
+                rowFailures = cur?.rowFailures.orEmpty(),
             )
             opening.months.forEach { loadPage(it) }
         }

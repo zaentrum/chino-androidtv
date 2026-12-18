@@ -26,6 +26,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.key.KeyEventType
@@ -56,6 +57,19 @@ import cloud.nalet.chino.tv.ui.theme.ChinoFocus
 import cloud.nalet.chino.tv.ui.theme.ChinoMuted
 import cloud.nalet.chino.tv.ui.theme.ChinoPage
 import cloud.nalet.chino.tv.ui.theme.ChinoSurface
+import cloud.nalet.chino.tv.ui.theme.ChinoDangerButton
+import cloud.nalet.chino.tv.ui.theme.ChinoSignalAmber
+import cloud.nalet.chino.tv.ui.theme.ChinoText
+import cloud.nalet.chino.tv.ui.theme.scrim
+import cloud.nalet.chino.tv.ui.detail.MarkDayDialog
+import cloud.nalet.chino.tv.ui.detail.MarkOutcome
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import cloud.nalet.chino.tv.ui.theme.FocusKind
 import cloud.nalet.chino.tv.ui.theme.LoadError
 import cloud.nalet.chino.tv.ui.theme.Shell
@@ -72,6 +86,10 @@ internal const val HISTORY_FAILED = "couldn't load your watch history"
 internal const val HISTORY_NO_MATCH = "nothing matches this choice"
 internal const val MONTH_FAILED = "couldn't load this month"
 internal const val TRY_AGAIN = "try again"
+internal const val CHANGE_DAY = "change day"
+internal const val DELETE = "delete"
+internal const val DELETE_QUESTION = "Delete this viewing?"
+internal const val DELETE_LINE = "It is taken off your watch history."
 
 /**
  * The watch history on a page of its own (change 16.C29), opened from settings'
@@ -96,6 +114,14 @@ fun HistoryScreen(
     activeAccount: Account? = null,
 ) {
     val state by viewModel.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    // The month headings' focus targets: a retry that succeeds takes its item
+    // away, and so does a viewing that moves or goes: the focus goes to its
+    // heading first.
+    val headings = remember { HashMap<String, FocusRequester>() }
+    // The row action that opened a question, and the button to give the focus
+    // back to when the question closes without a change.
+    var asking by remember { mutableStateOf<RowAsk?>(null) }
     ChinoPage {
         Row(modifier = Modifier.fillMaxSize()) {
             TvSideRail(
@@ -128,8 +154,85 @@ fun HistoryScreen(
                         failure = s.failure,
                         onRetry = viewModel::load,
                     )
-                    is HistoryUiState.Ready -> ReadyContent(s, viewModel, onItemSelected)
+                    is HistoryUiState.Ready -> ReadyContent(
+                        s, viewModel, onItemSelected, headings,
+                        onAsk = { asking = it },
+                    )
                 }
+            }
+        }
+        // 16.C31: the day question of 16.C30 for a viewing, or the delete's.
+        asking?.let { ask ->
+            val viewingId = ask.item.viewingId ?: return@let
+            val done = {
+                asking = null
+                // The row moves or goes: its month's heading takes the focus.
+                runCatching { headings[ask.month]?.requestFocus() }
+                Unit
+            }
+            val back = { asking = null; runCatching { ask.returnTo.requestFocus() }; Unit }
+            if (ask.delete) {
+                ConfirmDeleteViewingDialog(
+                    // The question closes at once; the focus waits for the answer:
+                    // the row's button where it failed, the heading where the row went.
+                    onConfirm = {
+                        asking = null
+                        scope.launch {
+                            if (viewModel.delete(viewingId)) done() else runCatching { ask.returnTo.requestFocus() }
+                        }
+                    },
+                    onDismiss = back,
+                )
+            } else {
+                MarkDayDialog(
+                    today = remember(ask) { viewModel.today() },
+                    onToday = {
+                        asking = null
+                        scope.launch {
+                            if (viewModel.changeDay(viewingId, viewModel.today()) == MarkOutcome.Done) done()
+                            else runCatching { ask.returnTo.requestFocus() }
+                        }
+                    },
+                    onDay = { day ->
+                        viewModel.changeDay(viewingId, day).also {
+                            if (it == MarkOutcome.Done) done() else if (it == MarkOutcome.Failed) back()
+                        }
+                    },
+                    onDismiss = back,
+                    confirmLabel = CHANGE_DAY,
+                )
+            }
+        }
+    }
+}
+
+/** A question opened from a viewing's row: its day, or its deletion. */
+private class RowAsk(val item: Item, val month: String, val delete: Boolean, val returnTo: FocusRequester)
+
+/**
+ * The question before a viewing is deleted (the design system's confirm, as
+ * the Watchlist's delete): "cancel" has the focus, the danger button is
+ * **delete**. BACK cancels.
+ */
+@Composable
+private fun ConfirmDeleteViewingDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    BackHandler(onBack = onDismiss)
+    val cancel = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+    Box(modifier = Modifier.fillMaxSize().scrim(), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .background(ChinoSurface)
+                .border(1.dp, ChinoBorder, RectangleShape)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text(text = DELETE_QUESTION, style = MaterialTheme.typography.titleLarge, color = ChinoFg)
+            Text(text = DELETE_LINE, color = ChinoText, fontSize = 15.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap)) {
+                ChinoButton(onClick = onDismiss, modifier = Modifier.focusRequester(cancel)) { Text("cancel") }
+                ChinoDangerButton(onClick = onConfirm) { Text(DELETE) }
             }
         }
     }
@@ -152,10 +255,9 @@ private fun ReadyContent(
     state: HistoryUiState.Ready,
     viewModel: HistoryViewModel,
     onItemSelected: (String) -> Unit,
+    headings: MutableMap<String, FocusRequester>,
+    onAsk: (RowAsk) -> Unit,
 ) {
-    // The month headings' focus targets: a retry that succeeds takes its item
-    // away, so the focus goes to its heading first.
-    val headings = remember { HashMap<String, FocusRequester>() }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(Shell.Gutter),
@@ -187,7 +289,7 @@ private fun ReadyContent(
                     EmptyState(title = HISTORY_NO_MATCH)
                 }
             }
-            else -> state.years.forEach { year -> yearItems(year, state, viewModel, onItemSelected, headings) }
+            else -> state.years.forEach { year -> yearItems(year, state, viewModel, onItemSelected, headings, onAsk) }
         }
     }
 }
@@ -198,6 +300,7 @@ private fun LazyListScope.yearItems(
     viewModel: HistoryViewModel,
     onItemSelected: (String) -> Unit,
     headings: MutableMap<String, FocusRequester>,
+    onAsk: (RowAsk) -> Unit,
 ) {
     val yearOpen = year.year in state.openYears
     item(key = "year-${year.year}") {
@@ -227,9 +330,13 @@ private fun LazyListScope.yearItems(
         m.items.forEachIndexed { index, viewing ->
             // The day and the month lead the key: a title watched twice is two
             // rows, and months come and go as the choice changes.
-            item(key = "viewing-${m.month}-$index-${viewing.id}") {
+            item(key = "viewing-${m.month}-${viewing.viewingId ?: "$index-${viewing.id}"}") {
                 ViewingRow(
                     item = viewing,
+                    busy = viewing.viewingId in state.busy,
+                    failure = viewing.viewingId?.let { state.rowFailures[it] },
+                    onChangeDay = { onAsk(RowAsk(viewing, m.month, delete = false, returnTo = it)) },
+                    onDelete = { onAsk(RowAsk(viewing, m.month, delete = true, returnTo = it)) },
                     seriesTitle = viewing.parentId?.let { state.seriesTitles[it] },
                     baseUrl = state.baseUrl,
                     token = state.streamToken,
@@ -301,6 +408,10 @@ private fun Modifier.onOk(action: () -> Unit): Modifier = onKeyEvent { e ->
 @Composable
 private fun ViewingRow(
     item: Item,
+    busy: Boolean,
+    failure: String?,
+    onChangeDay: (FocusRequester) -> Unit,
+    onDelete: (FocusRequester) -> Unit,
     seriesTitle: String?,
     baseUrl: String,
     token: String,
@@ -311,10 +422,13 @@ private fun ViewingRow(
     val focus = rememberItemFocus()
     val focused = focus.focused
     LaunchedEffect(focused) { if (focused) onFocused() }
+    val changeDay = remember { FocusRequester() }
+    val delete = remember { FocusRequester() }
+    Column(modifier = Modifier.fillMaxWidth(0.85f).padding(start = 48.dp, top = 4.dp, bottom = 4.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
         modifier = Modifier
-            .fillMaxWidth(0.85f)
-            .padding(start = 48.dp, top = 4.dp, bottom = 4.dp)
+            .weight(1f)
             .focusStyle(focus, FocusKind.Row, surface = ChinoSurface)
             .semantics(mergeDescendants = true) {}
             .focusable()
@@ -395,6 +509,27 @@ private fun ViewingRow(
             }
         }
     }
+    // 16.C31: two actions the remote reaches with Right from the row.
+    if (item.viewingId != null) {
+        RowAction(CHANGE_DAY, busy, Modifier.focusRequester(changeDay)) { onChangeDay(changeDay) }
+        RowAction(DELETE, busy, Modifier.focusRequester(delete)) { onDelete(delete) }
+    }
+    }
+    if (failure != null) {
+        Text(text = failure, color = ChinoSignalAmber, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp, top = 2.dp))
+    }
+    }
+}
+
+/** A viewing's action: a small button; while its change is being saved it is
+ *  dimmed and a press does nothing. */
+@Composable
+private fun RowAction(label: String, busy: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    ChinoButton(
+        onClick = { if (!busy) onClick() },
+        modifier = modifier.alpha(if (busy) 0.5f else 1f),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+    ) { Text(label, fontSize = 13.sp) }
 }
 
 /** What couldn't load, its reason and **try again**. One item whether the ask

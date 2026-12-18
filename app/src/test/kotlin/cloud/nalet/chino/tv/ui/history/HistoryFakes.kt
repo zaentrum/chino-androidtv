@@ -4,6 +4,8 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.api.WatchedOnBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import cloud.nalet.chino.tv.data.api.ViewingMonth
 import cloud.nalet.chino.tv.data.api.ViewingMonths
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
@@ -63,8 +65,53 @@ class FakeHistoryServer {
     /** The next this-many getItem calls fail. */
     @Volatile var itemFailures = 0
 
+    private var nextViewing = 100L
+
+    /** A viewing of the history: its own `viewing_id` beside the title's id (16.C31). */
     fun row(id: String, kind: String, at: String) =
-        Item(id = id, title = "Title $id", kind = kind, watchedAt = at, year = 2001, parentId = if (kind == "episode") "show" else null)
+        Item(
+            id = id, title = "Title $id", kind = kind, watchedAt = at, year = 2001,
+            parentId = if (kind == "episode") "show" else null, viewingId = nextViewing++,
+        )
+
+    /** Every change as sent (16.C31): "PATCH 101 tz=Europe/Zurich on=2026-10-12", "DELETE 101". */
+    val writes = CopyOnWriteArrayList<String>()
+
+    /** What the next change answers instead of taking it: an exception, once. */
+    @Volatile var failWrite: Throwable? = null
+
+    /** The next change is held until this is counted down. */
+    @Volatile var writeHold: CountDownLatch? = null
+
+    /** Counted down once a held change has arrived. */
+    @Volatile var writeArrived = CountDownLatch(1)
+
+    /** The viewing with this id as it is now, or null if it is gone. */
+    fun viewing(viewingId: Long): Item? = rows.values.flatten().firstOrNull { it.viewingId == viewingId }
+
+    private fun applyWrite(viewingId: Long, newDay: String?) {
+        writeArrived.countDown()
+        writeHold?.await()
+        failWrite?.let { failWrite = null; throw it }
+        val old = viewing(viewingId) ?: throw retrofit2.HttpException(
+            retrofit2.Response.error<Unit>(404, "".toResponseBody(null)),
+        )
+        for (k in rows.keys.toList()) rows[k] = rows.getValue(k).filter { it.viewingId != viewingId }
+        if (newDay != null) {
+            // The day at noon of the zone; the offset is the zone's in the fake.
+            val moved = old.copy(watchedAt = "${newDay}T12:00:00+01:00")
+            val month = newDay.take(7)
+            val kinds = listOf("all", if (old.kind == "episode") "shows" else "movies")
+            for (k in kinds) {
+                rows["$k $month"] = ((rows["$k $month"].orEmpty()) + moved).sortedByDescending { it.watchedAt }
+            }
+        }
+        for (kind in months.keys.toList()) {
+            months[kind] = rows.filterKeys { it.startsWith("$kind ") && rows.getValue(it).isNotEmpty() }
+                .map { (k, v) -> ViewingMonth(k.substringAfter(' '), v.size) }
+                .sortedByDescending { it.month }
+        }
+    }
 
     val api: ChinoApi = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
@@ -90,6 +137,17 @@ class FakeHistoryServer {
                 val limit = args[3] as Int
                 ItemsPage(all.drop(offset).take(limit))
             }
+            "patchViewing" -> {
+                val body = args!![2] as WatchedOnBody
+                writes += "PATCH ${args[0]} tz=${args[1]} on=${body.watchedOn}"
+                applyWrite(args[0] as Long, body.watchedOn)
+                Unit
+            }
+            "deleteViewing" -> {
+                writes += "DELETE ${args!![0]}"
+                applyWrite(args[0] as Long, null)
+                Unit
+            }
             "getItem" -> if (itemFailures-- > 0) throw java.io.IOException("no show") else row("show", "series", "2026-01-01T00:00:00+01:00").copy(title = "Show")
             "mintStreamToken" -> StreamTokenResponse(token = "t")
             "hashCode" -> 0
@@ -99,7 +157,12 @@ class FakeHistoryServer {
         }
     } as ChinoApi
 
-    fun viewModel(zone: String = "Europe/Zurich", now: String = "2026-11"): HistoryViewModel {
+    fun viewModel(
+        zone: String = "Europe/Zurich",
+        now: String = "2026-11",
+        /** 2026-12-17 12:00 in Zurich. */
+        clock: Long = 1_797_505_200_000L,
+    ): HistoryViewModel {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
         return HistoryViewModel(
             api = api,
@@ -108,6 +171,7 @@ class FakeHistoryServer {
             baseUrl = "https://media.test/api",
             zone = zone,
             currentMonth = { now },
+            now = { clock },
         )
     }
 }

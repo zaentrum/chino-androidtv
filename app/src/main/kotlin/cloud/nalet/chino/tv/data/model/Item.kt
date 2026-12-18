@@ -35,6 +35,9 @@ data class Item(
     // RFC3339 timestamp; non-null when the current user has watched this
     // item end-to-end. Stamped by chino-api's enrich.go.
     @SerialName("watched_at") val watchedAt: String? = null,
+    /** On a row of the watch history only: the viewing's own id (16.C31),
+     *  beside the title's [id]; what moves or deletes that one viewing. */
+    @SerialName("viewing_id") val viewingId: Long? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
     val cast: List<CastMember> = emptyList(),
     /** The title's links to online videos (detail only). A trailer this

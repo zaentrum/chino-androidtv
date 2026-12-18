@@ -480,6 +480,23 @@ interface ChinoApi {
         @Query("offset") offset: Int,
     ): ItemsPage
 
+    /** Moves one viewing of the watch history to the day [body] names (16.C31),
+     *  read in the zone [tz] (the TV's). The viewing is named by the
+     *  `viewing_id` of its row, not by the title's id. 204; 400 with
+     *  `watched_on_in_future` for a later day than today there; 404 for a
+     *  viewing the account doesn't have (already deleted). */
+    @PATCH("v1/me/viewings/{viewingId}")
+    suspend fun patchViewing(
+        @Path("viewingId") viewingId: Long,
+        @Query("tz") tz: String,
+        @Body body: WatchedOnBody,
+    )
+
+    /** Deletes one viewing of the watch history (16.C31): 204; 404 for a
+     *  viewing the account doesn't have. */
+    @DELETE("v1/me/viewings/{viewingId}")
+    suspend fun deleteViewing(@Path("viewingId") viewingId: Long)
+
     /** Raw multipart POST behind [submitFeedback] — Retrofit needs the parts
      *  pre-built (the "report" model is a multipart part, not a request body,
      *  so the converter factory doesn't apply). Call the extension, not this. */

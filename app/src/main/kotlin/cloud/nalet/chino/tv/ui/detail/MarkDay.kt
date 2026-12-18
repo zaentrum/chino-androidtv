@@ -123,6 +123,9 @@ fun MarkDayDialog(
     onToday: () -> Unit,
     onDay: suspend (Day) -> MarkOutcome,
     onDismiss: () -> Unit,
+    /** The button that takes the chosen day: **mark as watched**, or **change day**
+     *  for a viewing of the watch history (16.C31). */
+    confirmLabel: String = "mark as watched",
 ) {
     BackHandler(onBack = onDismiss)
     val scope = rememberCoroutineScope()
@@ -179,7 +182,7 @@ fun MarkDayDialog(
                                 busy = false
                             }
                         },
-                    ) { Text("mark as watched") }
+                    ) { Text(confirmLabel) }
                     ChinoButton(onClick = onDismiss) { Text("cancel") }
                 }
             }
