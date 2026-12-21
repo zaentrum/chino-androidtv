@@ -249,6 +249,10 @@ class PlayerViewModel(
      *  one on and the viewer's pick - their Off included - holds. */
     val subtitleSession = SubtitleSession()
 
+    /** The speed, the volume, the mute and the audio track the viewer set:
+     *  kept across the players this screen builds, as the subtitles are. */
+    val choices = PlayChoices()
+
     /** A step down the player made by itself, said once the stream it moved
      *  to has loaded: what it says ([stepDownNotice]), null when nothing. */
     private val _qualityNotice = MutableStateFlow<String?>(null)

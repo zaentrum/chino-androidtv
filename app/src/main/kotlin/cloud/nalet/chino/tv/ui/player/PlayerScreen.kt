@@ -453,25 +453,15 @@ private fun ExoPlayback(
     var showQualityPanel by remember { mutableStateOf(false) }
     var showInfoOverlay by remember { mutableStateOf(false) }
     var showSpeedPanel by remember { mutableStateOf(false) }
-    // Keyed on the same (masterUrl, reloadKey) as the player remember below so a
-    // switchQuality reload rebuilds the player AND resets speed to 1.0x together
-    // — no stale-speed-vs-fresh-player mismatch. Speed lives on the ExoPlayer
-    // instance (mobile parity), so no PlayerViewModel state is needed.
-    var playbackSpeed by remember(ready.masterUrl, ready.reloadKey) { mutableStateOf(1f) }
-    // App-level volume + mute (web/mobile parity), driven into player.volume —
-    // independent of the remote's system volume. Reset with the player.
-    var volume by remember(ready.masterUrl, ready.reloadKey) { mutableStateOf(1f) }
-    var muted by remember(ready.masterUrl, ready.reloadKey) { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(player, volume, muted) {
-        player.volume = if (muted) 0f else volume
+    // The speed, the app's own volume (independent of the remote's) and the
+    // mute are the view model's (PlayChoices): a rebuild takes this screen
+    // with it, and the player it builds is given them again here.
+    val choices = viewModel.choices
+    LaunchedEffect(player, choices.volume, choices.muted) {
+        player.volume = if (choices.muted) 0f else choices.volume
     }
-    // Re-apply playback speed to a freshly built player after a quality switch.
-    // playbackSpeed resets to 1f on rebuild (keyed on masterUrl+reloadKey) and a
-    // new ExoPlayer defaults to 1.0x, so this is normally a no-op — but keying
-    // it on `player` AND `playbackSpeed` guarantees the engine matches the chip
-    // even if the reset ever diverges (chino-mobile re-applies the same way).
-    androidx.compose.runtime.LaunchedEffect(player, playbackSpeed) {
-        player.playbackParameters = androidx.media3.common.PlaybackParameters(playbackSpeed)
+    LaunchedEffect(player, choices.speed) {
+        player.playbackParameters = androidx.media3.common.PlaybackParameters(choices.speed)
     }
     // "Skipped intro" undo pill — visible only on a fresh binge entry where
     // PlayerViewModel pre-skipped the intro. Self-clears after the pill's
@@ -503,6 +493,10 @@ private fun ExoPlayback(
     // player's are the ones it acts on.
     LaunchedEffect(player, tracks, audioTracks) {
         if (tracks.isEmpty() && audioTracks.isEmpty()) return@LaunchedEffect
+        // The audio track the viewer picked, on a player built anew: switched
+        // on first, and the subtitle decided once it plays - not for the
+        // language the new player started on.
+        if (restoreAudio(player, audioTracks, choices.audio)) return@LaunchedEffect
         val session = viewModel.subtitleSession
         val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
         if (session.playerDecides(audioLanguage)) {
@@ -1271,13 +1265,13 @@ private fun ExoPlayback(
                     trickplayCues = ready.trickplayCues,
                     trickplayBaseUrl = ready.trickplayBaseUrl,
                     streamToken = ready.streamToken,
-                    muted = muted,
-                    volume = volume,
+                    muted = choices.muted,
+                    volume = choices.volume,
                     onPlayPause = {
                         if (player.isPlaying) player.pause() else player.play()
                     },
-                    onToggleMute = { muted = !muted },
-                    onVolumeChange = { v -> muted = false; volume = v },
+                    onToggleMute = { choices.muted = !choices.muted },
+                    onVolumeChange = { v -> choices.muted = false; choices.volume = v },
                     onScrubberSeek = { ms -> player.seekTo(ms) },
                     onAudio = if (audioTracks.size > 1) {
                         { showAudioPanel = true }
@@ -1295,7 +1289,7 @@ private fun ExoPlayback(
                         showSubtitlePanel = false
                         showQualityPanel = false
                     },
-                    speedActive = showSpeedPanel || playbackSpeed != 1f,
+                    speedActive = showSpeedPanel || choices.speed != 1f,
                     qualityActive = showQualityPanel,
                     audioActive = showAudioPanel,
                     onInfo = { showInfoOverlay = true },
@@ -1351,6 +1345,7 @@ private fun ExoPlayback(
             AudioPanel(
                 tracks = audioTracks,
                 onSelect = { track ->
+                    choices.picksAudio(track)
                     val label = applyAudioSelection(player, track)
                     bannerMessage = label
                     showAudioPanel = false
@@ -1389,13 +1384,10 @@ private fun ExoPlayback(
         }
         if (showSpeedPanel) {
             SpeedPanel(
-                current = playbackSpeed,
+                current = choices.speed,
                 onPick = { rate ->
                     showSpeedPanel = false
-                    playbackSpeed = rate
-                    // Apply on the in-scope ExoPlayer — same mechanism as mobile;
-                    // no PlayerViewModel change. Fully-qualified to avoid a new import.
-                    player.playbackParameters = androidx.media3.common.PlaybackParameters(rate)
+                    choices.speed = rate
                     viewModel.reportTelemetry("speed_select", mapOf("rate" to rate.toString()))
                 },
                 onDismiss = { showSpeedPanel = false },
@@ -2065,6 +2057,18 @@ private fun applyAudioSelection(player: ExoPlayer, track: AudioTrack): String {
         .setOverrideForType(TrackSelectionOverride(track.group.mediaTrackGroup, track.trackIndex))
         .build()
     return "Audio: ${track.label}"
+}
+
+/** Switches the viewer's [pick] on where [player] plays another track of
+ *  [tracks]; true where it did, and the tracks change once more. Nothing
+ *  where it plays, was asked for already, or is not in the stream. */
+private fun restoreAudio(player: ExoPlayer, tracks: List<AudioTrack>, pick: AudioPick?): Boolean {
+    val track = pick?.let { pickedAudio(tracks, it) } ?: return false
+    if (track.selected) return false
+    val asked = player.trackSelectionParameters.overrides[track.group.mediaTrackGroup]
+    if (asked?.trackIndices == listOf(track.trackIndex)) return false
+    applyAudioSelection(player, track)
+    return true
 }
 
 /** Side panel listing each audio track. Mirrors SubtitlePanel structurally
