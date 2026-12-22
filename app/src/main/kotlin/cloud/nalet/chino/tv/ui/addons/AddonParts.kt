@@ -66,6 +66,24 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.runtime.getValue
+import cloud.nalet.chino.tv.data.addons.Ago
+import cloud.nalet.chino.tv.data.addons.Progress
+import cloud.nalet.chino.tv.data.addons.ProgressFact
+import cloud.nalet.chino.tv.data.addons.ProgressState
+import cloud.nalet.chino.tv.data.addons.drawsSomething
+import cloud.nalet.chino.tv.data.addons.progressFacts
+import cloud.nalet.chino.tv.data.addons.showsLoader
+import cloud.nalet.chino.tv.data.addons.valueLine
+import cloud.nalet.chino.tv.ui.theme.ChinoDim
+import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.data.addons.Badge
 import cloud.nalet.chino.tv.data.addons.COULDNT_LOAD_PAGE
 import cloud.nalet.chino.tv.data.addons.Card
@@ -465,6 +483,86 @@ fun AddonCardLine(
                 place = place,
             )
         }
+    }
+}
+
+// ─── a progress (19.C21) ─────────────────────────────────────────────────────
+
+/** The test tag of the small loader of a progress whose share isn't known. */
+internal const val PROGRESS_LOADER_TAG = "addon-progress-loader"
+
+/** The bar's colour by its state: on its way blue, waiting grey, failed red. */
+internal fun progressColor(state: ProgressState): Color = when (state) {
+    ProgressState.Active -> ChinoAccent
+    ProgressState.Waiting -> ChinoMuted
+    ProgressState.Failed -> ChinoError
+}
+
+/** The design system's small loader: a ring of which a part goes round. */
+@Composable
+private fun SmallLoader(track: Color, modifier: Modifier = Modifier) {
+    val infinite = rememberInfiniteTransition(label = "progress-loader")
+    val rotation by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing)),
+        label = "progress-loader-rotation",
+    )
+    Canvas(modifier = modifier.size(12.dp).testTag(PROGRESS_LOADER_TAG)) {
+        val stroke = Stroke(width = 1.5.dp.toPx())
+        drawArc(track, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
+        drawArc(ChinoAccent, startAngle = rotation, sweepAngle = 100f, useCenter = false, style = stroke)
+    }
+}
+
+/**
+ * A progress (19.C21): the design system's progress bar - a square track, the
+ * part done at the share in its state's colour - and under it the value line
+ * the app writes, in the mono face. Where the share isn't known there is no
+ * bar: the small loader before the value line while it is on its way, the
+ * value line alone while it waits or failed. Then its facts, each a label and
+ * a value of its own. A progress that draws nothing leaves out its facts too.
+ * It takes no focus and says nothing of its own: its row or its page says it
+ * ([spokenValue]).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddonProgress(progress: Progress, ago: Ago, modifier: Modifier = Modifier, focused: Boolean = false) {
+    if (!drawsSomething(progress)) return
+    val line = valueLine(progress)
+    val facts = progressFacts(progress, ago)
+    // A focused row's surface is the track's own colour: darker there.
+    val track = if (focused) ChinoBg else ChinoBorderHi
+    Column(modifier = modifier.fillMaxWidth().clearAndSetSemantics { }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        progress.share?.let { share ->
+            Box(modifier = Modifier.fillMaxWidth().height(4.dp).background(track)) {
+                Box(Modifier.fillMaxWidth((share / 100.0).toFloat()).height(4.dp).background(progressColor(progress.state)))
+            }
+        }
+        val loader = showsLoader(progress)
+        if (line.isNotEmpty() || loader) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                if (loader) SmallLoader(track, Modifier.padding(top = 2.dp))
+                if (line.isNotEmpty()) {
+                    Text(line, color = ChinoFocus.text(ChinoText, focused), fontSize = 13.sp, fontFamily = ChinoMonoFamily)
+                }
+            }
+        }
+        if (facts.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                facts.forEach { AddonFact(it, focused = focused) }
+            }
+        }
+    }
+}
+
+/** A fact of a row or a progress: its label, quieter, then its value. It
+ *  takes no focus; its row or its page says it as a name and a value. */
+@Composable
+fun AddonFact(fact: ProgressFact, modifier: Modifier = Modifier, focused: Boolean = false) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(fact.label, color = ChinoFocus.text(ChinoDim, focused), fontSize = 13.sp, fontFamily = ChinoMonoFamily, maxLines = 1)
+        Text(fact.value, color = ChinoFocus.text(ChinoText, focused), fontSize = 13.sp, fontFamily = ChinoMonoFamily, maxLines = 1)
     }
 }
 

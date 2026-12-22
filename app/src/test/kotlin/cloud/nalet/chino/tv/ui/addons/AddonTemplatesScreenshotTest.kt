@@ -22,7 +22,10 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import cloud.nalet.chino.tv.data.addons.Detail
+import cloud.nalet.chino.tv.data.addons.ProgressState
 import cloud.nalet.chino.tv.data.addons.Shown
+import cloud.nalet.chino.tv.data.addons.StatusState
 import cloud.nalet.chino.tv.data.addons.Template
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
@@ -102,6 +105,35 @@ class AddonTemplatesScreenshotTest {
 
     @Test fun detailAtALargerTextSize() = shot("addons_detail_large_text", focusFirst = true, fontScale = 1.3f) { first ->
         DetailTemplate("requests", WING_IT, ORIGIN, onOpen = {}, onAction = {}, first = first, now = NOW)
+    }
+
+    @Test fun `19_C21 requests on their way, one in each state`() = shot("addons_progress_list_focused", focusFirst = true) { first ->
+        ListTemplate(ON_THEIR_WAY, ORIGIN, onOpen = {}, onHold = { _, _ -> }, first = first, now = NOW)
+    }
+
+    @Test fun `19_C21 a page for one thing on its way`() = progressPage(
+        "addons_progress_detail_active",
+        onItsWay(FETCHING.copy(failed = 0, lastReport = "2026-11-02T11:58:00Z")),
+    )
+
+    @Test fun `19_C21 a page for one thing that waits`() = progressPage(
+        "addons_progress_detail_waiting",
+        onItsWay(FETCHING.copy(state = ProgressState.Waiting, text = "waiting for a source"), "waiting", StatusState.Neutral),
+    )
+
+    @Test fun `19_C21 a page for one thing that failed`() = progressPage(
+        "addons_progress_detail_failed",
+        onItsWay(FETCHING.copy(state = ProgressState.Failed, share = 40.0, done = 9e8, text = "the source went away"), "failed", StatusState.Error),
+    )
+
+    @Test fun `19_C21 a page for one thing whose share is not known`() = progressPage(
+        "addons_progress_detail_unknown",
+        onItsWay(FETCHING.copy(share = null, total = null, left = null)),
+    )
+
+    private fun progressPage(name: String, detail: Detail) = shot(name, focusFirst = true) { first ->
+        // Room under the button for its focus ring, as a page's gutter leaves.
+        DetailTemplate("requests", detail, ORIGIN, onOpen = {}, onAction = {}, modifier = Modifier.padding(bottom = 16.dp), first = first, now = NOW)
     }
 
     /**

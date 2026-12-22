@@ -20,6 +20,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocusable
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -94,6 +95,36 @@ class AddonTemplatesTest {
     private fun focus(first: FocusRequester) {
         compose.runOnIdle { first.requestFocus() }
         compose.waitForIdle()
+    }
+
+    @Test
+    fun `19_C21 a row says how many more asked, its progress and each fact as a name and a value, once`() {
+        val first = show { ListTemplate(ON_THEIR_WAY, ORIGIN, onOpen = {}, onHold = { _, _ -> }, first = it, now = NOW) }
+        focus(first)
+        compose.onNode(
+            hasContentDescription("Monkaa, 2013, asked by Anna, more: 2, on its way, 3h, 62%, 1.4 of 2.2 GB"),
+        ).assertIsFocused()
+        compose.onNode(
+            hasContentDescription("Caminandes, 2013, waiting, 1h, 67%, 2 of 3 episodes, waiting for a source, failed: 0, last report: 21m"),
+        ).assertExists()
+        compose.onNode(
+            hasContentDescription("Spring, 2019, more: 0, on its way, 5m, 1.4 GB"),
+        ).assertExists()
+    }
+
+    @Test
+    fun `19_C21 only a share not known and on its way has the small loader, and the progress takes no focus`() {
+        show { ListTemplate(ON_THEIR_WAY, ORIGIN, onOpen = {}, onHold = null, first = it, now = NOW) }
+        assertEquals(1, compose.onAllNodesWithTag(PROGRESS_LOADER_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(ON_THEIR_WAY.size, compose.onAllNodes(isFocusable()).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun `19_C21 a page for one thing has the platforms progress control, named by its title, its value in words`() {
+        show { DetailTemplate("requests", onItsWay(FETCHING.copy(failed = 1)), ORIGIN, onOpen = {}, onAction = {}, first = it, now = NOW) }
+        val node = compose.onNode(hasContentDescription("Wing It!, 62%, 1.4 of 2.2 GB, failed: 1")).fetchSemanticsNode()
+        assertEquals(0.62f, node.config[SemanticsProperties.ProgressBarRangeInfo].current, 0.001f)
+        assertNull(node.config.getOrNull(SemanticsProperties.Focused))
     }
 
     @Test
