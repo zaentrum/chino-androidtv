@@ -149,6 +149,15 @@ internal fun signInChangeServer(nav: NavController, accountsOnDevice: Boolean): 
     else -> { { nav.navigate(Routes.SERVER) } }
 }
 
+/**
+ * BACK on home's error screen: who's watching, alone on the back stack, as at
+ * a start with several accounts - the account can be removed there, and another
+ * one or another server chosen. Home has no other way there while it can't
+ * load, as with a sign-in service that refuses the app (invalid_client), which
+ * keeps the sign-in. BACK again leaves the app.
+ */
+internal fun homeErrorBack(nav: NavController): () -> Unit = { nav.startOverAt(Routes.PICKER, forAccount = null) }
+
 /** The sign-in route: sign in with a code, its change server as the
  *  account store has it now - whether an account is on the TV follows the
  *  store, from [initial] on. */
@@ -519,6 +528,7 @@ fun ChinoTvNavHost(container: AppContainer) {
                     onMoviesNav = { navController.navigate(Routes.MOVIES) },
                     onSeriesNav = { navController.navigate(Routes.SERIES) },
                     onZap = { navController.navigate(Routes.ZAP) },
+                    onErrorBack = homeErrorBack(navController),
                     noticesBell = noticesBell,
                     activeAccount = activeAccount,
                 )

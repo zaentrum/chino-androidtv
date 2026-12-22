@@ -141,6 +141,8 @@ fun LibraryScreen(
     onMoviesNav: () -> Unit = {},
     onSeriesNav: () -> Unit = {},
     onZap: () -> Unit,
+    /** BACK on the error screen, which has no rail to leave home by. */
+    onErrorBack: () -> Unit,
     noticesBell: cloud.nalet.chino.tv.ui.notices.NoticesBell? = null,
     activeAccount: cloud.nalet.chino.tv.data.auth.Account? = null,
 ) {
@@ -174,12 +176,16 @@ fun LibraryScreen(
     ChinoPage {
         when (val s = state) {
             LibraryUiState.Loading -> CenterText(stringResource(R.string.library_loading))
-            // The screen's way on: try again, focused first.
-            is LibraryUiState.Error -> LoadError(
-                title = stringResource(R.string.library_error_title),
-                failure = s.failure,
-                onRetry = viewModel::refresh,
-            )
+            // The screen's way on: try again, focused first. BACK leads away
+            // from an account that can't load it.
+            is LibraryUiState.Error -> {
+                androidx.activity.compose.BackHandler(onBack = onErrorBack)
+                LoadError(
+                    title = stringResource(R.string.library_error_title),
+                    failure = s.failure,
+                    onRetry = viewModel::refresh,
+                )
+            }
             is LibraryUiState.Ready -> {
                 // Even when both rows are empty (filter zeroed the list) we
                 // still want to render the chip row so the user can change or
