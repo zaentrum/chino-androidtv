@@ -181,6 +181,20 @@ class PlayerStopTest {
     }
 
     @Test
+    fun `issue 71 a missing master is given up at the first error, with no step down`() {
+        playing()
+        // On the fly with qualities below: the recovery would step down.
+        assertEquals("high", ready.currentQuality)
+        compose.runOnIdle { vm.onPlayerError(playerError(404, MASTER), positionMs = 0, playWhenReady = true) }
+        // Stopped by that one error: no next player at a lower quality.
+        assertEquals(
+            PlayerUiState.Error(StopCause.Removed, details = "HTTP 404"),
+            compose.runOnIdle { vm.state.value },
+        )
+        assertShown("this title isn't in the library anymore")
+    }
+
+    @Test
     fun `no access offers back alone, which leaves the player`() {
         playing()
         stopsWith(403, atMs = 60_000)
