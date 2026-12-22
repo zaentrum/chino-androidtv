@@ -27,6 +27,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
@@ -228,6 +230,56 @@ class ZapSessionTest {
         assertEquals(ZapUiState.Stopped("self", null), zap.state.value)
         assertEquals(1, server.opens.size)
         assertEquals("z", first.item.id.take(1))
+    }
+
+    /** A card is up, and the next one's play meets the limit: the dialog over
+     *  it. */
+    private fun atTheLimitOverACard(): ZapViewModel {
+        val zap = zap()
+        zap.card()
+        zap.onLeft()
+        until("the end") { server.ends == listOf("s1") }
+        zap.onShown()
+        server.openRefusals += refusal(
+            409,
+            """{"error":"too_many_streams","maxStreams":1,"sessions":[{"id":"other","device":{"name":"Phone"}}]}""",
+        )
+        zap.zapNext()
+        zap.reportPlay(paused = false, positionSec = 0, height = null)
+        until("the dialog") { zap.playingElsewhere.value != null }
+        return zap
+    }
+
+    @Test
+    fun `stop closes the dialog after Zap was hidden under it`() {
+        val zap = atTheLimitOverACard()
+        zap.onLeft()
+        zap.onShown()
+        settle()
+        assertEquals("coming back alone opens nothing", 2, server.opens.size)
+
+        zap.stopOther("other")
+        until("no dialog") { zap.playingElsewhere.value == null }
+        assertEquals(3, server.opens.size)
+        assertEquals(SEGMENT.replace("account-token", "pass-2"), zap.signed(SEGMENT))
+    }
+
+    @Test
+    fun `a stop answered while Zap is hidden opens as it is back`() {
+        val zap = atTheLimitOverACard()
+        val answer = CountDownLatch(1)
+        server.onEnd = { if (it == "other") answer.await(10, TimeUnit.SECONDS) }
+        zap.stopOther("other")
+        until("the stop on its way") { "other" in server.ends }
+        zap.onLeft()
+        answer.countDown()
+        until("the answer") { zap.playingElsewhere.value?.stopping == null }
+        settle()
+        assertEquals("hidden, it opens nothing", 2, server.opens.size)
+
+        zap.onShown()
+        until("no dialog") { zap.playingElsewhere.value == null }
+        assertEquals(3, server.opens.size)
     }
 
     @Test

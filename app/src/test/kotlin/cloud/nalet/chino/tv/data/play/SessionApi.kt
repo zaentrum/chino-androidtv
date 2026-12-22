@@ -25,6 +25,10 @@ internal class SessionApi(private val other: (method: String, args: Array<Any?>)
     @Volatile var everyOpen: (() -> Exception)? = null
     @Volatile var everyBeat: (() -> Exception)? = null
 
+    /** Run as a session's end is asked for, before it is answered: an answer
+     *  is held back by waiting in here. */
+    @Volatile var onEnd: (String) -> Unit = {}
+
     @Volatile private var opened = 0
 
     val api = java.lang.reflect.Proxy.newProxyInstance(
@@ -44,6 +48,7 @@ internal class SessionApi(private val other: (method: String, args: Array<Any?>)
             }
             "endPlaySession" -> {
                 ends += args[0] as String
+                onEnd(args[0] as String)
                 Response.success(Unit)
             }
             "hashCode" -> 0

@@ -273,7 +273,8 @@ class ZapViewModel(
     }
 
     /** Zap is shown again. A card's player takes its place as it plays
-     *  ([reportPlay]); a visit still opening takes it now. */
+     *  ([reportPlay]); a visit still opening, or at the limit's dialog, takes
+     *  it now: nothing plays under either. */
     fun onShown() {
         away = false
         // A visit closed while Zap is still here - another opening of this
@@ -284,7 +285,7 @@ class ZapViewModel(
             visit(card.item.id)
             _reloads.value += 1
         }
-        if (_state.value is ZapUiState.Loading) play?.resume()
+        if (_state.value is ZapUiState.Loading || _playingElsewhere.value != null) play?.resume()
     }
 
     /** The person cancels: the session ends. */
