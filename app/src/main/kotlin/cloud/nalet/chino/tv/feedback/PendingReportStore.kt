@@ -33,6 +33,14 @@ internal val pendingReportJson = Json { ignoreUnknownKeys = true; explicitNulls 
 
 class PendingReportFile(val name: String, val content: String)
 
+/** The answer the JSON decoder's words quote where it could not read one, a
+ *  token among the rest: up to the stack's next line or the end. All of it:
+ *  the decoder cuts a long one anywhere, in the middle of a token too, so its
+ *  field's name need not be there. */
+private val QUOTED_ANSWER = Regex("""(JSON input: ).*?(?=\n\s*at |\z)""", RegexOption.DOT_MATCHES_ALL)
+
+private fun withoutQuotedAnswers(text: String): String = text.replace(QUOTED_ANSWER) { it.groupValues[1] + "…" }
+
 /**
  * Report queue backed by `<filesDir>/bug_reports/`, a file per report, each
  * name beginning with the time. One instance lives in AppContainer:
@@ -96,12 +104,14 @@ class FilePendingReportStore(
         }
     }
 
-    /** [report] with every server it names replaced: what goes to disk and
-     *  what goes out. Text that could not be cleaned is left out, never kept
-     *  as it was. Throws nothing. */
+    /** [report] with every server it names replaced, and no answer quoted in
+     *  it ([QUOTED_ANSWER]): what goes to disk and what goes out. Text that
+     *  could not be cleaned is left out, never kept as it was. Throws
+     *  nothing. */
     fun scrubbed(report: PendingReport): PendingReport {
         val known = runCatching(hosts).getOrDefault(emptyList())
-        fun clean(text: String): String? = runCatching { scrub(text, known) }.getOrNull()
+        // The answer first: a host's name may be a word of what marks it.
+        fun clean(text: String): String? = runCatching { scrub(withoutQuotedAnswers(text), known) }.getOrNull()
         return report.copy(
             title = report.title?.let(::clean),
             // The server takes no report without one.
