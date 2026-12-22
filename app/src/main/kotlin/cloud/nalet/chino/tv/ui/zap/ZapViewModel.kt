@@ -319,7 +319,14 @@ class ZapViewModel(
 
     /** [url] as the card's player is to ask it now: with the visit's pass.
      *  Blocking while the session is not there to ask with. */
-    fun signed(url: String): String = play?.sign(url) { token } ?: url
+    fun signed(url: String): String {
+        val session = play ?: return url
+        val asked = session.sign(url, ::accountToken)
+        return when (session.state.value) {
+            SessionState.None, SessionState.Closed -> withAccountToken(url)
+            else -> asked
+        }
+    }
 
     /** [url] as it is fetched ahead: null where nothing is to be fetched just
      *  now, no session being there to ask with. */
@@ -327,10 +334,20 @@ class ZapViewModel(
         val session = play ?: return url
         return when (val state = session.state.value) {
             is SessionState.Open -> withPass(url, state.pass)
-            SessionState.None -> if (session.hadSession) withPass(url, token) else url
+            SessionState.None, SessionState.Closed -> withAccountToken(url)
             else -> null
         }
     }
+
+    /** [url] where the visit has no open session: with the account's own
+     *  token, whatever its `stream=` says. A playlist kept on disk names the
+     *  pass of the visit that fetched it, which holds no more. */
+    private fun withAccountToken(url: String): String =
+        accountToken().takeIf { it.isNotEmpty() }?.let { withPass(url, it) } ?: url
+
+    /** Blocking, as a new one may have to be asked for. */
+    private fun accountToken(): String =
+        runCatching(streamTokens::valid).getOrNull()?.takeIf { it.isNotEmpty() } ?: token
 
     /** D-pad DOWN — next channel. */
     fun zapNext() {
