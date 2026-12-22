@@ -162,11 +162,19 @@ class ContentPlace(
             reading = false
             if (account() != askedFor) return@askContent
             val before = contentRead
-            contentRead = afterReread(before, r)
+            contentRead = followedFrom(before, afterReread(before, r))
             tell(before, contentRead)
             show()
             arm()
         }
+    }
+
+    /** [after], a list's rows in it followed from those of [before]. */
+    private fun followedFrom(before: ContentRead, after: ContentRead): ContentRead {
+        val was = (before as? ContentRead.Answered)?.content as? ContributionContent.ListOf ?: return after
+        val now = (after as? ContentRead.Answered)?.content as? ContributionContent.ListOf ?: return after
+        if (now === was) return after
+        return ContentRead.Answered(now.copy(followed = followRows(was.followed, now.items)))
     }
 
     private fun tell(before: ContentRead, after: ContentRead) {

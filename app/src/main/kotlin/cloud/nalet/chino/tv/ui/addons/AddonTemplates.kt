@@ -30,7 +30,7 @@ import cloud.nalet.chino.tv.data.addons.actionId
 import cloud.nalet.chino.tv.data.addons.drawsSomething
 import cloud.nalet.chino.tv.data.addons.factSaid
 import cloud.nalet.chino.tv.data.addons.moreFact
-import cloud.nalet.chino.tv.data.addons.rowKeys
+import cloud.nalet.chino.tv.data.addons.followRows
 import cloud.nalet.chino.tv.data.addons.spokenValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -235,8 +235,8 @@ fun rowBackKey(index: Int): String = "row/$index"
 /** The key a section of a page for one thing is known by: "section/1". */
 fun sectionBackKey(index: Int): String = "section/$index"
 
-/** The key a list's row is known by, from its own key ([rowKeys]): it stays
- *  with the row while the list is read again. */
+/** The key a list's row is known by, from its own key ([followRows]): it
+ *  stays with the row while the list is read again. */
 fun listBackKey(rowKey: String): String = "list/$rowKey"
 
 /** `rows`: several rows of cards, each with its title, up to six of up to
@@ -423,9 +423,10 @@ fun ListTemplate(
     first: FocusRequester? = null,
     now: Long = System.currentTimeMillis(),
     back: ReturnFocus? = null,
+    rowKeys: List<String> = followRows(null, items).keys,
 ) {
     // The row the focus comes back to, where it is one of this list's.
-    val keys = rowKeys(items).map(::listBackKey)
+    val keys = rowKeys.map(::listBackKey)
     val returningTo = back?.openedBy?.takeIf { it in keys }
     if (back != null && returningTo != null) {
         LaunchedEffect(returningTo) { back.restore() }

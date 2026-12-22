@@ -314,7 +314,9 @@ fun AddonShown(
                     headingStyle = headingStyle,
                 )
                 is ContributionContent.Rows -> RowsTemplate(content.rows, origin, onOpen, first = first, end = end, back = back, runOn = line.runOn)
-                is ContributionContent.ListOf -> ListTemplate(content.items, origin, onOpen, onHold, first = first, back = back)
+                is ContributionContent.ListOf -> ListTemplate(
+                    content.items, origin, onOpen, onHold, first = first, back = back, rowKeys = content.followed.keys,
+                )
                 is ContributionContent.OneThing -> DetailTemplate(
                     addonTitle = contribution.addonTitle,
                     detail = content.detail,

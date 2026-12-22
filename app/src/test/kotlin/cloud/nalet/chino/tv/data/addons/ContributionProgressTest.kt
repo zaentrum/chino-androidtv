@@ -8,7 +8,9 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.Locale
@@ -120,12 +122,39 @@ class ContributionProgressTest {
         assertEquals(listOf("a, 50%"), toldOnRead(listOf(thing("a", null, ProgressState.Active)), listOf(thing("a", null, ProgressState.Failed))))
     }
 
+    private fun followed(title: String, open: ContentOpen?, vararg values: String) = ListItem(
+        title, "", "", "", null, "", open,
+        values.map { ContentAction("cancel", "cancel", mapOf("item" to JsonPrimitive(it)), false, "") },
+    )
+
+    private val shared = ContentOpen.Item("one-page")
+
     @Test
-    fun `19_C21 a row keeps its key while rows before it come and go`() {
-        val a = item("Sintel", ContentOpen.Item("sintel"))
-        val b = item("Monkaa", null)
-        assertEquals(rowKeys(listOf(b)), rowKeys(listOf(a, b)).drop(1))
-        assertEquals(2, rowKeys(listOf(b, b)).toSet().size)
+    fun `19_C21 a row is known by where it leads and the values its actions carry, its title only without both`() {
+        val one = followRows(null, listOf(followed("A", shared, "ep-1"), followed("A", shared, "ep-2")))
+        val left = followRows(one, listOf(followed("B", shared, "ep-2")))
+        assertEquals(listOf(one.keys[1]), left.keys)
+        assertEquals(listOf(0), left.closes)
+        // Other actions with the same values: the same row.
+        val renamed = followed("A", null, "ep-1").let { row -> row.copy(actions = row.actions.map { it.copy(key = "again") }) }
+        val two = followRows(null, listOf(followed("A", null, "ep-1")))
+        assertEquals(two.keys, followRows(two, listOf(renamed)).keys)
+        // Neither: by its title; another title in its place is another row.
+        val three = followRows(null, listOf(followed("A", null), followed("B", null)))
+        assertEquals(listOf(three.keys[1]), followRows(three, listOf(followed("B", null))).keys)
+        assertFalse(followRows(three, listOf(followed("C", null))).keys.single() in three.keys)
+    }
+
+    @Test
+    fun `19_C21 rows known by the same - one leaving closes the menus of the others`() {
+        val a = followRows(null, listOf(followed("A", shared), followed("B", shared)))
+        val gone = followRows(a, listOf(followed("B", shared)))
+        assertEquals(listOf(a.keys[1]), gone.keys)
+        assertEquals(listOf(1), gone.closes)
+        val same = followRows(null, listOf(followed("A", shared), followed("A", shared)))
+        assertEquals(2, same.keys.toSet().size)
+        assertEquals(same.keys, followRows(same, same.items).keys)
+        assertFalse(followRows(same, listOf(followed("A", shared))).keys.single() in same.keys)
     }
 
     private fun item(title: String, open: ContentOpen?, state: ProgressState? = null) =

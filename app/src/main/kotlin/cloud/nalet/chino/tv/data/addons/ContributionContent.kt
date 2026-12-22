@@ -167,7 +167,12 @@ sealed interface ContributionContent {
 
     data class Rows(val rows: List<CardRow>, val empty: String) : ContributionContent
 
-    data class ListOf(val items: List<ListItem>, val empty: String) : ContributionContent
+    data class ListOf(
+        val items: List<ListItem>,
+        val empty: String,
+        /** The rows followed from the read before ([followRows]). */
+        val followed: FollowedRows = followRows(null, items),
+    ) : ContributionContent
 
     data class OneThing(val detail: Detail) : ContributionContent
 }
