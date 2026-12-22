@@ -66,32 +66,67 @@ class BugReporter(
         fingerprint: String? = null,
         context: Map<String, String> = emptyMap(),
     ) {
+        scope.launch { send(Auto(kind, title, description, fingerprint, context)) }
+    }
+
+    /** An auto report, as [report] takes it. */
+    data class Auto(
+        val kind: String,
+        val title: String?,
+        val description: String,
+        val fingerprint: String?,
+        val context: Map<String, String>,
+    )
+
+    /** The reports [hold] keeps: this process sends them, not [flushPending]. */
+    private val held = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /**
+     * An auto report that is not complete yet, under [id]: written to disk as
+     * it stands, so that [flushPending] sends it at the next start should the
+     * process die first. With [send] it is complete: sent as [report] sends
+     * one, and the file let go. Call it from one thread.
+     */
+    fun hold(id: String, send: Boolean, report: () -> Auto) {
+        val auto = runCatching(report).getOrNull() ?: return
+        val name = "$id.json"
+        held += name
+        pendingStore.writeSync(
+            name,
+            PendingReport(auto.kind, auto.title, auto.description, auto.fingerprint, staticContext + auto.context),
+        )
+        if (!send) return
         scope.launch {
-            runCatching {
-                val fp = fingerprint?.takeIf { it.isNotBlank() }
-                val allowed = throttle.withLock {
-                    when {
-                        autoSentCount >= MAX_AUTO_PER_SESSION -> false
-                        fp != null && fp in sentFingerprints -> false
-                        else -> {
-                            fp?.let { sentFingerprints.add(it) }
-                            autoSentCount += 1
-                            true
-                        }
+            send(auto)
+            runCatching { pendingStore.delete(name) }
+        }
+    }
+
+    private suspend fun send(auto: Auto) {
+        runCatching {
+            val fp = auto.fingerprint?.takeIf { it.isNotBlank() }
+            val allowed = throttle.withLock {
+                when {
+                    autoSentCount >= MAX_AUTO_PER_SESSION -> false
+                    fp != null && fp in sentFingerprints -> false
+                    else -> {
+                        fp?.let { sentFingerprints.add(it) }
+                        autoSentCount += 1
+                        true
                     }
                 }
-                if (!allowed) return@launch
-                api.submitFeedback(
-                    report = FeedbackReport(
-                        source = SOURCE,
-                        kind = kind,
-                        title = title,
-                        description = description,
-                        fingerprint = fp,
-                        context = staticContext + context,
-                    ),
-                )
             }
+            if (!allowed) return
+            api.submitFeedback(
+                report = FeedbackReport(
+                    source = SOURCE,
+                    kind = auto.kind,
+                    title = auto.title,
+                    description = auto.description,
+                    fingerprint = fp,
+                    context = staticContext + auto.context,
+                ),
+            )
         }
     }
 
@@ -130,6 +165,7 @@ class BugReporter(
         }
         val files = runCatching { pendingStore.list() }.getOrElse { return }
         for (file in files) {
+            if (file.name in held) continue
             val pending = runCatching {
                 pendingReportJson.decodeFromString(PendingReport.serializer(), file.content)
             }.getOrNull()

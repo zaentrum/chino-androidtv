@@ -109,6 +109,10 @@ class PlaybackRecovery(private val passedMs: Long = SPOT_PASSED_MS) {
     private var inPlace = 0
     private var reloads = 0
 
+    /** The tries in place, and the rebuilds, at the spot so far. */
+    val inPlaceTried: Int get() = inPlace
+    val reloadsTried: Int get() = reloads
+
     /**
      * A player error at [positionMs] of a title of [mode] played at
      * [quality], [listed] its /play/info's qualities as the menu names them.

@@ -62,6 +62,20 @@ class FilePendingReportStore(private val dir: File) {
         }
     }
 
+    /**
+     * Writes [report] as [name], over what was there: a report still being
+     * gathered (BugReporter.hold), kept in case the process dies before it is
+     * sent. Swallows everything.
+     */
+    fun writeSync(name: String, report: PendingReport) {
+        try {
+            dir.mkdirs()
+            File(dir, name).writeText(pendingReportJson.encodeToString(PendingReport.serializer(), report))
+        } catch (_: Exception) {
+            // Sent all the same, where the process lives to send it.
+        }
+    }
+
     suspend fun list(): List<PendingReportFile> = withContext(Dispatchers.IO) {
         jsonFiles().mapNotNull { f ->
             runCatching { PendingReportFile(name = f.name, content = f.readText()) }.getOrNull()

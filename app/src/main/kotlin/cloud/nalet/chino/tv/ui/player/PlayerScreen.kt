@@ -668,6 +668,9 @@ private fun ExoPlayback(
         }
     }
 
+    // Whether the film went on after an error, for its report.
+    WatchErrorOutcome(player, viewModel::lookAtPlayer)
+
     // Sustained-rebuffer watchdog. onPlayerError only covers a HARD failure
     // (decode error, segment retry exhausted); the BRAVIA's "stutters every few
     // minutes but keeps recovering" is a SOFT failure — the 4-min buffer

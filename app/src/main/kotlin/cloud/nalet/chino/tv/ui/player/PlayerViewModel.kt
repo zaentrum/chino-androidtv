@@ -224,8 +224,15 @@ class PlayerViewModel(
         null
     }
 
+    /** The automatic reports of this play's errors (PlayerErrorReport.kt). */
+    private val errorReports = PlayerErrorReports(bugReporter, viewModelScope)
+
+    /** A look at the player on the screen, about once a second. */
+    fun lookAtPlayer(positionMs: Long, ready: Boolean, playWhenReady: Boolean) =
+        errorReports.look(positionMs, ready, playWhenReady)
+
     /** Technical string of the most recent fatal player error — the exact
-     *  description [reportPlayerErrorBug]'s auto report shipped. The terminal
+     *  description the auto report ships. The terminal
      *  error UI's manual "Report this problem" row re-files it through
      *  [fileTerminalErrorBug] so the ticket carries the engine diagnostics,
      *  not the user-facing one-liner. */
@@ -535,6 +542,7 @@ class PlayerViewModel(
                 // are the report's.
                 val cause = stopCauseOf(e)
                 val status = (e as? retrofit2.HttpException)?.let { "HTTP ${it.code()}" }
+                errorReports.gaveUp()
                 PlayerUiState.Error(cause, details = status.takeIf { cause != StopCause.NoAnswer })
             }
         }
@@ -735,6 +743,7 @@ class PlayerViewModel(
         if (requests.telemetry) telemetry.event("playback_error", extra = extra)
         // The player gives up: a stall it was in ends there.
         quality?.stop("error")
+        errorReports.gaveUp()
         if (_state.value !is PlayerUiState.Error && _state.value !is PlayerUiState.NotAvailable) {
             // The title's own playlist gone (404) is a title that isn't there;
             // a 401 that ends the play is on a token just signed anew
@@ -767,39 +776,49 @@ class PlayerViewModel(
         }
 
     /**
-     * Auto bug report for a Media3 player error — separate from
-     * [reportPlaybackError] (telemetry + error UI) on purpose: this fires on
-     * EVERY onPlayerError, including ones [recoverFromError] gets past, so a
-     * flaky rung still lands on the backlog even when
-     * the user never saw an error screen. BugReporter session-dedups by
-     * fingerprint and hard-caps auto reports per process, so a retry storm
-     * can't flood the tracker. Fire-and-forget + silent — never touches
-     * playback state. No screenshot on TV: PixelCopy of the video
-     * SurfaceView plane comes out black and the DPAD chrome adds nothing
-     * the description doesn't already say.
+     * The automatic report's part of a player error, apart from
+     * [reportPlaybackError] (telemetry + error page) on purpose: EVERY error
+     * the player is past goes in too, so a flaky rung lands on the backlog
+     * even when the viewer saw no error page. [before] is the play as it
+     * failed, [recovery] what was answered. One report per trouble, sent once
+     * it is known how it ended (PlayerErrorReport.kt). No screenshot on TV:
+     * PixelCopy of the video SurfaceView plane comes out black.
      */
-    fun reportPlayerErrorBug(code: String, message: String?, stack: String, positionSec: Long) {
+    private fun reportPlayerErrorBug(
+        error: androidx.media3.common.PlaybackException,
+        before: PlayerUiState.Ready?,
+        recovery: Recovery,
+        positionSec: Long,
+    ) {
         val description = buildString {
-            append(code)
-            message?.let { append(" — ").append(it) }
+            append(error.errorCodeName)
+            error.message?.let { append(" — ").append(it) }
             append('\n')
-            append(stack)
+            append(error.stackTraceToString())
         }.take(8 * 1024)
         // Stash for the stop's manual "report this problem".
-        // This fires on EVERY onPlayerError, so by the time recovery gives up
-        // and the Error screen renders, it holds the last fatal error.
         lastTechnicalError = description
-        bugReporter.report(
-            kind = "player",
-            description = description,
-            // codeName+message only (no frames): the same decoder failure
-            // should dedupe regardless of which call path tripped it.
-            fingerprint = bugFingerprint(name = code, message = message),
-            context = reportContext + mapOf(
-                "positionSec" to positionSec.toString(),
-                "screen" to "player",
-            ),
-        )
+        val context = buildMap {
+            putAll(reportContext)
+            put("positionSec", positionSec.toString())
+            put("screen", "player")
+            before?.let {
+                put("quality", it.currentQuality)
+                streamMode(mode, it.playInfo)?.let { served -> put("mode", served) }
+            }
+            putAll(decoderFacts(error))
+        }
+        errorReports.error(error.errorCodeName, error.message, description, context, stepName(recovery))
+    }
+
+    /** A step of the recovery as a report lists it, with its try at the spot. */
+    private fun stepName(r: Recovery): String = when (r) {
+        is Recovery.StepDown -> "step_down ${r.quality}"
+        is Recovery.Reload -> "reload ${recovery.reloadsTried}"
+        Recovery.RetryInPlace -> "in_place ${recovery.inPlaceTried}"
+        Recovery.SignAnew -> "sign_anew"
+        Recovery.Wait -> "wait"
+        Recovery.GiveUp -> "give_up"
     }
 
     /**
@@ -915,6 +934,7 @@ class PlayerViewModel(
     /** The player screen closed: a stall ends there, and the quality reports go. */
     override fun onCleared() {
         quality?.stop("exit")
+        errorReports.left()
         telemetry.flush()
         super.onCleared()
     }
@@ -967,6 +987,7 @@ class PlayerViewModel(
         val r = recovery.onStall(
             streamMode(mode, cur.playInfo), cur.currentQuality, positionMs, loading, bufferedAheadMs, shownQualities(cur.playInfo),
         )
+        if (r != Recovery.Wait) errorReports.step("stall_${stepName(r)}")
         carryOut(r, cur, positionMs, cause = "stall", playing = playing)
         return r
     }
@@ -981,6 +1002,7 @@ class PlayerViewModel(
      */
     fun onPlayerError(error: androidx.media3.common.PlaybackException, positionMs: Long, playWhenReady: Boolean): Boolean {
         val reading = readPlayerError(error, playWhenReady)
+        val before = _state.value as? PlayerUiState.Ready
         val recovery = if (reading.manifestMissing) {
             Recovery.GiveUp
         } else {
@@ -988,12 +1010,10 @@ class PlayerViewModel(
         }
         val steps = playerErrorSteps(error, reading, recovery)
         if (steps.fileReport) {
-            reportPlayerErrorBug(
-                code = error.errorCodeName,
-                message = error.message,
-                stack = error.stackTraceToString(),
-                positionSec = positionMs / 1000L,
-            )
+            reportPlayerErrorBug(error, before, recovery, positionSec = positionMs / 1000L)
+        } else {
+            // A token signed anew is no fault of its own.
+            errorReports.step(stepName(recovery))
         }
         steps.stop?.let { reportPlaybackError(it.code, it.message, it.type, it.httpStatus, it.failedUrl, positionMs) }
         return steps.prepareInPlace
