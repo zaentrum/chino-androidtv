@@ -39,6 +39,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -1597,6 +1599,11 @@ internal data class CardAction(
     val icon: androidx.compose.ui.graphics.vector.ImageVector?,
     val label: String,
     val destructive: Boolean = false,
+    /** What the action is, for a menu whose actions change while it is open:
+     *  its row, and the focus on it, stay with it. None for a card's. */
+    val id: String? = null,
+    /** Whether it asks before it does anything. */
+    val confirms: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -1684,6 +1691,28 @@ internal fun CardActionsMenu(
     androidx.activity.compose.BackHandler { onDismiss() }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    // Actions named by an id can change while the menu is open. The focus
+    // stays on its action; where that one left, it goes to the nearest one
+    // that is safe to press - not destructive, or one that asks first - and
+    // where there is none the menu closes.
+    val rows = remember { MenuRows() }
+    val ids = actions.map { it.id }
+    val had = remember(ids) { rows.focused }
+    LaunchedEffect(ids) {
+        val before = rows.ids
+        rows.ids = ids
+        if (had == null || had in ids) return@LaunchedEffect
+        val at = before.indexOf(had)
+        val next = actions.indices
+            .filter { !actions[it].destructive || actions[it].confirms }
+            .minByOrNull { kotlin.math.abs(it - at) }
+        if (next == null) {
+            onDismiss()
+        } else {
+            withFrameNanos { }
+            actions[next].id?.let { runCatching { rows.requester(it).requestFocus() } }
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1724,23 +1753,39 @@ internal fun CardActionsMenu(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             )
             actions.forEachIndexed { idx, action ->
-                CardActionRow(
-                    action = action,
-                    focusRequester = firstFocus.takeIf { idx == 0 },
-                    // CENTER fires the action AND closes the menu (the actions
-                    // are one-shot — toggle watched / remove — so leaving the
-                    // menu open would be stale).
-                    onSelected = { action.onClick(); onDismiss() },
-                )
+                key(action.id ?: idx) {
+                    CardActionRow(
+                        action = action,
+                        focusRequester = firstFocus.takeIf { idx == 0 },
+                        modifier = action.id?.let { id ->
+                            Modifier.focusRequester(rows.requester(id)).onFocusChanged { if (it.isFocused) rows.focused = id }
+                        } ?: Modifier,
+                        // CENTER fires the action AND closes the menu (the actions
+                        // are one-shot — toggle watched / remove — so leaving the
+                        // menu open would be stale).
+                        onSelected = { action.onClick(); onDismiss() },
+                    )
+                }
             }
         }
     }
+}
+
+/** The rows of a menu whose actions have ids: the one focused last, and the
+ *  ids as they were. Not a state. */
+private class MenuRows {
+    var focused: String? = null
+    var ids: List<String?> = emptyList()
+    private val requesters = HashMap<String, FocusRequester>()
+
+    fun requester(id: String): FocusRequester = requesters.getOrPut(id) { FocusRequester() }
 }
 
 @Composable
 private fun CardActionRow(
     action: CardAction,
     focusRequester: FocusRequester?,
+    modifier: Modifier = Modifier,
     onSelected: () -> Unit,
 ) {
     val focus = rememberItemFocus()
@@ -1749,7 +1794,7 @@ private fun CardActionRow(
         else -> ChinoText
     }
     androidx.compose.foundation.layout.Row(
-        modifier = Modifier
+        modifier = modifier
             // Set in from the menu's sides by more than a focused row grows
             // (1 % each side), its text where the title's is.
             .padding(horizontal = 6.dp)

@@ -478,17 +478,19 @@ private fun PageShown(
             )
             heldRow?.let { h ->
                 val item = rowNow(shown, h) ?: h.item
-                // Other actions: drawn anew, so one of them has the focus.
-                key(item.actions.map(::actionId)) {
-                    CardActionsMenu(
-                        title = item.title,
-                        name = actionsFor(item.title),
-                        // Sent as they are: the focus goes back to the row held,
-                        // past the question too, not to a button of the action.
-                        actions = item.actions.map { a -> CardAction(icon = null, label = a.label, destructive = a.danger) { actions.onAction(a) } },
-                        onDismiss = { heldRow = null },
-                    )
-                }
+                CardActionsMenu(
+                    title = item.title,
+                    name = actionsFor(item.title),
+                    // Sent as they are: the focus goes back to the row held,
+                    // past the question too, not to a button of the action.
+                    // Each known by its key, whatever its values are now.
+                    actions = item.actions.map { a ->
+                        CardAction(icon = null, label = a.label, destructive = a.danger, id = a.key, confirms = a.confirm.isNotEmpty()) {
+                            actions.onAction(a)
+                        }
+                    },
+                    onDismiss = { heldRow = null },
+                )
             }
             actions.asking?.let { AddonQuestion(it, onCancel = actions::cancel, onConfirm = actions::confirm) }
         }
