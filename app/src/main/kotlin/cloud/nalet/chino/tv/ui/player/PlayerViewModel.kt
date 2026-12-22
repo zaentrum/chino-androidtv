@@ -746,7 +746,7 @@ class PlayerViewModel(
             put("msg", message ?: "")
             type?.takeIf { it.isNotBlank() }?.let { put("type", it) }
             httpStatus?.let { put("http_status", it.toString()) }
-            failedUrl?.takeIf { it.isNotBlank() }?.let { put("url", it) }
+            failedUrl?.takeIf { it.isNotBlank() }?.let { put("url", it.substringBefore('?')) }
         }
         if (requests.telemetry) telemetry.event("playback_error", extra = extra)
         // The player gives up: a stall it was in ends there.

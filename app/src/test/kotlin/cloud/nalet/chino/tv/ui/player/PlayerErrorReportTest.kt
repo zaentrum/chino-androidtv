@@ -22,6 +22,8 @@ import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.ProgressResponse
 import cloud.nalet.chino.tv.data.api.QualityRung
 import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.api.TelemetryBatch
+import cloud.nalet.chino.tv.data.api.TelemetryEvent
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
@@ -82,6 +84,7 @@ class PlayerErrorReportTest {
     @Volatile private var preparation: CountDownLatch? = null
 
     private val reports = CopyOnWriteArrayList<FeedbackReport>()
+    private val events = CopyOnWriteArrayList<TelemetryEvent>()
 
     private val api = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
@@ -103,7 +106,10 @@ class PlayerErrorReportTest {
                 ),
                 defaultQuality = "high",
             )
-            "postTelemetry" -> Unit
+            "postTelemetry" -> {
+                events += (args[0] as TelemetryBatch).events
+                Unit
+            }
             "submitFeedbackParts" -> {
                 val body = Buffer().also { (args[0] as RequestBody).writeTo(it) }.readUtf8()
                 reports += Json.decodeFromString(FeedbackReport.serializer(), body)
@@ -127,7 +133,7 @@ class PlayerErrorReportTest {
                 mint = { StreamTokenResponse(token = "secret-token", expiresAt = Instant.now().plusSeconds(36_000).toString()) },
             ),
             settingsStore = SettingsStore(ctx),
-            telemetry = Telemetry(ctx) { null },
+            telemetry = Telemetry(ctx) { api },
             bugReporter = reporter,
             mode = PlayMode.Title("t1"),
             appScope = appScope,
@@ -213,6 +219,22 @@ class PlayerErrorReportTest {
         assertEquals("in_place 1, in_place 2, in_place 3, reload 1, give_up", report.context["recovery"])
         assertEquals("5", report.context["errors"])
         assertEquals("packaged", report.context["mode"])
+    }
+
+    @Test
+    fun `the telemetry of a stop names the failed address without its token`() {
+        val vm = player()
+        val address = "https://media.example.org/api/v1/items/t1/play/master.m3u8"
+        vm.reportPlaybackError(
+            code = "ERROR_CODE_IO_BAD_HTTP_STATUS",
+            message = "Response code: 502",
+            httpStatus = 502,
+            failedUrl = "$address?stream=secret-token&q=high",
+        )
+        waitFor { events.any { it.kind == "playback_error" } }
+        val payload = events.single { it.kind == "playback_error" }.payload.orEmpty()
+        assertEquals(address, payload["url"]?.substringBefore('?'))
+        assertFalse(payload.values.any { "secret-token" in it })
     }
 
     @Test
