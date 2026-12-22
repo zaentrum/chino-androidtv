@@ -40,4 +40,5 @@
     <string name="player_stop_what">this title</string>
     <string name="player_stop_sign_in">The server didn\'t accept your sign-in.</string>
     <string name="player_stop_stopped">The stream stopped before it was done.</string>
+    <string name="player_stop_unreadable">an answer that couldn\'t be read</string>
 </resources>

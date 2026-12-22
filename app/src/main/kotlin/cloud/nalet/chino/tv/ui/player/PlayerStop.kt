@@ -35,6 +35,8 @@ import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoFocus
 import cloud.nalet.chino.tv.ui.theme.ChinoMuted
 import cloud.nalet.chino.tv.ui.theme.ChinoText
+import retrofit2.HttpException
+import java.io.IOException
 
 /*
  * A play that stopped for good (section 11.17 of the specification): why, by
@@ -49,6 +51,9 @@ enum class StopCause {
 
     /** The server answered with an error of its own (5xx). */
     ServerProblem,
+
+    /** An answer the app couldn't read: the server's problem too. */
+    Unreadable,
 
     /** 429. */
     Busy,
@@ -84,7 +89,8 @@ fun stopCauseOf(code: String, httpStatus: Int?, failedUrl: String?): StopCause =
 
 /** Why a title couldn't be prepared: [e], a request that failed before
  *  there was a player. */
-fun stopCauseOf(e: Throwable): StopCause = stopCauseOf(loadFailureOf(e).kind)
+fun stopCauseOf(e: Throwable): StopCause =
+    if (e is HttpException || e is IOException) stopCauseOf(loadFailureOf(e).kind) else StopCause.Unreadable
 
 // A 404 here is of a segment, or of the stream token: not of the title.
 private fun stopCauseOf(kind: LoadFailure.Kind): StopCause = when (kind) {
@@ -115,7 +121,7 @@ private fun StopCause.heading(): String = when (this) {
 @Composable
 private fun StopCause.sentence(): String? = when (this) {
     StopCause.NoAnswer -> stringResource(R.string.load_error_body)
-    StopCause.ServerProblem -> stringResource(R.string.load_error_body_server)
+    StopCause.ServerProblem, StopCause.Unreadable -> stringResource(R.string.load_error_body_server)
     StopCause.Busy -> stringResource(R.string.load_error_body_busy)
     StopCause.Rejected -> stringResource(R.string.load_error_body_rejected)
     StopCause.SignInRefused -> stringResource(R.string.player_stop_sign_in)
@@ -141,8 +147,9 @@ internal fun PlayerStopScreen(
     onReport: (() -> Unit)?,
 ) {
     val first = remember { FocusRequester() }
-    // The button of a report that is filed goes, and the focus with it.
-    LaunchedEffect(report is BugReportState.Filed) { runCatching { first.requestFocus() } }
+    // The button of a report that is filed goes, and the focus with it; so it
+    // does with "try again", where another cause leaves "back" alone.
+    LaunchedEffect(report is BugReportState.Filed, cause.canTryAgain) { runCatching { first.requestFocus() } }
     Box(
         modifier = Modifier.fillMaxSize().background(Color.Black).padding(48.dp),
         contentAlignment = Alignment.Center,
@@ -184,7 +191,8 @@ internal fun PlayerStopScreen(
                     ) { Text(stringResource(R.string.load_error_back)) }
                 }
             }
-            if (!details.isNullOrBlank()) {
+            val shown = if (cause == StopCause.Unreadable) stringResource(R.string.player_stop_unreadable) else details
+            if (!shown.isNullOrBlank()) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -194,7 +202,7 @@ internal fun PlayerStopScreen(
                         style = MaterialTheme.typography.titleSmall,
                         color = ChinoMuted,
                     )
-                    Text(text = details, style = MaterialTheme.typography.bodySmall, color = ChinoMuted)
+                    Text(text = shown, style = MaterialTheme.typography.bodySmall, color = ChinoMuted)
                 }
             }
             StopReport(report, onReport)

@@ -1,6 +1,9 @@
 package cloud.nalet.chino.tv.ui.player
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsFocused
@@ -11,6 +14,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.media3.common.Player
+import cloud.nalet.chino.tv.ui.settings.BugReportState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -134,6 +138,31 @@ class PlayerStopTest {
         screen.press(Key.DirectionCenter)
         screen.player()
         assertEquals(2_400, ready.resumePositionSec)
+    }
+
+    @Test
+    fun `an answer that couldn't be read says so, and none of the app's own error`() {
+        screen.tokenFails = IllegalArgumentException("Unexpected JSON token at offset 0")
+        vm = screen.viewModel()
+        screen.show { PlayerScreen(viewModel = vm) }
+        screen.waitFor("the stop") { vm.state.value is PlayerUiState.Error }
+
+        assertShown("The server ran into a problem.")
+        assertShown("details")
+        assertShown("an answer that couldn't be read")
+        compose.onAllNodesWithText("JSON", substring = true).assertCountEquals(0)
+        assertFocusOn("try again")
+    }
+
+    @Test
+    fun `a stop that no longer offers try again has the focus on back`() {
+        var cause by mutableStateOf(StopCause.ServerProblem)
+        screen.show { PlayerStopScreen(cause, null, onTryAgain = {}, onBack = {}, report = BugReportState.Idle, onReport = {}) }
+        assertFocusOn("try again")
+        compose.runOnIdle { cause = StopCause.Removed }
+        assertFocusOn("back")
+        compose.runOnIdle { cause = StopCause.ServerProblem }
+        assertFocusOn("try again")
     }
 
     @Test

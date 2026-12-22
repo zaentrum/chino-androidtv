@@ -531,8 +531,11 @@ class PlayerViewModel(
                 lastTechnicalError = e.message ?: e::class.java.simpleName
                 // Asked for the same again.
                 again = Again(quality = quality, atSec = atSec)
+                // The status alone, as for a stream: the exception's own words
+                // are the report's.
                 val cause = stopCauseOf(e)
-                PlayerUiState.Error(cause, details = lastTechnicalError.takeIf { cause != StopCause.NoAnswer })
+                val status = (e as? retrofit2.HttpException)?.let { "HTTP ${it.code()}" }
+                PlayerUiState.Error(cause, details = status.takeIf { cause != StopCause.NoAnswer })
             }
         }
     }
