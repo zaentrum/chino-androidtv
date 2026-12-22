@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.ui.history
 
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.StreamTokenResponse
@@ -13,6 +14,7 @@ import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import kotlinx.coroutines.job
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -58,9 +60,6 @@ class FakeHistoryServer {
 
     /** The months of the movies are held until this is counted down. */
     @Volatile var movieHold: CountDownLatch? = null
-
-    /** Counted down once the held answer of the movies is on its way back. */
-    val movieAnswered = CountDownLatch(1)
 
     /** The next this-many getItem calls fail. */
     @Volatile var itemFailures = 0
@@ -121,7 +120,7 @@ class FakeHistoryServer {
                 val kind = args!![0] as String
                 asked += "months $kind ${args[1]}"
                 if (kind == "movies") movieHold?.await()
-                ViewingMonths(months.getValue(kind)).also { if (kind == "movies") movieAnswered.countDown() }
+                ViewingMonths(months.getValue(kind))
             }
             "viewings" -> {
                 // viewings(month, kind, tz, limit, offset)
@@ -185,5 +184,11 @@ fun await(vm: HistoryViewModel, until: (HistoryUiState.Ready) -> Boolean): Histo
     }
     error("never got there; state is ${vm.state.value}")
 }
+
+/**
+ * The app has no work left: every answer it asked for is handled. A request
+ * the fake server has counted may still be on its way through the app.
+ */
+fun HistoryViewModel.atRest() = viewModelScope.coroutineContext.job.children.none()
 
 fun HistoryUiState.Ready.loaded() = months.filter { it.loaded }.map { it.month }

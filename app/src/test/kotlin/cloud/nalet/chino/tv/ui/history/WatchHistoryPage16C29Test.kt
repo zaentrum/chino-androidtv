@@ -175,12 +175,9 @@ class WatchHistoryPage16C29Test {
         vm.setKind(HistoryKind.Movies)
         vm.setKind(HistoryKind.All)
         hold.countDown()
-        await(vm) { it.kind == HistoryKind.All && it.loaded().isNotEmpty() }
-        // If the held request of the movies was sent, its answer came back by now;
-        // either way it must not be drawn.
-        server.movieAnswered.await(2, java.util.concurrent.TimeUnit.SECONDS)
-        repeat(100) { shadowOf(Looper.getMainLooper()).idle(); Thread.yield() }
-        val last = vm.state.value as HistoryUiState.Ready
+        // At rest the app is done with the held request of the movies too, if it
+        // was sent: its answer must not be drawn.
+        val last = await(vm) { it.kind == HistoryKind.All && it.loaded().isNotEmpty() && vm.atRest() }
         assertEquals(HistoryKind.All, last.kind)
         assertEquals(listOf(3, 2, 1, 4), last.months.map { it.count })
     }
@@ -209,9 +206,9 @@ class WatchHistoryPage16C29Test {
     fun `16C29 a show whose title couldn't be read is asked for again with the next page that needs it`() {
         server.itemFailures = 1
         val vm = server.viewModel()
-        var s = await(vm) { it.loaded().isNotEmpty() }
-        // November's episode asked for its show, and that failed.
-        await(vm) { server.itemFailures <= 0 }
+        // November's episode asked for its show, that failed, and the app is done with it.
+        var s = await(vm) { it.loaded().isNotEmpty() && vm.atRest() }
+        assertEquals(0, server.itemFailures)
         assertTrue(s.seriesTitles.isEmpty())
         vm.toggleMonth("2026-10")
         s = await(vm) { it.seriesTitles["show"] == "Show" }
