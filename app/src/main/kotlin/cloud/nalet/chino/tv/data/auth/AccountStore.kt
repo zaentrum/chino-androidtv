@@ -78,8 +78,11 @@ class AccountStore internal constructor(
     suspend fun addOrUpdate(account: Account, setActive: Boolean = false) {
         synchronized(lock) {
             val blob = read()
+            val before = blob.accounts.firstOrNull { it.id == account.id }
             val without = blob.accounts.filter { it.id != account.id }
-            val updated = (without + account).sortedByDescending { it.lastUsedAt }
+            // Signed in again without a refresh token: the one it had stays.
+            val kept = account.copy(refreshToken = account.refreshToken?.takeIf(String::isNotBlank) ?: before?.refreshToken)
+            val updated = (without + kept).sortedByDescending { it.lastUsedAt }
             write(blob, blob.copy(accounts = updated, activeId = if (setActive) account.id else blob.activeId))
         }
     }

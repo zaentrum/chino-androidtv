@@ -59,6 +59,18 @@ class AccountStoreTest {
     }
 
     @Test
+    fun `an account signed in again without a refresh token keeps the one it had`() {
+        signedIn("parent")
+        for (none in listOf(null, "", " ")) {
+            runBlocking { store.addOrUpdate(account("parent", token = "again").copy(refreshToken = none), setActive = true) }
+            assertEquals("again", store.accountBlocking("parent")?.accessToken)
+            assertEquals("refresh-of-parent", store.accountBlocking("parent")?.refreshToken)
+        }
+        runBlocking { store.addOrUpdate(account("parent").copy(refreshToken = "refresh-2")) }
+        assertEquals("refresh-2", store.accountBlocking("parent")?.refreshToken)
+    }
+
+    @Test
     fun `how often the active account changed, read without the store, is the choice's count`() {
         signedIn("parent", "child")
         runBlocking { store.setActive("child") }

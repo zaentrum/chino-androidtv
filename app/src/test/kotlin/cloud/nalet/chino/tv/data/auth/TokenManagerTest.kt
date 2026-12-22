@@ -395,6 +395,45 @@ class TokenManagerTest {
     }
 
     @Test
+    fun `a success with an empty or no access token is no answer, the account keeps its tokens, and a later call renews`() {
+        activeParentRunOut()
+        val manager = manager()
+        for (body in listOf(
+            """{"access_token":"","refresh_token":"","expires_in":300}""",
+            """{"access_token":" ","refresh_token":"refresh-2","expires_in":300}""",
+            """{"access_token":null,"refresh_token":"refresh-2","expires_in":300}""",
+            """{"refresh_token":"refresh-2","expires_in":300}""",
+        )) {
+            provider.answers = "200 OK" to body
+            val renewal = runBlocking { oidc().refresh("refresh-of-parent") }
+            assertTrue("$body is no answer, not $renewal", renewal is Renewal.NoAnswer)
+            assertEquals("access-of-parent", manager.validAccessTokenBlocking())
+            assertTrue(runCatching { manager.forceRefreshBlocking() }.exceptionOrNull() is java.io.IOException)
+            assertParentSignedInAsBefore()
+        }
+        provider.answers = null
+        assertEquals("renewed-by-refresh-of-parent", manager.validAccessTokenBlocking())
+        assertEquals(emptyList<String>(), lapses.toList())
+    }
+
+    @Test
+    fun `a renewal with an empty refresh token keeps the one the account has`() {
+        activeParentRunOut()
+        provider.answers = "200 OK" to """{"access_token":"access-2","refresh_token":"","expires_in":300}"""
+        assertEquals("access-2", manager().validAccessTokenBlocking())
+        assertEquals("access-2", store.accountBlocking("parent")?.accessToken)
+        assertEquals("refresh-of-parent", store.accountBlocking("parent")?.refreshToken)
+    }
+
+    @Test
+    fun `a renewal whose answer can't be read quotes nothing of it, its cause neither`() {
+        provider.answers = "200 OK" to """{"access_token":"secret-1","refresh_token":"secret-2","expires_in":"soon"}"""
+        val renewal = runBlocking { oidc().refresh("refresh-of-parent") } as Renewal.NoAnswer
+        val said = renewal.cause.stackTraceToString()
+        assertTrue(said, "secret" !in said)
+    }
+
+    @Test
     fun `issue 92 invalid_grant leads to sign-in, with a 400 and with a 401`() {
         for (refusal in listOf("400 Bad Request" to """{"error":"invalid_grant"}""", "401 Unauthorized" to """{"error":"invalid_grant"}""")) {
             lapses.clear()

@@ -5,7 +5,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -95,7 +94,8 @@ class OidcDeviceClient(
                     val err = runCatching { json.decodeFromString(OauthError.serializer(), text) }.getOrNull()
                     throw DeviceAuthException(err?.error ?: "HTTP ${resp.code}")
                 }
-                json.decodeFromString(DeviceAuthorization.serializer(), text)
+                runCatching { json.decodeFromString(DeviceAuthorization.serializer(), text) }.getOrNull()
+                    ?: throw UnreadableSignInAnswer("HTTP ${resp.code} without a readable code")
             }
         }
 
@@ -143,13 +143,11 @@ class OidcDeviceClient(
                 Renewal.NoAnswer(IOException("the token endpoint answered HTTP $code, which refuses no grant"))
             }
         }
-        val tok = try {
-            json.decodeFromString(TokenResponse.serializer(), text)
-        } catch (e: SerializationException) {
-            // A success that carries no tokens is not the provider's answer:
-            // a page something on the way put in its place.
-            return@withContext Renewal.NoAnswer(IOException("the token endpoint's answer is no token response", e))
-        }
+        // A success that carries no tokens is not the provider's answer: a
+        // page something on the way put in its place. The decoder's failure
+        // is not kept as the cause: its words quote the answer.
+        val tok = readableTokens(text)
+            ?: return@withContext Renewal.NoAnswer(IOException("the token endpoint's HTTP $code carries no tokens"))
         Renewal.Renewed(
             Tokens(
                 accessToken = tok.accessToken,
@@ -158,6 +156,14 @@ class OidcDeviceClient(
             ),
         )
     }
+
+    /** The tokens a success of the token endpoint carries: null where [text]
+     *  is no token response, or its access token is empty. An empty refresh
+     *  token is none. */
+    private fun readableTokens(text: String): TokenResponse? =
+        runCatching { json.decodeFromString(TokenResponse.serializer(), text) }.getOrNull()
+            ?.takeIf { it.accessToken.isNotBlank() }
+            ?.let { it.copy(refreshToken = it.refreshToken?.takeIf(String::isNotBlank)) }
 
     /** Whether the token endpoint's answer [code] with [text] says the
      *  refresh token no longer holds: the OAuth error `invalid_grant` (RFC
@@ -184,7 +190,7 @@ class OidcDeviceClient(
                 .build()
             val (code, text) = http.newCall(req).execute().use { it.code to (it.body?.string().orEmpty()) }
             if (code in 200..299) {
-                val tok = json.decodeFromString(TokenResponse.serializer(), text)
+                val tok = readableTokens(text) ?: throw UnreadableSignInAnswer("HTTP $code without readable tokens")
                 return@withContext Tokens(
                     accessToken = tok.accessToken,
                     refreshToken = tok.refreshToken,
@@ -283,5 +289,10 @@ private data class OauthError(
     val error: String,
     @SerialName("error_description") val errorDescription: String? = null,
 )
+
+/** A success of the sign-in that the app can't read. [message] names the
+ *  status and never quotes the answer, which may hold tokens; nor does it
+ *  keep the decoder's failure, whose words do. */
+class UnreadableSignInAnswer(message: String) : RuntimeException(message)
 
 class DeviceAuthException(val errorCode: String) : RuntimeException("OIDC device-flow error: $errorCode")

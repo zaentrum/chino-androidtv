@@ -9,6 +9,7 @@ import cloud.nalet.chino.tv.data.auth.AccountStore
 import cloud.nalet.chino.tv.data.auth.DeviceAuthException
 import cloud.nalet.chino.tv.data.auth.DeviceAuthorization
 import cloud.nalet.chino.tv.data.auth.OidcDeviceClient
+import cloud.nalet.chino.tv.data.auth.UnreadableSignInAnswer
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,8 +47,9 @@ internal fun signInFailure(e: Throwable): AuthUiState.Error = when (e) {
         else -> AuthUiState.Error("The server didn't accept the sign-in.", e.errorCode)
     }
     is java.io.IOException -> AuthUiState.Error("Can't reach the server.", e.message ?: e::class.java.simpleName)
-    is kotlinx.serialization.SerializationException ->
-        AuthUiState.Error("The server's answer couldn't be read.", e.message ?: e::class.java.simpleName)
+    is UnreadableSignInAnswer -> AuthUiState.Error("The server's answer couldn't be read.", e.message)
+    // The decoder's own words quote the answer: not shown.
+    is kotlinx.serialization.SerializationException -> AuthUiState.Error("The server's answer couldn't be read.")
     else -> AuthUiState.Error("Sign-in failed.", e.message ?: e::class.java.simpleName)
 }
 
