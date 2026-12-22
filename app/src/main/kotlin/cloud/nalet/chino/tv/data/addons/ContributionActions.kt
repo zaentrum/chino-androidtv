@@ -186,21 +186,71 @@ data class FollowedRows(
 
 private fun canonical(values: Map<String, Any>): String = values.toSortedMap().toString()
 
+/** What a row is known by, and its title: all it takes to find it again. */
+data class RowKnown(val by: String, val title: String)
+
 /** What a row is known by: where it leads and the values its actions carry,
  *  not their names; its title where it has neither. */
-private fun knownBy(row: ListItem): String {
+fun knownRow(row: ListItem): RowKnown {
     val values = row.actions.filter { it.with.isNotEmpty() }.map { canonical(it.with) }.distinct().sorted()
     val open = when (val o = row.open) {
         is ContentOpen.Item -> "item ${o.item}"
         is ContentOpen.Page -> "page ${o.key} ${canonical(o.with)}"
         null -> null
     }
-    if (open == null && values.isEmpty()) return "title ${row.title}"
-    return "row $open ${values.joinToString(" ")}"
+    val by = if (open == null && values.isEmpty()) "title ${row.title}" else "row $open ${values.joinToString(" ")}"
+    return RowKnown(by, row.title)
 }
 
 /** The places of each of [names], by name. */
 private fun placesBy(names: List<String>): Map<String, List<Int>> = names.indices.groupBy { names[it] }
+
+/** For each row of [now], the place in [was] of the row it is, null for a new
+ *  one; and what rows were known by where one of several so known left. */
+private fun matchRows(was: List<RowKnown>, now: List<RowKnown>): Pair<Array<Int?>, Set<String>> {
+    val from = arrayOfNulls<Int>(now.size)
+    val taken = HashSet<Int>()
+    fun match(j: Int, i: Int) {
+        from[j] = i
+        taken += i
+    }
+    val parted = HashSet<String>()
+    val byNow = placesBy(now.map { it.by })
+    for ((id, olds) in placesBy(was.map { it.by })) {
+        val news = byNow[id].orEmpty()
+        if (olds.size == 1 && news.size == 1) {
+            match(news[0], olds[0])
+            continue
+        }
+        val free = news.toMutableList()
+        val pairs = mutableListOf<Pair<Int, Int>>()
+        for (i in olds) {
+            val at = free.indexOfFirst { now[it].title == was[i].title }
+            if (at >= 0) pairs += free.removeAt(at) to i
+        }
+        if (pairs.size == olds.size) {
+            pairs.forEach { (j, i) -> match(j, i) }
+        } else if (olds.size > 1) {
+            parted += id
+        }
+    }
+    val titles = placesBy(now.map { it.title })
+    for ((title, olds) in placesBy(was.map { it.title })) {
+        val news = titles[title].orEmpty()
+        if (olds.size == 1 && news.size == 1 && olds[0] !in taken && from[news[0]] == null) match(news[0], olds[0])
+    }
+    return from to parted
+}
+
+/** Where the row that stood at [at] of the rows [was] stands in [items] now:
+ *  itself where it can be followed, else the one in its place. Past the
+ *  list's end, the last where something is on its way (19.8), else null. */
+fun rowFoundAgain(was: List<RowKnown>, at: Int, items: List<ListItem>): Int? {
+    val followed = matchRows(was, items.map(::knownRow)).first.indexOf(at)
+    if (followed >= 0) return followed
+    if (at < items.size) return at
+    return items.lastIndex.takeIf { it >= 0 && items.any { row -> row.progress != null } }
+}
 
 /**
  * The rows of a list just read, followed from the read [before] (null for the
@@ -212,52 +262,20 @@ private fun placesBy(names: List<String>): Map<String, List<Int>> = names.indice
  * its title, so a page drawn anew knows its rows again.
  */
 fun followRows(before: FollowedRows?, items: List<ListItem>): FollowedRows {
-    val was = before?.items.orEmpty()
-    val ids = items.map(::knownBy)
-    val oldIds = was.map(::knownBy)
-    val now = placesBy(ids)
-    val from = arrayOfNulls<Int>(items.size)
-    val taken = HashSet<Int>()
-    fun match(j: Int, i: Int) {
-        from[j] = i
-        taken += i
-    }
-    // What rows were known by, where one of several so known left.
-    val parted = HashSet<String>()
-    for ((id, olds) in placesBy(oldIds)) {
-        val news = now[id].orEmpty()
-        if (olds.size == 1 && news.size == 1) {
-            match(news[0], olds[0])
-            continue
-        }
-        val free = news.toMutableList()
-        val pairs = mutableListOf<Pair<Int, Int>>()
-        for (i in olds) {
-            val at = free.indexOfFirst { items[it].title == was[i].title }
-            if (at >= 0) pairs += free.removeAt(at) to i
-        }
-        if (pairs.size == olds.size) {
-            pairs.forEach { (j, i) -> match(j, i) }
-        } else if (olds.size > 1) {
-            parted += id
-        }
-    }
-    val titles = placesBy(items.map { it.title })
-    for ((title, olds) in placesBy(was.map { it.title })) {
-        val news = titles[title].orEmpty()
-        if (olds.size == 1 && news.size == 1 && olds[0] !in taken && from[news[0]] == null) match(news[0], olds[0])
-    }
+    val known = items.map(::knownRow)
+    val old = before?.items.orEmpty().map(::knownRow)
+    val (from, parted) = matchRows(old, known)
     var next = before?.next ?: 2
     // No new row takes the key of a row of the read before.
     val used = HashSet(before?.keys.orEmpty())
     val keys = items.indices.map { j ->
         from[j]?.let { return@map before!!.keys[it] }
-        val base = "${ids[j]} ${items[j].title}"
+        val base = "${known[j].by} ${known[j].title}"
         var key = base
         while (!used.add(key)) key = "$base #${next++}"
         key
     }
-    val closes = from.map { i -> if (i == null) 0 else before!!.closes[i] + (if (oldIds[i] in parted) 1 else 0) }
+    val closes = from.map { i -> if (i == null) 0 else before!!.closes[i] + (if (old[i].by in parted) 1 else 0) }
     return FollowedRows(items, keys, closes, next)
 }
 

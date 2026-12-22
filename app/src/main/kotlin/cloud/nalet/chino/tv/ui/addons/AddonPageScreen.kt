@@ -34,6 +34,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import cloud.nalet.chino.tv.data.addons.RowKnown
+import cloud.nalet.chino.tv.data.addons.knownRow
+import cloud.nalet.chino.tv.data.addons.rowFoundAgain
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
@@ -424,6 +428,7 @@ private fun PageShown(
         askedRow = null
         if (!actions.busy(a) && questionOf(a) != null) {
             giveBack.to = focusOf(a)
+            giveBack.button = a.key
             giveBack.at = null
         }
         actions.onAction(a)
@@ -437,9 +442,10 @@ private fun PageShown(
             val at = rows?.keys?.indexOfFirst { back.requester(listBackKey(it)) === row } ?: -1
             if (rows != null && at >= 0) {
                 giveBack.to = row
+                giveBack.button = null
                 giveBack.at = at
                 giveBack.onItsWay = rows.items.any { it.progress != null }
-                heldRow = HeldRow(rows.keys[at], rows.closes[at])
+                heldRow = HeldRow(rows.keys[at], rows.closes[at], item)
             }
         }
     }
@@ -485,7 +491,7 @@ private fun PageShown(
         val to = if (detail == null || detail.actions.isEmpty()) {
             first
         } else {
-            detail.actions.firstOrNull { !it.danger || it.confirm.isNotEmpty() }?.let(focusOf)
+            detail.actions.firstOrNull { !destroysUnasked(it) }?.let(focusOf)
         }
         if (to == null || !held.put(to)) held.put(railFocus)
     }
@@ -498,7 +504,11 @@ private fun PageShown(
         giveBack.to = null
         // A frame for the menu or the question to go.
         withFrameNanos { }
-        if (held.put(to)) return@LaunchedEffect
+        // A button that destroys without asking since it was pressed takes no
+        // focus by itself.
+        val detail = ((shown as? Shown.Drawn)?.content as? ContributionContent.OneThing)?.detail
+        val unasked = giveBack.button != null && detail?.actions.orEmpty().any { it.key == giveBack.button && destroysUnasked(it) }
+        if (!unasked && held.put(to)) return@LaunchedEffect
         // Its row left the list meanwhile, or is another by its key now: the
         // row in its place.
         val keys = followedRows(shown)?.keys.orEmpty()
@@ -506,8 +516,8 @@ private fun PageShown(
         if (there != null && held.put(back.requester(listBackKey(there)))) return@LaunchedEffect
         putFirst()
     }
-    // A row's menu stays open while the list is read again, with the row's
-    // actions as they are now; it goes where its row, or its actions, went.
+    // A row's menu stays open while the list is read again, holding what the
+    // row held as it opened; it goes where its row, or its actions, went.
     LaunchedEffect(shown) {
         val h = heldRow ?: return@LaunchedEffect
         if (rowNow(shown, h) == null) heldRow = null
@@ -525,17 +535,21 @@ private fun PageShown(
             )
             heldRow?.let { h ->
                 // Never another row's, nor one that can't be told from others.
-                val item = rowNow(shown, h) ?: return@let
+                if (rowNow(shown, h) == null) return@let
+                // What the row held as the menu opened, whatever a read
+                // brought since: OK never sends what wasn't shown.
+                val item = h.item
                 CardActionsMenu(
                     title = item.title,
                     name = actionsFor(item.title),
                     // Sent as they are: the focus goes back to the row held,
                     // past the question too, not to a button of the action.
-                    // Each known by its key, whatever its values are now.
                     actions = item.actions.map { a ->
-                        CardAction(icon = null, label = a.label, destructive = a.danger, id = a.key, confirms = a.confirm.isNotEmpty()) {
+                        CardAction(icon = null, label = a.label, destructive = a.danger) {
                             askedRow = h.key
-                            actions.onAction(a)
+                            // One that asks first is sent only while the row
+                            // still offers it.
+                            if (questionOf(a) == null || offered(a)) actions.onAction(a)
                         }
                     },
                     onDismiss = { heldRow = null },
@@ -600,6 +614,24 @@ private fun PageShown(
             else -> held.give(railFocus)
         }
     }
+    // The rows of a list as they were last drawn, kept while what a row opened
+    // is over the page: by them the row is found again, whatever its title or
+    // values became, else the one in its place. Before the list is drawn, so
+    // that no other row takes the focus by an old key.
+    var rowsLeft by rememberSaveable { mutableStateOf(listOf<String>()) }
+    remember(shown) {
+        val rows = followedRows(shown) ?: return@remember
+        // Key, what it is known by and title, row after row.
+        val was = rowsLeft.chunked(3)
+        val opened = back.openedBy
+        val at = was.indexOfFirst { listBackKey(it[0]) == opened }
+        if (opened != null && at >= 0) {
+            val found = rowFoundAgain(was.map { RowKnown(it[1], it[2]) }, at, rows.items)
+            // None: an empty key, which no row has, so the page's first takes it.
+            back.returnsTo(found?.let { listBackKey(rows.keys[it]) }.orEmpty())
+        }
+        rowsLeft = rows.items.flatMapIndexed { i, item -> knownRow(item).let { listOf(rows.keys[i], it.by, it.title) } }
+    }
     // A page for one thing has the banner under its name, in the template;
     // any other page, and one for one thing not drawn yet, at its head.
     val within = (shown as? Shown.Drawn)?.content is ContributionContent.OneThing
@@ -636,9 +668,12 @@ private fun PageShown(
     }
 }
 
-/** A list's row whose actions show: its key, and its count of the reads its
- *  menu had to close at, as it was held. */
-private class HeldRow(val key: String, val closes: Int)
+/** A list's row whose actions show: its key, its count of the reads its menu
+ *  had to close at, and the row, each as it was held. */
+private class HeldRow(val key: String, val closes: Int, val item: ListItem)
+
+/** Whether OK on [a] destroys something with no question first. */
+private fun destroysUnasked(a: ContentAction): Boolean = a.danger && a.confirm.isEmpty()
 
 /** The rows of a list that shows; null for anything else. */
 private fun followedRows(shown: Shown): FollowedRows? =
@@ -692,6 +727,9 @@ private class RowsBefore {
 /** Where the focus goes back to once what stood over the page is gone. */
 private class GiveBack {
     var to: FocusRequester? = null
+
+    /** The key of the action whose button asked; null for a row. */
+    var button: String? = null
 
     /** The place of the row held in its list. */
     var at: Int? = null
