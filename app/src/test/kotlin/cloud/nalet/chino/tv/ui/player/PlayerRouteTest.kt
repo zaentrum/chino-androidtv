@@ -3,8 +3,13 @@ package cloud.nalet.chino.tv.ui.player
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.media3.common.Player
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -28,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import java.io.IOException
 import java.time.Duration
 
 /**
@@ -54,11 +60,14 @@ class PlayerRouteTest {
     /** The titles a player was opened for, in turn. */
     private val opened = mutableListOf<String>()
 
-    private fun open() {
+    /** Opens a player over home, and over the pages [under] it. */
+    private fun open(vararg under: String) {
         screen.show {
             nav = rememberNavController()
             NavHost(nav, startDestination = "home") {
                 composable("home") { Text("home") }
+                composable("title") { Text("title") }
+                composable(Routes.LIBRARY) { Text("library") }
                 composable(
                     Routes.PLAYER,
                     arguments = listOf(
@@ -79,7 +88,10 @@ class PlayerRouteTest {
                 }
             }
         }
-        compose.runOnIdle { nav.navigate(Routes.player("t1")) }
+        compose.runOnIdle {
+            under.forEach { nav.navigate(it) }
+            nav.navigate(Routes.player("t1"))
+        }
     }
 
     private val route get() = nav.currentBackStackEntry?.destination?.route
@@ -104,6 +116,70 @@ class PlayerRouteTest {
     }
 
     private fun shown(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
+    /** An intro runs from 3000 s, its countdown at its last second and
+     *  600 ms into it, 3050 s in, and time stands still. */
+    private fun lateInTheIntro(): Player {
+        screen.segments = listOf(Segment(kind = "intro", startMs = 3_000_000, endMs = 3_200_000))
+        open()
+        val player = screen.player()
+        compose.runOnIdle { player.seekTo(3_050_000) }
+        compose.mainClock.autoAdvance = false
+        screen.waitFor("the countdown") { shown("Skipping intro in 5s") }
+        compose.mainClock.advanceTimeBy(4_600)
+        assertTrue(shown("Skipping intro in 1s"))
+        return player
+    }
+
+    /** The countdown's end, while the player still fades, and then the
+     *  player gone: it saved the place where it was left. */
+    private fun assertLeftAt3050() {
+        compose.mainClock.advanceTimeBy(450)
+        assertTrue("still fading", screen.playerIsUp)
+        compose.mainClock.autoAdvance = true
+        screen.waitFor("the player gone") { !screen.playerIsUp }
+        screen.waitFor("the place saved") { screen.saved.isNotEmpty() }
+        assertEquals(3_050, screen.saved.last())
+    }
+
+    @Test
+    fun `the countdown skips the intro`() {
+        val player = lateInTheIntro()
+        compose.mainClock.advanceTimeBy(450)
+        assertEquals(3_200_000L, compose.runOnIdle { player.currentPosition })
+    }
+
+    @Test
+    fun `Stop late in the intro's countdown skips nothing`() {
+        lateInTheIntro()
+        pressStop()
+        assertLeftAt3050()
+        assertEquals("home", route)
+    }
+
+    @Test
+    fun `Home late in the intro's countdown skips nothing`() {
+        lateInTheIntro()
+        compose.onNodeWithContentDescription("Home").performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle { assertEquals(Routes.LIBRARY, route) }
+        assertLeftAt3050()
+        assertEquals(Routes.LIBRARY, route)
+    }
+
+    @Test
+    fun `a second OK on the stop's back leaves one screen, not two`() {
+        screen.tokenFails = IOException("timeout")
+        open("title")
+        screen.waitFor("the stop") { opened.isNotEmpty() && vm.state.value is PlayerUiState.Error && shown("back") }
+        compose.mainClock.autoAdvance = false
+        val back = compose.onNodeWithText("back")
+        back.performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.advanceTimeByFrame()
+        back.performSemanticsAction(SemanticsActions.OnClick)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals("title", route)
+    }
 
     private fun pressStop() = compose.runOnUiThread {
         assertTrue(KeyEventBus.dispatch(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_STOP)))

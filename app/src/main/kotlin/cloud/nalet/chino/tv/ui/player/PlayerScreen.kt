@@ -171,7 +171,9 @@ fun PlayerScreen(
                 cause = s.cause,
                 details = s.details,
                 onTryAgain = viewModel::tryAgain,
-                onBack = { dispatcher?.onBackPressed() },
+                // onClose leaves once: the screen is still pressed while
+                // it fades.
+                onBack = { onClose?.invoke() ?: dispatcher?.onBackPressed() },
                 report = report,
                 onReport = viewModel::fileTerminalErrorBug.takeIf { reportsTaken },
             )
@@ -821,7 +823,9 @@ private fun ExoPlayback(
             remaining -= 1
             pendingSkip = pendingSkip?.withSecLeft(remaining) ?: return@LaunchedEffect
         }
-        // Reached zero — fire the action.
+        // Reached zero — fire the action. Not in a player that was left: it
+        // saves its place as it goes, which a skip now would move.
+        if (!isOnTop()) return@LaunchedEffect
         handledKeys += initial.key
         when (initial) {
             is PendingSkip.SkipIntro -> {
