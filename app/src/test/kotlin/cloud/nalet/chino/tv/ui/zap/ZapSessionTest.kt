@@ -1,0 +1,177 @@
+package cloud.nalet.chino.tv.ui.zap
+
+import android.os.Looper
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.auth.ActiveChoice
+import cloud.nalet.chino.tv.data.auth.StreamTokenManager
+import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.play.SessionApi
+import cloud.nalet.chino.tv.data.play.refusal
+import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import cloud.nalet.chino.tv.ui.player.playerError
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.time.Instant
+import kotlin.random.Random
+
+/**
+ * Issue 468 (zaentrum): one visit to Zap is one play session, of kind "zap" -
+ * opened before a card is shown, naming the card up, ended as Zap is left.
+ */
+@RunWith(RobolectricTestRunner::class)
+class ZapSessionTest {
+    private val appScope = CoroutineScope(SupervisorJob())
+    private val store = ViewModelStore()
+
+    private val server = SessionApi { method, _ ->
+        when (method) {
+            "listItems" -> ItemsPage(
+                listOf("Harbour Light", "Paper Station", "Quiet Orchard").mapIndexed { i, title ->
+                    Item(id = "z$i", title = title, kind = "movie", year = 2010 + i, durationMs = 5_400_000)
+                },
+            )
+            "postTelemetry" -> Unit
+            else -> throw IllegalStateException("not asked here")
+        }
+    }
+
+    @After
+    fun stop() {
+        store.clear()
+        appScope.cancel()
+    }
+
+    private fun until(what: String, done: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (!done()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            check(System.currentTimeMillis() < deadline) { "waited for $what" }
+            Thread.sleep(5)
+        }
+    }
+
+    private fun zap(): ZapViewModel = ViewModelProvider(
+        store,
+        viewModelFactory {
+            initializer {
+                ZapViewModel(
+                    api = server.api,
+                    streamTokens = StreamTokenManager({ ActiveChoice("viewer", 0) }) {
+                        StreamTokenResponse(token = "account-token", expiresAt = Instant.now().plusSeconds(21_600).toString())
+                    },
+                    telemetry = Telemetry(ApplicationProvider.getApplicationContext()) { null },
+                    baseUrl = "https://media.example.org/api",
+                    random = Random(468),
+                    sessions = server.sessions(appScope),
+                )
+            }
+        },
+    )[ZapViewModel::class.java]
+
+    private fun ZapViewModel.card(): ZapUiState.Active {
+        until("a card, not ${state.value}") { state.value is ZapUiState.Active }
+        return state.value as ZapUiState.Active
+    }
+
+    private val SEGMENT = "https://media.example.org/api/v1/items/z0/play/seg_1.m4s?stream=account-token"
+
+    @Test
+    fun `a visit is one session, opened before its first card, which the card up is named to`() {
+        val zap = zap()
+        val first = zap.card()
+        val body = server.opens.single()
+        assertEquals("zap", body.kind)
+        assertEquals(first.item.id, body.itemId)
+        assertEquals(SEGMENT.replace("account-token", "pass-1"), zap.signed(SEGMENT))
+        assertEquals(SEGMENT.replace("account-token", "pass-1"), zap.signedAhead(SEGMENT))
+
+        zap.zapNext()
+        zap.zapNext()
+        zap.zapPrev()
+        assertEquals("cards open none of their own", 1, server.opens.size)
+    }
+
+    @Test
+    fun `leaving Zap ends the session, and it is taken again as a card plays`() {
+        val zap = zap()
+        zap.card()
+        zap.onLeft()
+        until("the end") { server.ends == listOf("s1") }
+        assertNull("nothing is fetched ahead", zap.signedAhead(SEGMENT))
+        // The player behind may still say it plays for a moment.
+        zap.reportPlay(paused = false, positionSec = 3, height = 720)
+        assertEquals(1, server.opens.size)
+
+        zap.onShown()
+        zap.reportPlay(paused = false, positionSec = 3, height = 720)
+        until("a session again") { server.opens.size == 2 }
+    }
+
+    @Test
+    fun `the session ends as Zap is closed`() {
+        zap().card()
+        store.clear()
+        until("the end") { server.ends == listOf("s1") }
+    }
+
+    @Test
+    fun `a server without the routes is zapped as before`() {
+        server.everyOpen = { refusal(404, "404 page not found") }
+        val zap = zap()
+        zap.card()
+        assertEquals(SEGMENT, zap.signed(SEGMENT))
+        assertEquals(SEGMENT, zap.signedAhead(SEGMENT))
+    }
+
+    @Test
+    fun `a card refused as the session's end is no dead card, and a stopped visit shows no other`() {
+        val zap = zap()
+        val first = zap.card()
+        server.beatRefusals += refusal(410, """{"error":"session_ended","by":"self"}""")
+        val ended = androidx.media3.exoplayer.ExoPlaybackException.createForSource(
+            androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                410, "gone", null, emptyMap(),
+                androidx.media3.datasource.DataSpec(android.net.Uri.parse(SEGMENT)),
+                """{"error":"session_ended","by":"self"}""".toByteArray(),
+            ),
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        )
+        assertEquals(true, zap.refused(ended))
+        assertFalse(zap.refused(playerError(404)))
+        until("stopped, not ${zap.state.value}") { zap.state.value == ZapUiState.Stopped("self", null) }
+        zap.zapNext()
+        zap.zapPrev()
+        assertEquals(ZapUiState.Stopped("self", null), zap.state.value)
+        assertEquals(1, server.opens.size)
+        assertEquals("z", first.item.id.take(1))
+    }
+
+    @Test
+    fun `at the limit no card is shown until a stream in the way is stopped`() {
+        server.openRefusals += refusal(
+            409,
+            """{"error":"too_many_streams","maxStreams":1,"sessions":[{"id":"o1","device":{"name":"Phone"}}]}""",
+        )
+        val zap = zap()
+        until("the streams in the way") { zap.playingElsewhere.value != null }
+        assertEquals(ZapUiState.Loading, zap.state.value)
+        zap.stopOther("o1")
+        zap.card()
+        assertNull(zap.playingElsewhere.value)
+    }
+}

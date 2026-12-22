@@ -55,7 +55,13 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.ChinoTvApp
 import cloud.nalet.chino.tv.ui.player.PlayerInTheBackground
+import cloud.nalet.chino.tv.ui.player.PlayingElsewhereDialog
+import cloud.nalet.chino.tv.ui.player.SessionLoadErrorPolicy
+import cloud.nalet.chino.tv.ui.player.StreamStoppedScreen
 import cloud.nalet.chino.tv.ui.player.firstVariantTrackSelector
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.composables.icons.lucide.Bookmark
 import com.composables.icons.lucide.Lucide
@@ -145,6 +151,8 @@ fun ZapScreen(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 viewModel.onPlaying(playWhenReady)
                 playing = playWhenReady
+                // Pressed to play: a session that was let go is taken again.
+                viewModel.reportPlayOf(player)
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) consecutiveErrors.intValue = 0
@@ -156,6 +164,8 @@ fun ZapScreen(
                 firstFrameRendered = true
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // Refused for the play session: no dead channel.
+                if (viewModel.refused(error)) return
                 // Dead channel (e.g. master.m3u8 404 — no playable asset). Auto-skip
                 // to the next, bounded so a run of unplayable items can't loop forever.
                 if (consecutiveErrors.intValue < MAX_DEAD_CHANNELS_IN_A_ROW) {
@@ -180,6 +190,45 @@ fun ZapScreen(
     // start. Zap keeps no place, so nothing is saved.
     PlayerInTheBackground(player = player)
 
+    // The visit's play session ends as Zap is left - for the player, or by
+    // the remote's Home - and is taken again as a card plays.
+    val screen = LocalLifecycleOwner.current
+    DisposableEffect(screen, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.onLeft()
+            if (event == Lifecycle.Event.ON_START) viewModel.onShown()
+        }
+        screen.lifecycle.addObserver(observer)
+        onDispose {
+            screen.lifecycle.removeObserver(observer)
+            viewModel.onLeft()
+        }
+    }
+    // What the session's beats say of the card's player.
+    LaunchedEffect(player) {
+        while (true) {
+            viewModel.reportPlayOf(player)
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+    // A session that refused a link loads the card again where it stands.
+    val reloadsAtStart = remember { viewModel.reloads.value }
+    LaunchedEffect(player) {
+        viewModel.reloads.collect { if (it > reloadsAtStart) player.prepare() }
+    }
+    // Nothing plays while the dialog asks about the streams in the way.
+    val elsewhere by viewModel.playingElsewhere.collectAsState()
+    var playedBeforeAsking by remember { mutableStateOf(false) }
+    LaunchedEffect(elsewhere != null) {
+        if (elsewhere != null) {
+            playedBeforeAsking = player.playWhenReady
+            player.playWhenReady = false
+        } else if (playedBeforeAsking) {
+            playedBeforeAsking = false
+            player.playWhenReady = true
+        }
+    }
+
     val active = state as? ZapUiState.Active
 
     // Swap the source + client-side random-seek whenever the channel changes.
@@ -194,8 +243,15 @@ fun ZapScreen(
         // the network and get cached for next time. Same per-device variant the
         // master URL's caps resolve to, so no quality is hardcoded.
         val src = HlsMediaSource.Factory(
-            ZapCache.dataSourceFactory(context, container.streamHttpClient, "chino-tv/0.1 (Android)"),
-        ).createMediaSource(
+            // Every address that is asked, with the visit's pass.
+            ZapCache.dataSourceFactory(
+                context,
+                container.streamHttpClient,
+                "chino-tv/0.1 (Android)",
+                sign = viewModel::signed,
+                ended = viewModel::onLinkRefused,
+            ),
+        ).setLoadErrorHandlingPolicy(SessionLoadErrorPolicy()).createMediaSource(
             MediaItem.Builder().setUri(a.masterUrl).setMimeType(MimeTypes.APPLICATION_M3U8).build(),
         )
         player.setMediaSource(src)
@@ -220,10 +276,30 @@ fun ZapScreen(
         }
     }
 
+    BackHandler { onHome() }
+
+    // A stopped visit plays nothing on from what it has.
+    LaunchedEffect(state is ZapUiState.Stopped) {
+        if (state is ZapUiState.Stopped) player.stop()
+    }
+    elsewhere?.let { asking ->
+        PlayingElsewhereDialog(
+            elsewhere = asking,
+            onStop = viewModel::stopOther,
+            onCancel = {
+                viewModel.leaveSession()
+                onHome()
+            },
+        )
+        return
+    }
+    (state as? ZapUiState.Stopped)?.let { stopped ->
+        StreamStoppedScreen(by = stopped.by, name = stopped.name, onBack = onHome)
+        return
+    }
+
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-
-    BackHandler { onHome() }
 
     /** The person turns the channel with [zap]: where another comes, it plays. */
     fun turn(zap: () -> Unit) {
@@ -288,6 +364,8 @@ fun ZapScreen(
         when (state) {
             is ZapUiState.Loading -> ZapMessage(ZAP_LOADING)
             is ZapUiState.Empty -> ZapMessage("Nothing left to zap. Come back later.")
+            // Said in Zap's place, above.
+            is ZapUiState.Stopped -> Unit
             is ZapUiState.Active -> {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -340,6 +418,14 @@ fun ZapScreen(
         }
     }
 }
+
+/** What the visit's next beat says of [player]: paused or playing, where it
+ *  is, and the height it plays at. */
+private fun ZapViewModel.reportPlayOf(player: ExoPlayer) = reportPlay(
+    paused = !player.playWhenReady,
+    positionSec = (player.currentPosition / 1000L).toInt(),
+    height = player.videoFormat?.height?.takeIf { it > 0 },
+)
 
 @Composable
 internal fun ChannelInfoOverlay(
