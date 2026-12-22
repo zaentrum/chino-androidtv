@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.media3.common.Player
 import cloud.nalet.chino.tv.KeyEventBus
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,6 +95,7 @@ class PlayerStopKeyTest {
         assertEquals(1, left)
 
         // The remote's key is still held: it leaves nothing more.
+        screen.tokenHeld = CompletableDeferred()
         compose.runOnIdle {
             vm = screen.viewModel("t2")
             open = true

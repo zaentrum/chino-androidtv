@@ -42,6 +42,7 @@ import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
 import cloud.nalet.chino.tv.feedback.FilePendingReportStore
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -106,6 +107,9 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** What asking for a stream token throws; null while it is given. */
     @Volatile var tokenFails: Exception? = null
 
+    /** What asking for a stream token waits for; null while it doesn't. */
+    @Volatile var tokenHeld: CompletableDeferred<Unit>? = null
+
     private val api = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
     ) { _, method, args ->
@@ -138,6 +142,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     private val tokens = StreamTokenManager(
         activeChoice = { ActiveChoice("viewer", 0) },
         mint = {
+            tokenHeld?.await()
             tokenFails?.let { throw it }
             minted += 1
             StreamTokenResponse(token = "token-$minted", expiresAt = Instant.now().plusSeconds(21_600).toString())
@@ -251,6 +256,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     }
 
     fun stop() {
+        tokenHeld?.complete(Unit)
         appScope.cancel()
         server.stop()
         ShadowMediaCodecList.reset()
