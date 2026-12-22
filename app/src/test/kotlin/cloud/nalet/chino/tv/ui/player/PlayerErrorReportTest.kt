@@ -146,6 +146,12 @@ class PlayerErrorReportTest {
         return reports
     }
 
+    /** Nothing goes out, also given the time a send takes. */
+    private fun nothingSent() {
+        Thread.sleep(300)
+        assertTrue("sent before the outcome was known", reports.isEmpty())
+    }
+
     /** The screen's looks at a player that plays, one a second. */
     private fun plays(vm: PlayerViewModel, fromMs: Long, seconds: Int) =
         (0..seconds).forEach { vm.lookAtPlayer(fromMs + it * 1_000L, ready = true, playWhenReady = true) }
@@ -160,7 +166,7 @@ class PlayerErrorReportTest {
         val vm = player()
         vm.fails(playerError(502))
         plays(vm, 60_000, seconds = 4)
-        assertTrue("sent before the outcome was known", reports.isEmpty())
+        nothingSent()
         plays(vm, 64_000, seconds = 1)
         val report = sent(1).single()
         assertEquals("went_on", report.context["outcome"])
@@ -221,7 +227,7 @@ class PlayerErrorReportTest {
         vm.fails(playerError(502), playing = false)
         vm.lookAtPlayer(60_000, ready = true, playWhenReady = false)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS - 1_000))
-        assertTrue(reports.isEmpty())
+        nothingSent()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
         val report = sent(1).single()
         assertEquals("not_yet", report.context["outcome"])
@@ -238,10 +244,14 @@ class PlayerErrorReportTest {
         vm.lookAtPlayer(60_000, ready = true, playWhenReady = true)
         vm.lookAtPlayer(90_000, ready = true, playWhenReady = true)
         vm.lookAtPlayer(91_000, ready = false, playWhenReady = true)
-        plays(vm, 91_000, seconds = 4)
-        vm.fails(playerError(502), atMs = 95_000)
-        plays(vm, 95_000, seconds = 4)
-        assertTrue(reports.isEmpty())
+        plays(vm, 91_000, seconds = 3)
+        vm.fails(playerError(502), atMs = 94_000)
+        plays(vm, 94_000, seconds = 4)
+        // Still open: both errors are in the one report the leaving ends.
+        store.clear()
+        val report = sent(1).single()
+        assertEquals("left", report.context["outcome"])
+        assertEquals("2", report.context["errors"])
     }
 
     @Test
