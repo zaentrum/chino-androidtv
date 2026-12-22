@@ -66,7 +66,7 @@ class SignInLapseTest {
             tokenProvider = { "old" },
             forceRefresh = { fresh },
             accounts = AccountBearers.None,
-            onRefusedAfterRefresh = onRefused,
+            onRefusedAfterRefresh = { onRefused() },
         ).build()
         return client.newCall(Request.Builder().url(server.url).build()).execute().use { it.code }
     }

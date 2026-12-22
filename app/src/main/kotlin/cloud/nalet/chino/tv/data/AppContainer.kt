@@ -12,6 +12,7 @@ import cloud.nalet.chino.tv.data.addons.ListSubject
 import cloud.nalet.chino.tv.data.api.AccountBearers
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.RetrofitFactory
+import cloud.nalet.chino.tv.data.api.readableRetryAfter
 import cloud.nalet.chino.tv.data.auth.AccountStore
 import cloud.nalet.chino.tv.data.auth.DeletedAccounts
 import cloud.nalet.chino.tv.data.auth.OidcDeviceClient
@@ -147,9 +148,7 @@ class AppContainer internal constructor(
             baseUrl = serverConfig.baseUrl,
             tokenProvider = tokenManager::validAccessTokenBlocking,
             forceRefresh = tokenManager::forceRefreshBlocking,
-            onRefusedAfterRefresh = {
-                accountStore.snapshotBlocking().activeAccount?.id?.let(signInLapses::lapsed)
-            },
+            onRefusedAfterRefresh = tokenManager::refusedBearer,
             // A request made under an account (a press, the player's saves)
             // goes out with that account's bearer; one chino-api answers
             // deleted signs that account out.
@@ -482,6 +481,7 @@ class AppContainer internal constructor(
         okhttp3.OkHttpClient.Builder()
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .readableRetryAfter()
             .addInterceptor(
                 okhttp3.logging.HttpLoggingInterceptor().apply {
                     level = okhttp3.logging.HttpLoggingInterceptor.Level.BASIC

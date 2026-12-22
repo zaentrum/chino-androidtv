@@ -142,9 +142,11 @@ internal fun AccountNavHost(
     }
     val okPress = remember { OkPress() }
     val keys = Modifier.onPreviewKeyEvent {
-        // A press never waits out a pause between sign-in renewals.
-        if (okPress.presses(it)) RenewalPauses.personPressed()
-        okPress.drops(it, nav.currentBackStackEntry?.id)
+        val dropped = okPress.drops(it, nav.currentBackStackEntry?.id)
+        // A press never waits out a pause between sign-in renewals; one the
+        // screen never gets is none.
+        if (!dropped && okPress.presses(it)) RenewalPauses.personPressed()
+        dropped
     }
     Box(modifier = Modifier.fillMaxSize().then(keys)) {
         // The screens fill the TV; the toast lies over them.

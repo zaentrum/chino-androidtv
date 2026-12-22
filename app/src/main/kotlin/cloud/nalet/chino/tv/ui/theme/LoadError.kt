@@ -28,6 +28,14 @@ import cloud.nalet.chino.tv.data.auth.RenewalPauses
 /** Goes to sign-in for the account chosen: the NavHost's. */
 val LocalSignIn = staticCompositionLocalOf<() -> Unit> { {} }
 
+/** Does [action] as a person's press, which waits out no pause between sign-in
+ *  renewals, for a control that says it itself - "try again": a screen reader
+ *  presses without a key. `onClick = { asPress(onRetry) }`. */
+internal fun asPress(action: () -> Unit) {
+    RenewalPauses.personPressed()
+    action()
+}
+
 /**
  * A screen whose content did not load, as the design system writes it, for
  * its [failure] - by the HTTP status the server answered, the technical

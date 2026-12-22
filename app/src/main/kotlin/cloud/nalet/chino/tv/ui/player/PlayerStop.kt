@@ -35,6 +35,7 @@ import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoFocus
 import cloud.nalet.chino.tv.ui.theme.ChinoMuted
 import cloud.nalet.chino.tv.ui.theme.ChinoText
+import cloud.nalet.chino.tv.ui.theme.asPress
 import retrofit2.HttpException
 import java.io.IOException
 
@@ -174,7 +175,7 @@ internal fun PlayerStopScreen(
             ) {
                 if (cause.canTryAgain) {
                     ChinoButton(
-                        onClick = onTryAgain,
+                        onClick = { asPress(onTryAgain) },
                         modifier = Modifier.focusRequester(first),
                         container = MaterialTheme.colorScheme.primary,
                         content = MaterialTheme.colorScheme.onPrimary,

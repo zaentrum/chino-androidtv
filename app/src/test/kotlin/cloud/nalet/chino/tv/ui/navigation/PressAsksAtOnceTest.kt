@@ -38,6 +38,11 @@ import cloud.nalet.chino.tv.data.auth.AccountStore
 import cloud.nalet.chino.tv.data.auth.Renewal
 import cloud.nalet.chino.tv.data.auth.RenewalPauses
 import cloud.nalet.chino.tv.ui.addons.AddonFailedSaying
+import cloud.nalet.chino.tv.ui.history.FailedLine
+import cloud.nalet.chino.tv.ui.player.PlayerStopScreen
+import cloud.nalet.chino.tv.ui.player.StopCause
+import cloud.nalet.chino.tv.ui.settings.BugReportState
+import cloud.nalet.chino.tv.ui.watchlist.RowCouldntLoad
 import cloud.nalet.chino.tv.ui.theme.ChinoButton
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import cloud.nalet.chino.tv.ui.theme.LoadError
@@ -171,17 +176,68 @@ class PressAsksAtOnceTest {
     }
 
     @Test
+    fun `issue 92 Enter, numpad Enter and Space are presses too`() {
+        show { Focused(Modifier.focusable()) }
+        for (code in listOf(NativeKeyEvent.KEYCODE_ENTER, NativeKeyEvent.KEYCODE_NUMPAD_ENTER, NativeKeyEvent.KEYCODE_SPACE)) {
+            pause()
+            key(NativeKeyEvent.ACTION_DOWN, code)
+            assertTrue("key $code going down is no press", sendsNow())
+            pause()
+            key(NativeKeyEvent.ACTION_UP, code)
+            assertTrue("key $code let go is no press", sendsNow())
+        }
+    }
+
+    @Test
+    fun `issue 92 a release the screen never gets is no press`() {
+        val boot = store.snapshotBlocking()
+        var there = false
+        compose.setContent {
+            Remote()
+            ChinoTvTheme {
+                val nav = rememberNavController()
+                AccountNavHost(nav, store, boot, startDestination = "screen", forgetAccount = {}) {
+                    composable("screen") {
+                        Focused(
+                            Modifier.onKeyEvent { e ->
+                                if (e.type == KeyEventType.KeyDown) nav.navigate("opened")
+                                true
+                            }.focusable(),
+                        )
+                    }
+                    composable("opened") {
+                        there = true
+                        Focused(Modifier.focusable())
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        key(NativeKeyEvent.ACTION_DOWN)
+        assertTrue("the screen the press opens", there)
+        pause()
+        key(NativeKeyEvent.ACTION_UP)
+        assertFalse("the dropped release counted as a press", sendsNow())
+    }
+
+    @Test
     fun `issue 92 try again says its press also without a key`() {
         var tried = 0
         var shown by mutableStateOf(0)
+        val connection = LoadFailure(LoadFailure.Kind.Connection, "")
         show {
-            if (shown == 0) {
-                LoadError("couldn't load", LoadFailure(LoadFailure.Kind.Connection, ""), onRetry = { tried++ })
-            } else {
-                AddonFailedSaying("can't reach the server", onRetry = { tried++ })
+            when (shown) {
+                0 -> LoadError("couldn't load", connection, onRetry = { tried++ })
+                1 -> AddonFailedSaying("can't reach the server", onRetry = { tried++ })
+                2 -> PlayerStopScreen(
+                    StopCause.NoAnswer, details = null, onTryAgain = { tried++ }, onBack = {},
+                    report = BugReportState.Idle, onReport = null,
+                )
+                3 -> RowCouldntLoad(connection, onRetry = { tried++ }, onFocusLeft = {})
+                else -> FailedLine("couldn't load", connection, onRetry = { tried++ })
             }
         }
-        for (screen in 0..1) {
+        for (screen in 0..4) {
             shown = screen
             compose.waitForIdle()
             pause()

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.api.LoadFailure
+import cloud.nalet.chino.tv.ui.theme.asPress
 import cloud.nalet.chino.tv.ui.theme.causeSentence
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -530,7 +531,7 @@ private fun KindName(kind: TitleKind, count: Int?, modifier: Modifier = Modifier
  *  this list", the cause's sentence, and try again, which asks for that row
  *  alone. [onFocusLeft]: the focus has left try again. */
 @Composable
-private fun RowCouldntLoad(
+internal fun RowCouldntLoad(
     failure: LoadFailure,
     onRetry: () -> Unit,
     onFocusLeft: () -> Unit,
@@ -540,7 +541,7 @@ private fun RowCouldntLoad(
         Text(text = "couldn't load this list", color = ChinoFg, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         causeSentence(failure)?.let { Text(text = it, color = ChinoMuted, fontSize = 14.sp) }
         ChinoButton(
-            onClick = onRetry,
+            onClick = { asPress(onRetry) },
             modifier = Modifier.padding(top = 4.dp).onFocusChanged { if (!it.isFocused) onFocusLeft() },
         ) {
             Text(text = stringResource(R.string.load_error_retry))

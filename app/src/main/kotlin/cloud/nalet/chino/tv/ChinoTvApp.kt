@@ -2,14 +2,26 @@ package cloud.nalet.chino.tv
 
 import android.app.Application
 import cloud.nalet.chino.tv.data.AppContainer
+import cloud.nalet.chino.tv.data.api.readableRetryAfter
 import cloud.nalet.chino.tv.feedback.bugFingerprint
 import cloud.nalet.chino.tv.feedback.deviceStaticContext
 import cloud.nalet.chino.tv.feedback.scrubServers
+import coil.ImageLoader
+import coil.ImageLoaderFactory
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
-class ChinoTvApp : Application() {
+class ChinoTvApp : Application(), ImageLoaderFactory {
     lateinit var container: AppContainer
         private set
+
+    /** The loader of the app's pictures: Coil's own, on a client that reads
+     *  any Retry-After (see readableRetryAfter). */
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .okHttpClient { imageClient() }
+        .build()
+
+    internal fun imageClient(): OkHttpClient = OkHttpClient.Builder().readableRetryAfter().build()
 
     override fun onCreate() {
         super.onCreate()

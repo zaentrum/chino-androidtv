@@ -54,6 +54,7 @@ import cloud.nalet.chino.tv.ui.theme.ChinoBorder
 import cloud.nalet.chino.tv.ui.theme.ChinoButton
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoFocus
+import cloud.nalet.chino.tv.ui.theme.asPress
 import cloud.nalet.chino.tv.ui.theme.ChinoMuted
 import cloud.nalet.chino.tv.ui.theme.ChinoPage
 import cloud.nalet.chino.tv.ui.theme.ChinoSurface
@@ -535,14 +536,14 @@ private fun RowAction(label: String, busy: Boolean, modifier: Modifier, onClick:
 /** What couldn't load, its reason and **try again**. One item whether the ask
  *  is running or not, so the button a press was on stays focused. */
 @Composable
-private fun FailedLine(title: String, failure: LoadFailure, onRetry: () -> Unit) {
+internal fun FailedLine(title: String, failure: LoadFailure, onRetry: () -> Unit) {
     Column(
         modifier = Modifier.padding(start = 24.dp, top = 8.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(text = title, color = ChinoFg, fontSize = 16.sp, fontWeight = FontWeight.Medium)
         (causeSentence(failure) ?: failure.reason)?.let { Text(it, color = ChinoMuted, fontSize = 14.sp) }
-        ChinoButton(onClick = onRetry) { Text(TRY_AGAIN) }
+        ChinoButton(onClick = { asPress(onRetry) }) { Text(TRY_AGAIN) }
     }
 }
 

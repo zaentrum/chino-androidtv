@@ -5,6 +5,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import coil.ImageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import cloud.nalet.chino.tv.data.api.readableRetryAfter
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +28,7 @@ internal fun addonPictureClient(): OkHttpClient = OkHttpClient.Builder()
     .followSslRedirects(false)
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(20, TimeUnit.SECONDS)
+    .readableRetryAfter()
     .build()
 
 /** The loader of an addon's pictures: no disk cache, and only the client of

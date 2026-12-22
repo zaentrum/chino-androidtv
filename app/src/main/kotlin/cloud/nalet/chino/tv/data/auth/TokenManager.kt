@@ -31,7 +31,8 @@ import kotlinx.coroutines.withContext
  *
  * When the user switches accounts via the picker, [AccountStore.setActive] flips the
  * active id and subsequent calls here naturally read tokens for the new account —
- * no rewiring of the OkHttpClient needed.
+ * no rewiring of the OkHttpClient needed. A call already made stays the account's it
+ * began for.
  */
 class TokenManager(
     private val accounts: AccountStore,
@@ -42,27 +43,27 @@ class TokenManager(
 ) : cloud.nalet.chino.tv.data.api.AccountBearers {
     private val mutex = Mutex()
 
-    /** The active account's token for a call that names no account. Where the
-     *  account leaves the device while its renewal runs, the call is not sent
-     *  ([AccountSignedOutException]): sent without a token, its 401 would be
-     *  answered with another account's. */
+    /** The tokens given to calls that name no account, the last [KEPT_GIVEN],
+     *  each with the account it is of: a 401 says only the bearer, also of an
+     *  account that has left the device since. */
+    private val givenTo = LinkedHashMap<String, String>()
+
+    /** The active account's token for a call that names no account. The call is
+     *  that account's from then on: whoever is active by the time its turn to
+     *  renew comes, it gets this account's token or none. Where the account
+     *  leaves the device before that, or while the renewal runs, the call is
+     *  not sent ([AccountSignedOutException]): sent without a token, its 401
+     *  would be answered with another account's. */
     fun validAccessTokenBlocking(): String? = runBlocking {
         val current = accounts.activeAccount.first() ?: return@runBlocking null
+        val callingId = current.id
         if (System.currentTimeMillis() < current.expiresAtEpochMillis - REFRESH_SLACK_MS) {
-            return@runBlocking current.accessToken
+            return@runBlocking given(callingId, current.accessToken)
         }
-        // Bind the refresh to THIS account's id — if the user switches
-        // accounts via the picker between this read and the write below,
-        // we still update the right row.
-        val refreshingId = current.id
         mutex.withLock {
-            val latest = accounts.activeAccount.first()
-            // If the picker switched away while we were waiting, fall
-            // through with whoever is now active (still need to refresh
-            // their token if applicable).
-            val target = latest?.takeIf { it.id == refreshingId } ?: latest ?: return@runBlocking null
+            val target = accounts.accountBlocking(callingId) ?: throw AccountSignedOutException(callingId)
             if (System.currentTimeMillis() < target.expiresAtEpochMillis - REFRESH_SLACK_MS) {
-                return@runBlocking target.accessToken
+                return@runBlocking given(callingId, target.accessToken)
             }
             val rt = target.refreshToken ?: return@runBlocking null
             val token = when (val renewal = oidc.refresh(rt)) {
@@ -71,25 +72,55 @@ class TokenManager(
                 Renewal.Refused -> refused(target) {}
                 is Renewal.NoAnswer -> target.accessToken
             }
-            if (accounts.accountBlocking(target.id) == null) throw AccountSignedOutException(target.id)
-            token
+            if (accounts.accountBlocking(callingId) == null) throw AccountSignedOutException(callingId)
+            given(callingId, token)
         }
     }
 
-    /** Called by the OkHttp Authenticator on a 401. Returns a fresh access_token, or null. */
-    fun forceRefreshBlocking(): String? = runBlocking {
+    /** Called by the OkHttp Authenticator on a 401 to a call that names no
+     *  account, [sent] the bearer it went out with: a fresh access token of
+     *  the account that bearer is of, whoever is active - never of another -,
+     *  or null. Where that account has left the device the call ends there
+     *  ([AccountSignedOutException]). */
+    fun forceRefreshBlocking(sent: String? = null): String? = runBlocking {
+        val callingId = sent?.let { synchronized(givenTo) { givenTo[it] } }
+            ?: accounts.activeAccount.first()?.id
+            ?: return@runBlocking null
         mutex.withLock {
-            val latest = accounts.activeAccount.first() ?: return@runBlocking null
-            val rt = latest.refreshToken ?: run {
-                onLapsed(latest.id)
+            val account = accounts.accountBlocking(callingId) ?: throw AccountSignedOutException(callingId)
+            val rt = account.refreshToken ?: run {
+                lapsedIfActive(callingId)
                 return@runBlocking null
             }
-            when (val renewal = oidc.refresh(rt)) {
-                is Renewal.Renewed -> kept(latest, renewal)
-                Renewal.Refused -> refused(latest, onLapsed)
+            val token = when (val renewal = oidc.refresh(rt)) {
+                is Renewal.Renewed -> kept(account, renewal)
+                Renewal.Refused -> refused(account, ::lapsedIfActive)
                 is Renewal.NoAnswer -> throw unanswered(renewal)
             }
+            if (accounts.accountBlocking(callingId) == null) throw AccountSignedOutException(callingId)
+            given(callingId, token)
         }
+    }
+
+    /** chino-api refused the fresh token [sent] too, of a call that names no
+     *  account: the sign-in of the account it is of lapsed, said where that one
+     *  is active ([lapsedIfActive]) - not of whoever else is by now. */
+    fun refusedBearer(sent: String?) {
+        val accountId = sent?.let { synchronized(givenTo) { givenTo[it] } }
+            ?: accounts.snapshotBlocking().activeAccount?.id
+        accountId?.let(::lapsedIfActive)
+    }
+
+    /** [token], remembered as [accountId]'s ([givenTo]). */
+    private fun given(accountId: String, token: String?): String? {
+        if (token != null) {
+            synchronized(givenTo) {
+                givenTo.remove(token)
+                givenTo[token] = accountId
+                if (givenTo.size > KEPT_GIVEN) givenTo.remove(givenTo.keys.first())
+            }
+        }
+        return token
     }
 
     /** [accountId]'s access token, whether or not it is the active account,
@@ -178,5 +209,9 @@ class TokenManager(
         // Refresh once we're within 60 s of expiry. Keycloak access tokens default to
         // 5 min so this is a comfortable margin.
         private const val REFRESH_SLACK_MS = 60_000L
+
+        /** How many given tokens [givenTo] keeps: those of the requests that
+         *  can be on their way while tokens are renewed. */
+        private const val KEPT_GIVEN = 16
     }
 }

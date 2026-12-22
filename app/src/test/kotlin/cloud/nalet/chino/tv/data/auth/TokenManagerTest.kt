@@ -69,6 +69,9 @@ class TokenManagerTest {
         /** Run as a renewal has arrived, before it is answered: what happens
          *  on the TV while a renewal is under way. */
         @Volatile var underWay: () -> Unit = {}
+
+        /** Run as a request to chino-api has arrived, before it is answered. */
+        @Volatile var apiUnderWay: () -> Unit = {}
         private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val thread = thread(isDaemon = true) {
             while (!socket.isClosed) {
@@ -108,6 +111,7 @@ class TokenManagerTest {
                         }
                     } else {
                         apiSeen += "$path $bearer"
+                        apiUnderWay()
                         if (bearer in apiRefuses) "401 Unauthorized" to "{}" else "204 No Content" to ""
                     }
                     c.getOutputStream().apply {
@@ -601,7 +605,7 @@ class TokenManagerTest {
                 provider.underWay = { runBlocking { store.remove("parent") } }
                 val got = runCatching { renewed(manager()) }
                 // A call that names no account is not sent at all.
-                if (what == "the request's token") {
+                if (what == "the request's token" || what == "the token after a 401") {
                     assertTrue(what, got.exceptionOrNull() is AccountSignedOutException)
                 } else {
                     assertNull(what, got.getOrThrow())
@@ -635,6 +639,152 @@ class TokenManagerTest {
             assertEquals(outcome, emptyList<String>(), provider.apiSeen.toList())
             assertTrue(outcome, "refresh-of-child" !in provider.renewals)
         }
+    }
+
+    /** [call] started while another account's renewal holds the lock, so that
+     *  it waits its turn, and [meanwhile] done then: what it came to. */
+    private fun queued(manager: TokenManager, call: () -> String?, meanwhile: () -> Unit): Result<String?> {
+        var came: Result<String?>? = null
+        var waiting: Thread? = null
+        provider.underWay = {
+            provider.underWay = {}
+            waiting = thread { came = runCatching(call) }.also {
+                // Time for it to reach the lock, where it stays.
+                it.join(500)
+                assertTrue("the call did not wait", it.isAlive)
+            }
+            meanwhile()
+        }
+        assertEquals("renewed-by-refresh-of-other", manager.tokenOf("other"))
+        waiting!!.join(10_000)
+        return came!!
+    }
+
+    /** The child signed in, the parent active with a token run out, and one
+     *  more account whose token has run out too. */
+    private fun parentActiveAmongThree() {
+        provider.stop()
+        provider = Provider(refused = emptySet())
+        for (id in listOf("parent", "child", "other")) runBlocking { store.remove(id) }
+        signedIn("child")
+        signedIn("other", expiresAt = 0)
+        activeParentRunOut()
+    }
+
+    /** The two ways a call that names no account asks for a token. */
+    private val unnamed: List<Pair<String, (TokenManager) -> String?>> = listOf(
+        "the request's token" to { it.validAccessTokenBlocking() },
+        "the token after a 401" to { it.forceRefreshBlocking() },
+    )
+
+    @Test
+    fun `issue 97 a queued call of an account removed meanwhile does not go out as the next one`() {
+        for ((what, asked) in unnamed) {
+            parentActiveAmongThree()
+            val manager = manager()
+            val came = queued(manager, { asked(manager) }) { runBlocking { store.remove("parent") } }
+            assertEquals("$what: the next account is active", "child", store.snapshotBlocking().activeAccount?.id)
+            assertTrue("$what: $came", came.exceptionOrNull() is AccountSignedOutException)
+            assertEquals(what, listOf("refresh-of-other"), provider.renewals.toList())
+        }
+    }
+
+    @Test
+    fun `issue 97 a queued call stays its own account's where another is chosen meanwhile`() {
+        for ((what, asked) in unnamed) {
+            parentActiveAmongThree()
+            val manager = manager()
+            val came = queued(manager, { asked(manager) }) { choose("child") }
+            assertEquals(what, "renewed-by-refresh-of-parent", came.getOrThrow())
+            assertEquals(what, listOf("refresh-of-other", "refresh-of-parent"), provider.renewals.toList())
+        }
+    }
+
+    /** A call of the client the app builds, made as the parent, whose token
+     *  chino-api refuses, and [meanwhile] done while chino-api has it: what it
+     *  came to. */
+    private fun refusedCall(
+        meanwhile: () -> Unit,
+        refused: Set<String> = emptySet(),
+        apiRefuses: Set<String> = setOf("access-of-parent"),
+    ): Result<Unit> {
+        provider.stop()
+        provider = Provider(refused, apiRefuses)
+        for (id in listOf("parent", "child")) runBlocking { store.remove(id) }
+        signedIn("child")
+        signedIn("parent")
+        choose("parent")
+        lapses.clear()
+        val manager = manager()
+        val api = RetrofitFactory.create(
+            baseUrl = "${provider.base}/api/",
+            tokenProvider = manager::validAccessTokenBlocking,
+            forceRefresh = manager::forceRefreshBlocking,
+            accounts = manager,
+            onRefusedAfterRefresh = manager::refusedBearer,
+        ).create(ChinoApi::class.java)
+        provider.apiUnderWay = {
+            provider.apiUnderWay = {}
+            meanwhile()
+        }
+        return runCatching {
+            runBlocking { api.postTelemetry(TelemetryBatch(sessionId = "session-1", events = emptyList())) }
+            Unit
+        }
+    }
+
+    private val asParent = "/api/v1/play/events access-of-parent"
+    private val asParentRenewed = "/api/v1/play/events renewed-by-refresh-of-parent"
+
+    @Test
+    fun `issue 97 a 401 to a call whose account is removed meanwhile is not sent again as the next one`() {
+        val came = refusedCall(meanwhile = { runBlocking { store.remove("parent") } })
+        assertEquals("child", store.snapshotBlocking().activeAccount?.id)
+        assertTrue("$came", came.exceptionOrNull() is AccountSignedOutException)
+        assertEquals(listOf(asParent), provider.apiSeen.toList())
+        assertEquals(emptyList<String>(), provider.renewals.toList())
+        assertEquals(emptyList<String>(), lapses.toList())
+    }
+
+    @Test
+    fun `issue 97 a 401 to a call made before another account was chosen is sent again as its own`() {
+        refusedCall(meanwhile = { choose("child") }).getOrThrow()
+        assertEquals(listOf(asParent, asParentRenewed), provider.apiSeen.toList())
+        assertEquals(listOf("refresh-of-parent"), provider.renewals.toList())
+    }
+
+    @Test
+    fun `issue 97 a lapse found for a call of an account no longer active is not said of the one that is`() {
+        // The renewal is refused, and then the renewed token is.
+        refusedCall(meanwhile = { choose("child") }, refused = setOf("refresh-of-parent"))
+        assertEquals(listOf(asParent), provider.apiSeen.toList())
+        assertEquals(emptyList<String>(), lapses.toList())
+        val refusesBoth = setOf("access-of-parent", "renewed-by-refresh-of-parent")
+        refusedCall(meanwhile = { choose("child") }, apiRefuses = refusesBoth)
+        assertEquals(listOf(asParent, asParentRenewed), provider.apiSeen.toList())
+        assertEquals(emptyList<String>(), lapses.toList())
+        // Still the active one, its lapse is said.
+        refusedCall(meanwhile = {}, apiRefuses = refusesBoth)
+        assertEquals(listOf("parent"), lapses.toList())
+    }
+
+    @Test
+    fun `issue 97 a call that went out without a token is not sent again with an account's`() {
+        provider.stop()
+        provider = Provider(refused = emptySet(), apiRefuses = setOf("-"))
+        signedIn("parent")
+        choose("parent")
+        val manager = manager()
+        val api = RetrofitFactory.create(
+            baseUrl = "${provider.base}/api/",
+            tokenProvider = { null },
+            forceRefresh = manager::forceRefreshBlocking,
+            accounts = manager,
+        ).create(ChinoApi::class.java)
+        runCatching { runBlocking { api.postTelemetry(TelemetryBatch(sessionId = "session-1", events = emptyList())) } }
+        assertEquals(listOf("/api/v1/play/events -"), provider.apiSeen.toList())
+        // The renewal was asked for all the same: there a lapse would be said.
+        assertEquals(listOf("refresh-of-parent"), provider.renewals.toList())
     }
 
     @Test

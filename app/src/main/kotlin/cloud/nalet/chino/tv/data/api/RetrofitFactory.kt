@@ -23,7 +23,8 @@ object RetrofitFactory {
 
     /**
      * @param tokenProvider returns the current valid access token (auto-refreshed when close to expiry).
-     * @param forceRefresh called by the Authenticator on a 401 — returns a freshly minted token, or
+     * @param forceRefresh called by the Authenticator on a 401 to a request that carries no
+     *        account, with the bearer it went out with — returns a freshly minted token, or
      *        null if the refresh failed (server returns 401, the caller drops to AUTH). A refresh
      *        the provider gave no answer to is no such failure: it throws an IOException, and the
      *        request ends as one that did not reach the server.
@@ -37,9 +38,9 @@ object RetrofitFactory {
     fun create(
         baseUrl: String,
         tokenProvider: () -> String?,
-        forceRefresh: () -> String?,
+        forceRefresh: (sent: String?) -> String?,
         accounts: AccountBearers,
-        onRefusedAfterRefresh: () -> Unit = {},
+        onRefusedAfterRefresh: (sent: String?) -> Unit = {},
         onAccountDeleted: (bearer: String) -> Unit = {},
     ): Retrofit = retrofit(
         baseUrl,
@@ -62,7 +63,7 @@ object RetrofitFactory {
      *  saw. */
     fun actionClient(
         tokenProvider: () -> String?,
-        forceRefresh: () -> String?,
+        forceRefresh: (sent: String?) -> String?,
         accounts: AccountBearers,
     ): OkHttpClient = httpClient(tokenProvider, forceRefresh, addonBearers(accounts))
         .followRedirects(false)
@@ -89,9 +90,9 @@ object RetrofitFactory {
      *  this client. */
     internal fun httpClient(
         tokenProvider: () -> String?,
-        forceRefresh: () -> String?,
+        forceRefresh: (sent: String?) -> String?,
         accounts: AccountBearers,
-        onRefusedAfterRefresh: () -> Unit = {},
+        onRefusedAfterRefresh: (sent: String?) -> Unit = {},
         onAccountDeleted: (bearer: String) -> Unit = {},
     ): OkHttpClient.Builder {
         val logging = HttpLoggingInterceptor().apply {
@@ -100,6 +101,7 @@ object RetrofitFactory {
         return OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .readableRetryAfter()
             .addInterceptor { chain ->
                 // A request that carries its account goes out with that
                 // account's bearer, whoever is active now; every other with
@@ -139,11 +141,20 @@ object RetrofitFactory {
                         return null
                     }
                     if (response.request.header("X-Auth-Retry") != null) {
-                        if (account != null) accounts.refusedAfterRefresh(account.accountId) else onRefusedAfterRefresh()
+                        if (account != null) {
+                            accounts.refusedAfterRefresh(account.accountId)
+                        } else {
+                            onRefusedAfterRefresh(response.request.header("Authorization")?.removePrefix("Bearer "))
+                        }
                         return null
                     }
-                    val fresh = (if (account != null) accounts.forceRefreshOf(account.accountId) else forceRefresh())
+                    val sent = response.request.header("Authorization")?.removePrefix("Bearer ")
+                    val fresh = (if (account != null) accounts.forceRefreshOf(account.accountId) else forceRefresh(sent))
                         ?: return null
+                    // A call that went with no token is no account's: it is
+                    // not sent again with one's. The renewal was asked for
+                    // above, which is where a lapse is said.
+                    if (account == null && sent == null) return null
                     return response.request.newBuilder()
                         .header("Authorization", "Bearer $fresh")
                         .header("X-Auth-Retry", "1")

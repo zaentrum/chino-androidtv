@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.data.auth
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -10,7 +11,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -188,13 +191,121 @@ class RenewalPausesTest {
     }
 
     @Test
-    fun `issue 92 the time the service names wins, 5 minutes at the most`() {
-        for ((named, pause) in listOf("120" to 120, "1" to 1, "300" to 300, "900" to 300, "soon" to 5, "-3" to 5)) {
+    fun `issue 92 the time the service names wins, 5 minutes at the most, and 0 or less names none`() {
+        // 429: OkHttp itself sends a 503 that names 0 once more.
+        status = 429
+        val cases = listOf(
+            "120" to 120, "1" to 1, "300" to 300, "900" to 300, "soon" to 5, "-3" to 5, "0" to 5,
+        )
+        for ((named, pause) in cases) {
             val client = client()
             retryAfter = named
             client.fails()
             client.sendsAgainAfter(pause.seconds)
         }
+    }
+
+    @Test
+    fun `issue 92 more seconds than OkHttp can read are 5 minutes, and end nothing`() {
+        for (named in listOf("2147483648", "99999999999999999999")) {
+            val client = client()
+            retryAfter = named
+            client.fails()
+            client.sendsAgainAfter(300.seconds)
+        }
+    }
+
+    @Test
+    fun `issue 92 a time the service names is no step of the pauses`() {
+        val client = client()
+        retryAfter = "100"
+        client.fails()
+        // Sent after the named 100 s, and no time named: the first step.
+        retryAfter = null
+        client.sendsAgainAfter(100.seconds)
+        // Sent after 5 s, and 100 s named again.
+        retryAfter = "100"
+        client.sendsAgainAfter(5.seconds)
+        // The step after the one taken is 15 s, not a later one.
+        retryAfter = null
+        client.sendsAgainAfter(100.seconds)
+        client.sendsAgainAfter(15.seconds)
+    }
+
+    @Test
+    fun `issue 92 a success that carries no tokens may name the time too`() {
+        status = 200
+        body = "<html>sign in to this network</html>"
+        retryAfter = "120"
+        val client = client()
+        client.fails()
+        client.sendsAgainAfter(120.seconds)
+    }
+
+    @Test
+    fun `issue 92 a renewal cancelled is no renewal without an answer, and sets no pause`() {
+        val pauses = RenewalPauses(time)
+        val left = runCatching { runBlocking { pauses.renewal { throw CancellationException("left") } } }
+        assertTrue(left.exceptionOrNull() is CancellationException)
+        var asked = false
+        runBlocking { pauses.renewal { Renewal.Refused.also { asked = true } } }
+        assertTrue("held after a cancelled renewal", asked)
+    }
+
+    @Test
+    fun `issue 92 a pause goes on while the TV sleeps`() {
+        val pauses = RenewalPauses()
+        var asked = 0
+        fun ask() = runBlocking { pauses.renewal { Renewal.NoAnswer(IOException("none")).also { asked++ } } }
+        ask()
+        ask()
+        assertEquals(1, asked)
+        ShadowSystemClock.simulateDeepSleep(java.time.Duration.ofSeconds(6))
+        ask()
+        assertEquals("the sleep was not counted", 2, asked)
+    }
+
+    @Test
+    fun `issue 92 a pause about the service holds every account, any other only the one it was about`() {
+        val another = """{"error":"invalid_client"}"""
+        val cases = listOf(503, 429, 502, 504, 408, 200, 500, 400)
+        for (answer in cases) {
+            val client = client()
+            status = answer
+            body = if (answer == 400) another else ""
+            client.fails()
+            val before = sent.get()
+            runBlocking { client.refresh("refresh-2") }
+            val held = sent.get() == before
+            assertEquals("held for another account after $answer", answer !in listOf(500, 400), held)
+            val again = sent.get()
+            client.fails()
+            assertEquals("asked again at once after $answer", again, sent.get())
+        }
+        // A connection that fails says nothing of the account either.
+        down = true
+        val client = client()
+        client.fails()
+        val before = sent.get()
+        runBlocking { client.refresh("refresh-2") }
+        assertEquals(before, sent.get())
+    }
+
+    @Test
+    fun `issue 92 an answer starts an account's own pauses over`() {
+        status = 500
+        val client = client()
+        client.fails()
+        client.sendsAgainAfter(5.seconds)
+        time += 15.seconds
+        answers()
+        assertTrue(client.asks() is Renewal.Renewed)
+        status = 500
+        body = ""
+        val before = sent.get()
+        client.fails()
+        assertEquals("held after an answer", before + 1, sent.get())
+        client.sendsAgainAfter(5.seconds)
     }
 
     /** [millis] as an HTTP date (RFC 9110, section 5.6.7). */
@@ -215,12 +326,13 @@ class RenewalPausesTest {
         time += 21.seconds
         client.fails()
         assertEquals(2, sent.get())
-        // A date already past holds nothing back.
+        // A date already past names no time: the first step.
         retryAfter = httpDate(System.currentTimeMillis() - 60_000)
         time += 300.seconds
         client.fails()
         client.fails()
-        assertEquals(4, sent.get())
+        assertEquals(3, sent.get())
+        client.sendsAgainAfter(5.seconds)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.data.auth
 
+import cloud.nalet.chino.tv.data.api.readableRetryAfter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -54,6 +55,7 @@ class OidcDeviceClient(
     private val http = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .readableRetryAfter()
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -130,7 +132,7 @@ class OidcDeviceClient(
      * After no answer the next one is sent only once a pause has passed
      * ([RenewalPauses]), or a person has pressed something.
      */
-    suspend fun refresh(refreshToken: String): Renewal = pauses.renewal { send(refreshToken) }
+    suspend fun refresh(refreshToken: String): Renewal = pauses.renewal(of = refreshToken) { send(refreshToken) }
 
     /** One renewal with [refreshToken], sent now ([refresh]). */
     private suspend fun send(refreshToken: String): Renewal = withContext(Dispatchers.IO) {
@@ -156,7 +158,11 @@ class OidcDeviceClient(
             return@withContext if (refusesTheGrant(code, text)) {
                 Renewal.Refused
             } else {
-                Renewal.NoAnswer(IOException("the token endpoint answered HTTP $code, which refuses no grant"), retryAfter)
+                Renewal.NoAnswer(
+                    IOException("the token endpoint answered HTTP $code, which refuses no grant"),
+                    retryAfter,
+                    aboutService = code in SERVICE_STATUSES,
+                )
             }
         }
         // A success that carries no tokens is not the provider's answer: a
@@ -174,12 +180,13 @@ class OidcDeviceClient(
     }
 
     /** The time a Retry-After header of [headers] names, from now: seconds or
-     *  an HTTP date (RFC 9110, section 10.2.3). Null where it names none. */
+     *  an HTTP date (RFC 9110, section 10.2.3). Null where it names none: 0,
+     *  a number below it and a date not in the future are no time either. */
     private fun retryAfter(headers: Headers): Duration? {
         val named = headers["Retry-After"]?.trim() ?: return null
-        named.toLongOrNull()?.let { return if (it >= 0) it.seconds else null }
+        named.toLongOrNull()?.let { return if (it > 0) it.seconds else null }
         val at = headers.getDate("Retry-After")?.time ?: return null
-        return (at - System.currentTimeMillis()).coerceAtLeast(0).milliseconds
+        return (at - System.currentTimeMillis()).takeIf { it > 0 }?.milliseconds
     }
 
     /** The tokens a success of the token endpoint carries: null where [text]
@@ -254,6 +261,10 @@ class OidcDeviceClient(
     companion object {
         private const val DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
         private const val DEFAULT_SCOPE = "openid profile email offline_access"
+
+        /** The statuses that are about the service, whoever asks
+         *  ([Renewal.NoAnswer.aboutService]). */
+        private val SERVICE_STATUSES = setOf(408, 429, 502, 503, 504)
     }
 }
 
@@ -271,8 +282,14 @@ sealed interface Renewal {
      *  answer that says nothing of the grant - a 5xx, a 408, a 429, any
      *  status but a refusal's. Nothing is known of the sign-in, which
      *  stands. [retryAfter] is the time the provider named before the next
-     *  try (Retry-After), where it named one. */
-    data class NoAnswer(val cause: IOException, val retryAfter: Duration? = null) : Renewal
+     *  try (Retry-After), where it named one. [aboutService]: it says nothing
+     *  of the one sign-in that asked - no connection, a status of the service
+     *  as a whole, a page in its answer's place ([RenewalPauses]). */
+    data class NoAnswer(
+        val cause: IOException,
+        val retryAfter: Duration? = null,
+        val aboutService: Boolean = true,
+    ) : Renewal
 }
 
 @Serializable
