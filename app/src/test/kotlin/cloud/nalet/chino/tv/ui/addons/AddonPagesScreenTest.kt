@@ -80,6 +80,9 @@ import com.dropbox.differ.SimpleImageComparator
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
+import kotlinx.serialization.json.JsonPrimitive
+import cloud.nalet.chino.tv.data.addons.ContentAction
+import cloud.nalet.chino.tv.data.addons.ActionOutcome
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -886,6 +889,7 @@ class AddonPagesScreenTest {
         compose.onNodeWithContentDescription("Monkaa", substring = true).performSemanticsAction(SemanticsActions.OnLongClick)
         compose.waitForIdle()
         assertFocusOn("the menu", "approve")
+        press(Key.DirectionDown)
         onTheirWay = listOf(onTheirWay[0].copy(actions = ITEMS[0].actions.drop(1)), onTheirWay[1])
         advance(5_000)
         assertFocusOn("the menu, with the row's actions as they are now", "decline")
@@ -893,6 +897,52 @@ class AddonPagesScreenTest {
         advance(5_000)
         compose.onNodeWithText("decline").assertDoesNotExist()
         assertFocusOn("the row in its place", "Caminandes")
+    }
+
+    private fun menuAction(key: String, label: String, danger: Boolean = false, item: String = "wing-it") =
+        ContentAction(key, label, mapOf("item" to JsonPrimitive(item)), danger, "")
+
+    /** Monkaa's menu open with [actions]; what was sent is in the list given back. */
+    private fun openMenu(vararg actions: ContentAction): Pair<ListedReads, MutableList<ContentAction>> {
+        onTheirWay = listOf(ON_THEIR_WAY[0].copy(actions = actions.toList()), ON_THEIR_WAY[1])
+        val reads = progressReads()
+        val sent = mutableListOf<ContentAction>()
+        reads.acting = { sent += it; ActionOutcome.Done("") }
+        show(reads, page(asked))
+        compose.onNodeWithContentDescription("Monkaa", substring = true).performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitForIdle()
+        return reads to sent
+    }
+
+    private fun readWith(vararg actions: ContentAction) {
+        onTheirWay = listOf(onTheirWay[0].copy(actions = actions.toList()), onTheirWay[1])
+        advance(5_000)
+    }
+
+    @Test
+    fun `19_C21 the focus stays on its action while the rows actions change, and OK sends what the last read gave`() {
+        val approve = menuAction("approve", "approve")
+        val (_, sent) = openMenu(approve, menuAction("decline", "decline", danger = true))
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "decline")
+        val now = menuAction("decline", "decline", danger = true, item = "wing-it-2")
+        readWith(menuAction("later", "later"), approve, now)
+        assertFocusOn("an action more, and other values", "decline")
+        press(Key.DirectionCenter)
+        assertEquals(listOf(now), sent)
+    }
+
+    @Test
+    fun `19_C21 the focused action gone, the focus is not put on a destructive one that does not ask`() {
+        val decline = menuAction("decline", "decline", danger = true)
+        val later = menuAction("later", "later")
+        openMenu(menuAction("approve", "approve"), decline, later)
+        assertFocusOn("the menu", "approve")
+        readWith(decline, later)
+        assertFocusOn("approve gone", "later")
+        readWith(decline)
+        compose.onNodeWithText("decline").assertDoesNotExist()
+        assertFocusOn("nothing safe left: the menu closed, on its row", "Monkaa")
     }
 
     @Test
