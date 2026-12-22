@@ -1,9 +1,11 @@
 package cloud.nalet.chino.tv.data.auth
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Owns the access/refresh-token lifecycle for the currently active account.
@@ -132,14 +134,17 @@ class TokenManager(
             is Renewal.NoAnswer -> noAnswer(renewal)
         }
 
-    /** The renewed tokens kept for [account]: the access token the account has
-     *  then. That is the renewal's - or, where the person signed in again while
-     *  it was under way, that sign-in's, which the renewal does not replace;
-     *  null where the account has left the device. */
-    private fun kept(account: Account, renewal: Renewal.Renewed): String? =
-        // What was renewed with: none of the callers renews without one.
-        accounts.updateTokensForBlocking(account.id, renewal.tokens, replacing = account.refreshToken.orEmpty())
-            ?.accessToken
+    /** The renewed tokens kept for [account], on disk before they are used,
+     *  written off the main thread: the access token the account has then.
+     *  That is the renewal's - or, where the person signed in again while it
+     *  was under way, that sign-in's, which the renewal does not replace; null
+     *  where the account has left the device. */
+    private suspend fun kept(account: Account, renewal: Renewal.Renewed): String? =
+        withContext(Dispatchers.IO) {
+            // What was renewed with: none of the callers renews without one.
+            accounts.updateTokensForBlocking(account.id, renewal.tokens, replacing = account.refreshToken.orEmpty())
+                ?.accessToken
+        }
 
     /** What ends a request that a 401 was answered to where the renewal got
      *  no answer: the renewal's own failure, which the HTTP client takes as

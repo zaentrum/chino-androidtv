@@ -1,6 +1,8 @@
 package cloud.nalet.chino.tv.data.auth
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.LoadFailure
@@ -584,6 +586,61 @@ class TokenManagerTest {
             provider.underWay = { runBlocking { store.remove("parent") } }
             assertNull(what, renewed(manager()))
             assertNull(what, store.accountBlocking("parent"))
+        }
+    }
+
+    /** The store's preferences as a process killed now would leave them:
+     *  [disk] has what was committed. What was only applied is not waited for,
+     *  so it counts as not there. */
+    private class KilledPrefs(private val memory: SharedPreferences, val disk: SharedPreferences) :
+        SharedPreferences by memory {
+        /** The threads that committed. */
+        val committedOn = CopyOnWriteArrayList<Thread>()
+
+        /** What is in memory now reaches the disk. */
+        fun flush() {
+            val edit = disk.edit().clear()
+            memory.all.forEach { (key, value) -> edit.putString(key, value as String) }
+            edit.commit()
+        }
+
+        override fun edit(): SharedPreferences.Editor {
+            val editor = memory.edit()
+            return object : SharedPreferences.Editor by editor {
+                override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                    editor.putString(key, value)
+                    return this
+                }
+
+                override fun commit(): Boolean {
+                    editor.commit()
+                    flush()
+                    committedOn += Thread.currentThread()
+                    return true
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `issue 97 a renewed refresh token is on disk before the answer is used, and written off the main thread`() {
+        val main = Looper.getMainLooper().thread
+        assertEquals("the test calls as the main thread does", main, Thread.currentThread())
+        val disk = ApplicationProvider.getApplicationContext<Context>()
+            .getSharedPreferences("token-manager-test-disk", Context.MODE_PRIVATE)
+        for ((what, renewed) in renewalsOfTheParent) {
+            val killed = KilledPrefs(prefs, disk)
+            runBlocking { store.remove("parent") }
+            activeParentRunOut()
+            killed.flush()
+            provider.answers = "200 OK" to """{"access_token":"access-2","refresh_token":"refresh-2","expires_in":300}"""
+            assertEquals(what, "access-2", renewed(TokenManager(AccountStore(killed), oidc())))
+            // The app killed here, and started again.
+            val anew = AccountStore(disk).accountBlocking("parent")
+            assertEquals(what, "refresh-2", anew?.refreshToken)
+            assertEquals(what, "access-2", anew?.accessToken)
+            assertTrue("$what: nothing was committed", killed.committedOn.isNotEmpty())
+            assertTrue("$what: committed on the main thread", main !in killed.committedOn)
         }
     }
 }

@@ -49,12 +49,13 @@ class AccountStore internal constructor(
             .getOrElse { AccountStoreBlob() }
     }
 
-    /** Writes [blob] over [before], the blob it was made from. Must hold [lock]. */
-    private fun write(before: AccountStoreBlob, blob: AccountStoreBlob) {
+    /** Writes [blob] over [before], the blob it was made from. Must hold [lock].
+     *  With [onDisk] it has reached the disk as this returns, else it follows. */
+    private fun write(before: AccountStoreBlob, blob: AccountStoreBlob, onDisk: Boolean = false) {
         if (blob.activeId != before.activeId) activeChanges += 1
-        prefs.edit()
+        val edit = prefs.edit()
             .putString(KEY_BLOB, json.encodeToString(AccountStoreBlob.serializer(), blob))
-            .apply()
+        if (onDisk) edit.commit() else edit.apply()
     }
 
     /** Cold-emitting flow that re-reads on every prefs commit. */
@@ -168,7 +169,9 @@ class AccountStore internal constructor(
      *
      *  Only where the account still holds [replacing], the refresh token the
      *  renewal was made with: after a sign-in made meanwhile, that one's
-     *  tokens stay. The account as it is then; null where it is no longer on
+     *  tokens stay. The renewed ones are on disk when it returns - the
+     *  provider may take the one before no more -, so not to be called on the
+     *  main thread. The account as it is then; null where it is no longer on
      *  this device. */
     fun updateTokensForBlocking(accountId: String, tokens: Tokens, replacing: String): Account? {
         synchronized(lock) {
@@ -180,7 +183,7 @@ class AccountStore internal constructor(
                 refreshToken = tokens.refreshToken ?: account.refreshToken,
                 expiresAtEpochMillis = tokens.expiresAtEpochMillis,
             )
-            write(blob, blob.copy(accounts = blob.accounts.map { if (it.id == accountId) renewed else it }))
+            write(blob, blob.copy(accounts = blob.accounts.map { if (it.id == accountId) renewed else it }), onDisk = true)
             return renewed
         }
     }
