@@ -13,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * One funnel for bug reports — POST /v1/feedback on chino-api, which opens
@@ -23,11 +24,14 @@ import kotlinx.coroutines.sync.withLock
  * report so call sites only pass what's specific to them.
  *
  * Two paths with opposite failure semantics:
- *  - [report] (auto: error/crash/player) is fire-and-forget and swallows ALL
+ *  - [hold] (auto: a player's) is fire-and-forget and swallows ALL
  *    failures — an auto report must never crash, toast, or otherwise surface.
  *    Session-throttled: a fingerprint is sent at most once per process, hard
- *    cap [MAX_AUTO_PER_SESSION] auto reports per process (the server rate
- *    limits per user on top of this).
+ *    cap [MAX_AUTO_PER_SESSION] auto reports per process, one of them kept
+ *    for a play the player gave up (the server rate limits per user on top of
+ *    this).
+ *
+ * No report of either path names a server ([scrubServers]).
  *  - [reportManual] (the Settings category picker) is a plain suspend call
  *    that PROPAGATES errors so the UI can show an inline failure state.
  *
@@ -44,6 +48,9 @@ class BugReporter(
      *  previous process's way down; [flushPending] drains them once the
      *  signed-in library mounts. */
     private val pendingStore: FilePendingReportStore,
+    /** The server connected and the account active on it, as they are now.
+     *  Blocking. */
+    private val owner: () -> ReportOwner = { ReportOwner() },
 ) {
     /** Own supervisor scope (not appScope) so a failed auto report can never
      *  cancel siblings and reports outlive any screen's composition. */
@@ -52,82 +59,103 @@ class BugReporter(
     private val throttle = Mutex()
     private val sentFingerprints = mutableSetOf<String>()
     private var autoSentCount = 0
+    /** Of [autoSentCount], those of a play that was not given up. */
+    private var otherSentCount = 0
     private var flushedPending = false
 
-    /**
-     * Auto report (kind = "error" | "crash" | "player"). Launched on the
-     * internal scope; every failure (network, 401 pre-login, 429 rate limit,
-     * 5xx) is swallowed silently.
-     */
-    fun report(
-        kind: String,
-        title: String? = null,
-        description: String,
-        fingerprint: String? = null,
-        context: Map<String, String> = emptyMap(),
-    ) {
-        scope.launch { send(Auto(kind, title, description, fingerprint, context)) }
-    }
-
-    /** An auto report, as [report] takes it. */
+    /** An auto report (kind = "error" | "crash" | "player"), as [hold] takes
+     *  it. */
     data class Auto(
         val kind: String,
         val title: String?,
         val description: String,
         val fingerprint: String?,
         val context: Map<String, String>,
+        /** The report of a play the player gave up: the place kept for one. */
+        val gaveUp: Boolean = false,
     )
 
+    private class Held(val name: String, val owner: ReportOwner)
+
     /** The reports [hold] keeps: this process sends them, not [flushPending]. */
-    private val held = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val held = java.util.concurrent.ConcurrentHashMap<String, Held>()
 
     /**
      * An auto report that is not complete yet, under [id]: written to disk as
      * it stands, so that [flushPending] sends it at the next start should the
-     * process die first. With [send] it is complete: sent as [report] sends
-     * one, and the file let go. Call it from one thread.
+     * process die first. With [send] it is complete and sent; every failure
+     * (network, 401, 429, 5xx) is swallowed silently. The file is let go once the server took it or the session's limit
+     * dropped it, and stays for the next start where the send failed. Call it
+     * from one thread.
      */
     fun hold(id: String, send: Boolean, report: () -> Auto) {
         val auto = runCatching(report).getOrNull() ?: return
-        val name = "$id.json"
-        held += name
-        pendingStore.writeSync(
-            name,
-            PendingReport(auto.kind, auto.title, auto.description, auto.fingerprint, staticContext + auto.context),
+        val file = held.getOrPut(id) {
+            Held(pendingStore.heldName(id), runCatching(owner).getOrDefault(ReportOwner()))
+        }
+        pendingStore.writeHeldSync(
+            file.name,
+            PendingReport(
+                kind = auto.kind,
+                title = auto.title,
+                description = auto.description,
+                fingerprint = auto.fingerprint,
+                context = staticContext + auto.context,
+                server = file.owner.server,
+                account = file.owner.account,
+            ),
         )
         if (!send) return
         scope.launch {
-            send(auto)
-            runCatching { pendingStore.delete(name) }
+            if (send(auto)) runCatching { pendingStore.delete(file.name) }
         }
     }
 
-    private suspend fun send(auto: Auto) {
-        runCatching {
-            val fp = auto.fingerprint?.takeIf { it.isNotBlank() }
-            val allowed = throttle.withLock {
-                when {
-                    autoSentCount >= MAX_AUTO_PER_SESSION -> false
-                    fp != null && fp in sentFingerprints -> false
-                    else -> {
-                        fp?.let { sentFingerprints.add(it) }
-                        autoSentCount += 1
-                        true
-                    }
+    /** True once [auto] is done with: taken by the server, or dropped by the
+     *  limit. False where sending it failed: it counts against the limit no
+     *  more. */
+    private suspend fun send(auto: Auto): Boolean {
+        val fp = auto.fingerprint?.takeIf { it.isNotBlank() }
+        val allowed = throttle.withLock {
+            when {
+                autoSentCount >= MAX_AUTO_PER_SESSION -> false
+                !auto.gaveUp && otherSentCount >= MAX_AUTO_PER_SESSION - 1 -> false
+                fp != null && fp in sentFingerprints -> false
+                else -> {
+                    fp?.let { sentFingerprints.add(it) }
+                    autoSentCount += 1
+                    if (!auto.gaveUp) otherSentCount += 1
+                    true
                 }
             }
-            if (!allowed) return
-            api.submitFeedback(
-                report = FeedbackReport(
-                    source = SOURCE,
-                    kind = auto.kind,
-                    title = auto.title,
-                    description = auto.description,
-                    fingerprint = fp,
-                    context = staticContext + auto.context,
-                ),
-            )
         }
+        if (!allowed) return true
+        val sent = runCatching {
+            submit(PendingReport(auto.kind, auto.title, auto.description, fp, staticContext + auto.context))
+        }.isSuccess
+        if (!sent) {
+            throttle.withLock {
+                fp?.let { sentFingerprints.remove(it) }
+                autoSentCount -= 1
+                if (!auto.gaveUp) otherSentCount -= 1
+            }
+        }
+        return sent
+    }
+
+    /** The one way out: nothing sent names a server. */
+    private suspend fun submit(report: PendingReport): FeedbackResponse {
+        val clean = pendingStore.scrubbed(report)
+        return api.submitFeedback(
+            report = FeedbackReport(
+                source = SOURCE,
+                kind = clean.kind,
+                title = clean.title,
+                description = clean.description,
+                fingerprint = clean.fingerprint?.takeIf { it.isNotBlank() },
+                context = clean.context,
+            ),
+        )
     }
 
     /**
@@ -141,22 +169,18 @@ class BugReporter(
         title: String? = null,
         description: String,
         context: Map<String, String> = emptyMap(),
-    ): FeedbackResponse = api.submitFeedback(
-        report = FeedbackReport(
-            source = SOURCE,
-            kind = "manual",
-            title = title,
-            description = description,
-            context = staticContext + context,
-        ),
+    ): FeedbackResponse = submit(
+        PendingReport(kind = "manual", title = title, description = description, context = staticContext + context),
     )
 
     /**
-     * Drain crash reports a previous process wrote on its way down. Each file
-     * is submitted, deleted on success, and KEPT on failure (e.g. 401 because
+     * Drain the reports a previous process left behind. Each file is
+     * submitted, deleted on success, and KEPT on failure (e.g. 401 because
      * the crash predated sign-in) for the next launch. Corrupt files are
-     * dropped. Once per process — call sites can fire it on every library
-     * mount without re-walking the directory.
+     * dropped, and so is one made under another server than the one
+     * connected, or another account than the one active. Once per process —
+     * call sites can fire it on every library mount without re-walking the
+     * directory.
      */
     suspend fun flushPending() {
         throttle.withLock {
@@ -164,8 +188,11 @@ class BugReporter(
             flushedPending = true
         }
         val files = runCatching { pendingStore.list() }.getOrElse { return }
+        if (files.isEmpty()) return
+        val now = withContext(Dispatchers.IO) { runCatching(owner).getOrNull() } ?: return
+        val mine = held.values.map { it.name }.toSet()
         for (file in files) {
-            if (file.name in held) continue
+            if (file.name in mine) continue
             val pending = runCatching {
                 pendingReportJson.decodeFromString(PendingReport.serializer(), file.content)
             }.getOrNull()
@@ -174,18 +201,13 @@ class BugReporter(
                 runCatching { pendingStore.delete(file.name) }
                 continue
             }
-            val sent = runCatching {
-                api.submitFeedback(
-                    report = FeedbackReport(
-                        source = SOURCE,
-                        kind = pending.kind,
-                        title = pending.title,
-                        description = pending.description,
-                        fingerprint = pending.fingerprint?.takeIf { it.isNotBlank() },
-                        context = pending.context,
-                    ),
-                )
-            }.isSuccess
+            if (pending.server != null && pending.server != now.server ||
+                pending.account != null && pending.account != now.account
+            ) {
+                runCatching { pendingStore.delete(file.name) }
+                continue
+            }
+            val sent = runCatching { submit(pending) }.isSuccess
             if (sent) {
                 runCatching { pendingStore.delete(file.name) }
                 // Count flushed crashes against the session dedup so the

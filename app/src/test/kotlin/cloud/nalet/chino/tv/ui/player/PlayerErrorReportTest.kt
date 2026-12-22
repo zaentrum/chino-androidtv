@@ -28,7 +28,9 @@ import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
 import cloud.nalet.chino.tv.feedback.FilePendingReportStore
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
@@ -69,6 +71,9 @@ class PlayerErrorReportTest {
     fun stop() = appScope.cancel()
 
     private var servedMode = "transcode"
+
+    /** What a prepare waits for; null while it doesn't. */
+    @Volatile private var preparation: CountDownLatch? = null
 
     private val reports = CopyOnWriteArrayList<FeedbackReport>()
 
@@ -119,7 +124,10 @@ class PlayerErrorReportTest {
             progressSaves = ProgressSaves(),
             streamHttpClient = OkHttpClient(),
             baseUrl = "http://127.0.0.1:9",
-            playCaps = { PlayCaps(query = "", surround = false) },
+            playCaps = {
+                preparation?.await()
+                PlayCaps(query = "", surround = false)
+            },
             playsFor = { "viewer" },
         )
         store.put("player", vm)
@@ -176,7 +184,7 @@ class PlayerErrorReportTest {
         assertEquals("transcode", report.context["mode"])
         assertEquals("60", report.context["positionSec"])
         assertEquals("test", report.context["client"])
-        assertEquals("ERROR_CODE_IO_BAD_HTTP_STATUS, step_down, went_on", report.title)
+        assertEquals("ERROR_CODE_IO_BAD_HTTP_STATUS, went_on", report.title)
         assertFalse(report.context.values.any { "secret-token" in it || "127.0.0.1" in it })
         // Nothing more of it, whatever comes after.
         vm.reportPlaybackError(code = "ERROR_CODE_DECODING_FAILED", message = "later")
@@ -294,7 +302,103 @@ class PlayerErrorReportTest {
         assertEquals("hvc1.2.4.L150", report.context["format_codecs"])
         assertEquals("2560x1066", report.context["format_size"])
         assertEquals("25.0", report.context["format_frame_rate"])
-        assertEquals("ERROR_CODE_DECODING_FAILED, OMX.test.HEVC, step_down, left", report.title)
+        assertEquals("ERROR_CODE_DECODING_FAILED, unsettled, OMX.test.HEVC", report.title)
+    }
+
+    @Test
+    fun `a later error's decoder and code are in the report, its title and its fingerprint`() {
+        val vm = player()
+        vm.fails(playerError(502))
+        vm.fails(decoderFailure("OMX.test.HEVC", "one"), atMs = 61_000)
+        store.clear()
+        val report = sent(1).single()
+        assertEquals("OMX.test.HEVC", report.context["decoder"])
+        assertEquals("2560x1066", report.context["format_size"])
+        assertEquals("ERROR_CODE_DECODING_FAILED", report.context["last_code"])
+        assertEquals(
+            "ERROR_CODE_IO_BAD_HTTP_STATUS, unsettled, ERROR_CODE_DECODING_FAILED, OMX.test.HEVC",
+            report.title,
+        )
+    }
+
+    @Test
+    fun `one ticket for all the ways a fault stays unsettled, whatever was tried`() {
+        fun one(end: (PlayerErrorReports) -> Unit): Pair<String, String> {
+            val reports = PlayerErrorReports(
+                BugReporter(api, emptyMap(), FilePendingReportStore(folder.root)),
+                CoroutineScope(SupervisorJob() + Dispatchers.Main),
+            )
+            val before = this.reports.size
+            reports.error("ERROR_CODE_IO_BAD_HTTP_STATUS", "stack", emptyMap(), emptyMap(), "in_place 1", true)
+            end(reports)
+            waitFor { this.reports.size > before }
+            return this.reports.last().let { it.title!! to it.fingerprint!! }
+        }
+        val unsettled = listOf(
+            one { it.left() },
+            one { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS)) },
+            one { it.step("stall_in_place 2", true); it.left() },
+            one { it.step("sign_anew", true); it.left() },
+        )
+        assertEquals(1, unsettled.distinct().size)
+        assertEquals("ERROR_CODE_IO_BAD_HTTP_STATUS, unsettled", unsettled.first().first)
+        assertNotEquals(unsettled.first().second, one { it.gaveUp() }.second)
+    }
+
+    @Test
+    fun `a play paused as it failed and left at once says paused`() {
+        val vm = player()
+        vm.fails(playerError(502), playing = false)
+        store.clear()
+        assertEquals("true", sent(1).single().context["paused"])
+    }
+
+    @Test
+    fun `the time limit does not run while the title is prepared`() {
+        val vm = player()
+        val held = CountDownLatch(1)
+        preparation = held
+        vm.onPlayerError(playerError(502), positionMs = 60_000, playWhenReady = true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS * 2))
+        nothingSent()
+        held.countDown()
+        ready(vm)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS))
+        assertEquals("not_yet", sent(1).single().context["outcome"])
+    }
+
+    @Test
+    fun `a viewer who leaves while the title is prepared anew did not see it give up`() {
+        val vm = player()
+        val held = CountDownLatch(1)
+        preparation = held
+        vm.onPlayerError(playerError(502), positionMs = 60_000, playWhenReady = true)
+        shadowOf(Looper.getMainLooper()).idle()
+        store.clear()
+        shadowOf(Looper.getMainLooper()).idle()
+        held.countDown()
+        assertEquals("left", sent(1).single().context["outcome"])
+    }
+
+    @Test
+    fun `play in pieces between waits is not the film going on`() {
+        val vm = player()
+        vm.fails(playerError(502))
+        repeat(5) { piece ->
+            val at = 60_000L + piece * 1_000
+            vm.lookAtPlayer(at, ready = true, playWhenReady = true)
+            vm.lookAtPlayer(at + 1_000, ready = true, playWhenReady = true)
+            vm.lookAtPlayer(at + 1_000, ready = false, playWhenReady = true)
+        }
+        nothingSent()
+    }
+
+    @Test
+    fun `the end of the title says it went on`() {
+        val vm = player()
+        vm.fails(playerError(502))
+        vm.playedToEnd()
+        assertEquals("went_on", sent(1).single().context["outcome"])
     }
 
     @Test
@@ -303,7 +407,7 @@ class PlayerErrorReportTest {
             val vm = PlayerErrorReports(BugReporter(api, emptyMap(), FilePendingReportStore(folder.root)), appScope)
             val error = decoderFailure(decoder, "x")
             val before = reports.size
-            vm.error("ERROR_CODE_DECODING_FAILED", error.message, "stack", decoderFacts(error), "reload 1")
+            vm.error("ERROR_CODE_DECODING_FAILED", "stack", emptyMap(), decoderFacts(error), "reload 1", true)
             vm.gaveUp()
             waitFor { reports.size > before }
             return reports.last().fingerprint!!

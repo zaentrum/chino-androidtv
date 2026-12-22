@@ -103,6 +103,9 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** What happens before that is answered. */
     @Volatile var whenNextAsked: () -> Unit = {}
 
+    /** The bug reports sent, as their JSON. */
+    val reports = CopyOnWriteArrayList<String>()
+
     /** The places saved, in seconds. */
     val saved = CopyOnWriteArrayList<Int>()
 
@@ -149,7 +152,10 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                 ItemsPage(listOf(Item(id = "t2", title = "Another title", kind = "movie")))
             }
             "postTelemetry" -> Unit
-            "submitFeedbackParts" -> FeedbackResponse(id = 12)
+            "submitFeedbackParts" -> {
+                reports += okio.Buffer().also { (args[0] as okhttp3.RequestBody).writeTo(it) }.readUtf8()
+                FeedbackResponse(id = 12)
+            }
             "hashCode" -> 0
             "equals" -> false
             "toString" -> "the server"

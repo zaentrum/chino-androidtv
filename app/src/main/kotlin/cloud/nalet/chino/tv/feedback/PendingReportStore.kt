@@ -7,9 +7,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Crash report persisted by ChinoTvApp's uncaught-exception handler — the
- * process is dying, so the report is written to disk synchronously and
- * submitted by [BugReporter.flushPending] on the NEXT signed-in launch.
+ * A report kept on disk until the server has taken it: a crash's, written by
+ * ChinoTvApp's uncaught-exception handler while the process dies, or a
+ * player's, still being gathered (BugReporter.hold). [BugReporter.flushPending]
+ * sends it at the next signed-in start.
  */
 @Serializable
 data class PendingReport(
@@ -18,7 +19,14 @@ data class PendingReport(
     val description: String,
     val fingerprint: String? = null,
     val context: Map<String, String> = emptyMap(),
+    /** The server and the account it was made under: sent to no other. Null
+     *  where none was known. */
+    val server: String? = null,
+    val account: String? = null,
 )
+
+/** The server a TV is connected to and the account active on it. */
+data class ReportOwner(val server: String? = null, val account: String? = null)
 
 /** Shared by the writer (crash handler) and reader (flushPending). */
 internal val pendingReportJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
@@ -26,54 +34,87 @@ internal val pendingReportJson = Json { ignoreUnknownKeys = true; explicitNulls 
 class PendingReportFile(val name: String, val content: String)
 
 /**
- * Crash-report queue backed by `<filesDir>/bug_reports/<millis>.json`. One
- * instance lives in AppContainer: ChinoTvApp's uncaught-exception handler
- * calls [writeCrashSync] while the process is dying (synchronous on purpose
- * — there is no later), and BugReporter.flushPending drains the files once
- * the library mounts with a signed-in account. Mirrors chino-mobile's
- * FilePendingReportStore.
+ * Report queue backed by `<filesDir>/bug_reports/`, a file per report, each
+ * name beginning with the time. One instance lives in AppContainer:
+ * ChinoTvApp's uncaught-exception handler calls [writeCrashSync] while the
+ * process is dying (synchronous on purpose — there is no later), and
+ * BugReporter.flushPending drains the files once the library mounts with a
+ * signed-in account. Crashes and held reports each keep at most [MAX_PENDING]
+ * files, the oldest dropped. Nothing in a file names a server
+ * ([scrubServers]).
  */
-class FilePendingReportStore(private val dir: File) {
+class FilePendingReportStore(
+    private val dir: File,
+    /** The hosts this TV is connected to, and who a crash is of. Both are
+     *  asked in a dying process: from memory only. */
+    private val hosts: () -> List<String> = { emptyList() },
+    private val crashOwner: () -> ReportOwner = { ReportOwner() },
+) {
 
     /**
      * Persist a crash report SYNCHRONOUSLY — called from the uncaught-
      * exception handler right before the previous handler kills the process.
-     * Keeps at most [MAX_PENDING] files (oldest dropped) so a crash loop
-     * can't grow the directory unbounded. Swallows everything: a failing
-     * crash writer must never mask the original crash.
+     * Swallows everything: a failing crash writer must never mask the
+     * original crash.
      */
     fun writeCrashSync(description: String, fingerprint: String, context: Map<String, String>) {
         try {
-            dir.mkdirs()
-            val report = PendingReport(
-                kind = "crash",
-                description = description,
-                fingerprint = fingerprint,
-                context = context,
+            val owner = runCatching(crashOwner).getOrDefault(ReportOwner())
+            write(
+                "${System.currentTimeMillis()}.json",
+                PendingReport(
+                    kind = "crash",
+                    description = description,
+                    fingerprint = fingerprint,
+                    context = context,
+                    server = owner.server,
+                    account = owner.account,
+                ),
             )
-            File(dir, "${System.currentTimeMillis()}.json")
-                .writeText(pendingReportJson.encodeToString(PendingReport.serializer(), report))
-            val files = jsonFiles()
-            if (files.size > MAX_PENDING) {
-                files.take(files.size - MAX_PENDING).forEach { it.delete() }
-            }
+            trim(jsonFiles().filterNot { it.name.endsWith(HELD) })
         } catch (_: Throwable) {
             // Dying process — nothing sane to do with a failed write.
         }
     }
 
+    /** The name of a report being gathered from now on. */
+    fun heldName(id: String): String = "${System.currentTimeMillis()}-$id$HELD"
+
     /**
-     * Writes [report] as [name], over what was there: a report still being
-     * gathered (BugReporter.hold), kept in case the process dies before it is
-     * sent. Swallows everything.
+     * Writes [report] as [name] ([heldName]), over what was there. Swallows
+     * everything.
      */
-    fun writeSync(name: String, report: PendingReport) {
+    fun writeHeldSync(name: String, report: PendingReport) {
         try {
-            dir.mkdirs()
-            File(dir, name).writeText(pendingReportJson.encodeToString(PendingReport.serializer(), report))
+            write(name, report)
+            trim(jsonFiles().filter { it.name.endsWith(HELD) })
         } catch (_: Exception) {
             // Sent all the same, where the process lives to send it.
         }
+    }
+
+    /** [report] with every server it names replaced: what goes to disk and
+     *  what goes out. */
+    fun scrubbed(report: PendingReport): PendingReport {
+        val known = runCatching(hosts).getOrDefault(emptyList())
+        return report.copy(
+            title = report.title?.let { scrubServers(it, known) },
+            description = scrubServers(report.description, known),
+            context = report.context.mapValues { scrubServers(it.value, known) },
+        )
+    }
+
+    /** Beside it, then renamed: a process that dies in the middle leaves the
+     *  report that was there, never half of one. */
+    private fun write(name: String, report: PendingReport) {
+        dir.mkdirs()
+        val beside = File(dir, "$name.part")
+        beside.writeText(pendingReportJson.encodeToString(PendingReport.serializer(), scrubbed(report)))
+        if (!beside.renameTo(File(dir, name))) beside.delete()
+    }
+
+    private fun trim(files: List<File>) {
+        files.dropLast(MAX_PENDING).forEach { it.delete() }
     }
 
     suspend fun list(): List<PendingReportFile> = withContext(Dispatchers.IO) {
@@ -86,7 +127,17 @@ class FilePendingReportStore(private val dir: File) {
         withContext(Dispatchers.IO) { File(dir, name).delete() }
     }
 
-    /** Millis-named files sort lexicographically = chronologically. */
+    /** [accountId] has left this TV: its reports go with it. */
+    suspend fun forget(accountId: String) {
+        for (file in list()) {
+            val report = runCatching {
+                pendingReportJson.decodeFromString(PendingReport.serializer(), file.content)
+            }.getOrNull()
+            if (report?.account == accountId) delete(file.name)
+        }
+    }
+
+    /** Millis-first names sort lexicographically = chronologically. */
     private fun jsonFiles(): List<File> =
         dir.listFiles { f -> f.isFile && f.name.endsWith(".json") }
             ?.sortedBy { it.name }
@@ -94,5 +145,6 @@ class FilePendingReportStore(private val dir: File) {
 
     companion object {
         private const val MAX_PENDING = 5
+        private const val HELD = ".held.json"
     }
 }

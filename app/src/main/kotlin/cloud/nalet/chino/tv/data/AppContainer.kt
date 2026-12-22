@@ -84,7 +84,10 @@ class AppContainer internal constructor(
             kotlinx.coroutines.CoroutineScope(
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
             ).launch {
-                store.activeAccountId.collect { id -> telemetry.setActiveAccount(id) }
+                store.activeAccountId.collect { id ->
+                    accountSeen = id
+                    telemetry.setActiveAccount(id)
+                }
             }
         }
     }
@@ -109,7 +112,7 @@ class AppContainer internal constructor(
      * memory (not persisted) when nothing is stored yet.
      */
     val serverConfig: ServerConfig by lazy {
-        serverConfigStore.currentBlocking() ?: buildDefaultServerConfig()
+        (serverConfigStore.currentBlocking() ?: buildDefaultServerConfig()).also { configSeen = it }
     }
 
     val oidcDeviceClient: OidcDeviceClient by lazy {
@@ -211,6 +214,8 @@ class AppContainer internal constructor(
     fun forgetAccount(accountId: String) {
         if (accountSettingsLazy.isInitialized()) accountSettings.forget(accountId)
         else lastKnownChoices.forget(accountId)
+        // The reports kept for it.
+        appScope.launch { runCatching { pendingReports.forget(accountId) } }
         // Its list of what the addons add, held and kept; where nothing
         // holds it in this process, the copy kept on this TV.
         appScope.launch {
@@ -421,8 +426,17 @@ class AppContainer internal constructor(
      *  LIBRARY route fires it). Cheap to build (just a File wrapper), so the
      *  crash handler touching this lazy never wakes the heavy graph. */
     val pendingReports: cloud.nalet.chino.tv.feedback.FilePendingReportStore by lazy {
-        cloud.nalet.chino.tv.feedback.FilePendingReportStore(java.io.File(appCtx.filesDir, "bug_reports"))
+        cloud.nalet.chino.tv.feedback.FilePendingReportStore(
+            java.io.File(appCtx.filesDir, "bug_reports"),
+            // Asked by a dying process: what is in memory, nothing built.
+            hosts = { listOfNotNull(configSeen?.baseUrl, configSeen?.issuer).mapNotNull { android.net.Uri.parse(it).host } },
+            crashOwner = { cloud.nalet.chino.tv.feedback.ReportOwner(configSeen?.baseUrl, accountSeen) },
+        )
     }
+
+    /** The server and the account last read, for [pendingReports]. */
+    @Volatile private var configSeen: ServerConfig? = null
+    @Volatile private var accountSeen: String? = null
 
     /** One funnel for bug reports — POST /v1/feedback. Auto reports (crash /
      *  player) are fire-and-forget + silent, the Settings category picker
@@ -433,6 +447,9 @@ class AppContainer internal constructor(
             api = chinoApi,
             staticContext = cloud.nalet.chino.tv.feedback.deviceStaticContext(),
             pendingStore = pendingReports,
+            owner = {
+                cloud.nalet.chino.tv.feedback.ReportOwner(serverConfig.baseUrl, accountStore.snapshotBlocking().activeAccount?.id)
+            },
         )
     }
 

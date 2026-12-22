@@ -597,6 +597,7 @@ private fun ExoPlayback(
                     }
                     Player.STATE_ENDED -> {
                         viewModel.reportTelemetry("playback_complete")
+                        viewModel.playedToEnd()
                         rebufferSinceMs.value = 0L
                         endedState.value = true
                     }

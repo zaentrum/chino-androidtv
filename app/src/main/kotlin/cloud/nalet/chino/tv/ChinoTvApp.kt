@@ -4,6 +4,7 @@ import android.app.Application
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.feedback.bugFingerprint
 import cloud.nalet.chino.tv.feedback.deviceStaticContext
+import cloud.nalet.chino.tv.feedback.scrubServers
 import kotlinx.coroutines.launch
 
 class ChinoTvApp : Application() {
@@ -57,7 +58,9 @@ class ChinoTvApp : Application() {
                     description = stack,
                     fingerprint = bugFingerprint(
                         name = throwable.javaClass.name,
-                        message = throwable.message,
+                        // Without the server's name, which is no part of
+                        // what the fault is.
+                        message = throwable.message?.let { scrubServers(it) },
                         stack = stack,
                     ),
                     context = deviceStaticContext() + mapOf("thread" to thread.name),

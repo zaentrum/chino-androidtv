@@ -22,15 +22,15 @@ import kotlinx.coroutines.launch
  * whether the film went on.
  *
  * It opens at an error and gathers every step the recovery takes until the
- * film has played on, the player has given up, the viewer has left, or
- * REPORT_LIMIT_MS have passed since the last error. It is kept on disk from
- * the first error on, so a process that dies before then sends it at the next
- * start, its outcome "unknown".
+ * film has played on or ended, the player has given up, the viewer has left,
+ * or REPORT_LIMIT_MS have passed since the last error with the title
+ * prepared. It is kept on disk from the first error on, so a process that
+ * dies before then sends it at the next start, its outcome "unknown".
  *
  * The server keeps the context only of the first report of a fingerprint: a
- * recurrence adds a note without it. So the steps taken, the outcome and the
- * decoder are part of the fingerprint and of the title - every report a
- * ticket counts did and ended the same.
+ * recurrence adds a note without it. So the codes, the decoders and how it
+ * ended - went_on, gave_up, or unsettled for all else - are the fingerprint
+ * and the title. The steps stand in the context alone.
  */
 
 /** How long after the last error the report waits for an outcome. */
@@ -77,13 +77,16 @@ internal class PlayerErrorReports(
     private class Open(
         val id: String,
         val code: String,
-        val message: String?,
         val description: String,
         val context: Map<String, String>,
     ) {
         val steps = mutableListOf<String>()
         var errors = 0
         var lastCode = code
+        /** What the first error that named a decoder or a format said of it. */
+        var facts: Map<String, String> = emptyMap()
+        /** The decoder of the latest error that named one. */
+        var lastDecoder: String? = null
         var playedMs = 0L
         var lastPositionMs: Long? = null
         var ready = false
@@ -93,24 +96,57 @@ internal class PlayerErrorReports(
     private var open: Open? = null
     private var limit: Job? = null
 
-    /** An error, and the [step] the recovery answered it with. [context] is
-     *  the play's as it failed: the first error's is the report's. */
-    fun error(code: String, message: String?, description: String, context: Map<String, String>, step: String) {
-        val report = open ?: Open(java.util.UUID.randomUUID().toString(), code, message, description, context)
+    /** The title is being prepared: the limit does not run then. */
+    private var preparing = false
+
+    /**
+     * An error, and the [step] the recovery answered it with. [context] is
+     * the play's as it failed, the first error's being the report's; [facts]
+     * what a decoder failure says of itself ([decoderFacts]); [playWhenReady]
+     * the player's as it failed.
+     */
+    fun error(
+        code: String,
+        description: String,
+        context: Map<String, String>,
+        facts: Map<String, String>,
+        step: String,
+        playWhenReady: Boolean,
+    ) {
+        val report = open ?: Open(java.util.UUID.randomUUID().toString(), code, description, context)
             .also { open = it }
         report.errors++
         report.lastCode = code
-        add(report, step)
+        if (report.facts.isEmpty() || "decoder" !in report.facts && "decoder" in facts) report.facts = facts
+        facts["decoder"]?.let { report.lastDecoder = it }
+        add(report, step, playWhenReady)
+        startLimit()
+    }
+
+    /** A step taken without an error (a stall) while a report is open. */
+    fun step(step: String, playWhenReady: Boolean) {
+        open?.let { add(it, step, playWhenReady) }
+    }
+
+    /** The title is being prepared, for the first time or anew. */
+    fun preparing() {
+        preparing = true
         limit?.cancel()
+    }
+
+    /** It is prepared: the limit runs from here. */
+    fun prepared() {
+        preparing = false
+        if (open != null) startLimit()
+    }
+
+    private fun startLimit() {
+        limit?.cancel()
+        if (preparing) return
         limit = scope.launch {
             delay(REPORT_LIMIT_MS)
             close("not_yet")
         }
-    }
-
-    /** A step taken without an error (a stall) while a report is open. */
-    fun step(step: String) {
-        open?.let { add(it, step) }
     }
 
     /** A look at the player, about once a second. */
@@ -120,11 +156,16 @@ internal class PlayerErrorReports(
         report.paused = !playWhenReady
         val before = report.lastPositionMs
         report.lastPositionMs = positionMs.takeIf { ready && playWhenReady }
+        // Play in pieces between waits is not the film going on.
+        if (!ready) report.playedMs = 0
         if (!ready || !playWhenReady || before == null) return
         val played = positionMs - before
         if (played in 1..MAX_PLAYED_BETWEEN_LOOKS_MS) report.playedMs += played
         if (report.playedMs >= WENT_ON_MS) close("went_on")
     }
+
+    /** The title played to its end. */
+    fun ended() = close("went_on")
 
     /** The play ended with an error page. */
     fun gaveUp() = close("gave_up")
@@ -132,12 +173,13 @@ internal class PlayerErrorReports(
     /** The player screen closed. */
     fun left() = close("left")
 
-    private fun add(report: Open, step: String) {
+    private fun add(report: Open, step: String, playWhenReady: Boolean) {
         if (report.steps.size < MAX_STEPS) report.steps += step
         // What played before this step says nothing of after it.
         report.playedMs = 0
         report.lastPositionMs = null
         report.ready = false
+        report.paused = !playWhenReady
         bugReporter.hold(report.id, send = false) { asReport(report, "unknown") }
     }
 
@@ -149,18 +191,28 @@ internal class PlayerErrorReports(
     }
 
     private fun asReport(report: Open, outcome: String): BugReporter.Auto {
-        val kinds = report.steps.map { it.substringBefore(' ') }.distinct().joinToString(" ")
-        val decoder = report.context["decoder"]
+        val decoder = report.facts["decoder"]
+        val lastCode = report.lastCode.takeIf { it != report.code }
+        val lastDecoder = report.lastDecoder?.takeIf { it != decoder }
+        // What a ticket is told apart by, and all its title says; the outcome
+        // early, where the server's cut of a long title leaves it.
+        val apart = listOfNotNull(
+            report.code,
+            if (outcome == "went_on" || outcome == "gave_up") outcome else "unsettled",
+            lastCode,
+            decoder,
+            lastDecoder,
+        )
         return BugReporter.Auto(
             kind = "player",
-            title = listOfNotNull(report.code, decoder, kinds, outcome).joinToString(", "),
+            title = apart.joinToString(", "),
             description = report.description,
-            fingerprint = bugFingerprint(
-                name = listOfNotNull(report.code, decoder, kinds, outcome).joinToString("|"),
-                message = report.message,
-            ),
+            fingerprint = bugFingerprint(name = apart.joinToString("|"), message = null),
+            gaveUp = outcome == "gave_up",
             context = buildMap {
                 putAll(report.context)
+                putAll(report.facts)
+                lastDecoder?.let { put("last_decoder", it) }
                 put("recovery", report.steps.joinToString(", "))
                 put("outcome", outcome)
                 put("errors", report.errors.toString())

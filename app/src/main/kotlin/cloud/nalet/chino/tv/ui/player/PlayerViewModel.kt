@@ -231,6 +231,9 @@ class PlayerViewModel(
     fun lookAtPlayer(positionMs: Long, ready: Boolean, playWhenReady: Boolean) =
         errorReports.look(positionMs, ready, playWhenReady)
 
+    /** The title on the screen played to its end. */
+    fun playedToEnd() = errorReports.ended()
+
     /** Technical string of the most recent fatal player error — the exact
      *  description the auto report ships. The terminal
      *  error UI's manual "Report this problem" row re-files it through
@@ -305,6 +308,7 @@ class PlayerViewModel(
      */
     fun prepare(quality: String?, atSec: Int? = null, refusedToken: String? = null, paused: Boolean = false) {
         _state.value = PlayerUiState.Preparing
+        errorReports.preparing()
         // Whatever was said of the stream before is not said of this one.
         _qualityNotice.value = null
         viewModelScope.launch {
@@ -332,6 +336,7 @@ class PlayerViewModel(
                         is ExtraLoad.Found -> loaded
                         is ExtraLoad.NotAvailable -> {
                             link = loaded.link
+                            errorReports.gaveUp()
                             _state.value = PlayerUiState.NotAvailable(loaded.link)
                             return@launch
                         }
@@ -535,6 +540,8 @@ class PlayerViewModel(
                     startPaused = paused,
                 )
             } catch (e: Exception) {
+                // A player that was left stopped nothing.
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 lastTechnicalError = e.message ?: e::class.java.simpleName
                 // Asked for the same again.
                 again = Again(quality = quality, atSec = atSec)
@@ -545,6 +552,7 @@ class PlayerViewModel(
                 errorReports.gaveUp()
                 PlayerUiState.Error(cause, details = status.takeIf { cause != StopCause.NoAnswer })
             }
+            errorReports.prepared()
         }
     }
 
@@ -789,6 +797,7 @@ class PlayerViewModel(
         before: PlayerUiState.Ready?,
         recovery: Recovery,
         positionSec: Long,
+        playWhenReady: Boolean,
     ) {
         val description = buildString {
             append(error.errorCodeName)
@@ -806,9 +815,10 @@ class PlayerViewModel(
                 put("quality", it.currentQuality)
                 streamMode(mode, it.playInfo)?.let { served -> put("mode", served) }
             }
-            putAll(decoderFacts(error))
         }
-        errorReports.error(error.errorCodeName, error.message, description, context, stepName(recovery))
+        errorReports.error(
+            error.errorCodeName, description, context, decoderFacts(error), stepName(recovery), playWhenReady,
+        )
     }
 
     /** A step of the recovery as a report lists it, with its try at the spot. */
@@ -987,7 +997,7 @@ class PlayerViewModel(
         val r = recovery.onStall(
             streamMode(mode, cur.playInfo), cur.currentQuality, positionMs, loading, bufferedAheadMs, shownQualities(cur.playInfo),
         )
-        if (r != Recovery.Wait) errorReports.step("stall_${stepName(r)}")
+        if (r != Recovery.Wait) errorReports.step("stall_${stepName(r)}", playing)
         carryOut(r, cur, positionMs, cause = "stall", playing = playing)
         return r
     }
@@ -1010,10 +1020,10 @@ class PlayerViewModel(
         }
         val steps = playerErrorSteps(error, reading, recovery)
         if (steps.fileReport) {
-            reportPlayerErrorBug(error, before, recovery, positionSec = positionMs / 1000L)
+            reportPlayerErrorBug(error, before, recovery, positionSec = positionMs / 1000L, playWhenReady)
         } else {
             // A token signed anew is no fault of its own.
-            errorReports.step(stepName(recovery))
+            errorReports.step(stepName(recovery), playWhenReady)
         }
         steps.stop?.let { reportPlaybackError(it.code, it.message, it.type, it.httpStatus, it.failedUrl, positionMs) }
         return steps.prepareInPlace
