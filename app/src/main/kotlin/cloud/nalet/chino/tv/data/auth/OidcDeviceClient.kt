@@ -112,12 +112,12 @@ class OidcDeviceClient(
      * caller tells a provider that refused from one that was not reached.
      *
      * Refused is the provider's word that the grant no longer holds, and
-     * nothing else ([refusesTheGrant]): a 401, or a 400 whose OAuth error is
+     * nothing else ([refusesTheGrant]): a 400 or a 401 whose OAuth error is
      * `invalid_grant`. Every other answer that carries no tokens is no answer
-     * (issue 22): a 5xx - a gateway answers 502, 503 or 504 while the
+     * (issues 22 and 92): a 5xx - a gateway answers 502, 503 or 504 while the
      * provider restarts -, a 408 or a 429, a success that is no token
-     * response, and any other status too, a 400 of another error among
-     * them. Those say nothing of the refresh token, which still holds once
+     * response, and any other status too, a 400 or a 401 of another error
+     * among them. Those say nothing of the refresh token, which still holds once
      * the provider answers again; a sign-out for them would cost the person
      * a new sign-in on the phone for an outage that passes by itself.
      */
@@ -160,14 +160,13 @@ class OidcDeviceClient(
     }
 
     /** Whether the token endpoint's answer [code] with [text] says the
-     *  refresh token no longer holds: a 401, or a 400 whose OAuth error is
-     *  `invalid_grant` (RFC 6749, section 5.2). A 400 without that error -
-     *  another error, or a page of something on the way - refuses nothing. */
-    private fun refusesTheGrant(code: Int, text: String): Boolean = when (code) {
-        401 -> true
-        400 -> runCatching { json.decodeFromString(OauthError.serializer(), text) }.getOrNull()?.error == "invalid_grant"
-        else -> false
-    }
+     *  refresh token no longer holds: the OAuth error `invalid_grant` (RFC
+     *  6749, section 5.2), with a 400 or a 401. Either without that error -
+     *  another error, `invalid_client` say, or a page of something on the
+     *  way - refuses nothing. */
+    private fun refusesTheGrant(code: Int, text: String): Boolean =
+        (code == 400 || code == 401) &&
+            runCatching { json.decodeFromString(OauthError.serializer(), text) }.getOrNull()?.error == "invalid_grant"
 
     suspend fun pollForTokens(auth: DeviceAuthorization): Tokens = withContext(Dispatchers.IO) {
         var interval = auth.interval.coerceAtLeast(1)
@@ -232,8 +231,8 @@ sealed interface Renewal {
     /** The provider gave fresh tokens. */
     data class Renewed(val tokens: Tokens) : Renewal
 
-    /** The provider answered that the refresh token no longer holds - a 401,
-     *  or a 400 `invalid_grant` -, and the sign-in lapsed. */
+    /** The provider answered that the refresh token no longer holds -
+     *  `invalid_grant`, with a 400 or a 401 -, and the sign-in lapsed. */
     data object Refused : Renewal
 
     /** No answer: the provider was not reached - an unknown host, no

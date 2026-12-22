@@ -33,8 +33,9 @@ import kotlin.concurrent.thread
  * lapsed is said only where it is the active account's. And a renewal the
  * provider gives no answer to (issue 18) lets no exception out and is no
  * lapse: the account stays signed in, and a later call renews. A server
- * error of the provider is no answer either (issue 22): only its refusal of
- * the grant - a 401, a 400 `invalid_grant` - is a lapse.
+ * error of the provider is no answer either (issue 22), nor is a 401 that
+ * says nothing of the grant (issue 92): only its refusal of the grant -
+ * `invalid_grant`, with a 400 or a 401 - is a lapse.
  */
 @RunWith(RobolectricTestRunner::class)
 class TokenManagerTest {
@@ -394,8 +395,8 @@ class TokenManagerTest {
     }
 
     @Test
-    fun `issue 22 a 400 with invalid_grant and a 401 still lead to sign-in`() {
-        for (refusal in listOf("400 Bad Request" to """{"error":"invalid_grant"}""", "401 Unauthorized" to """{"error":"invalid_client"}""")) {
+    fun `issue 92 invalid_grant leads to sign-in, with a 400 and with a 401`() {
+        for (refusal in listOf("400 Bad Request" to """{"error":"invalid_grant"}""", "401 Unauthorized" to """{"error":"invalid_grant"}""")) {
             lapses.clear()
             activeParentRunOut()
             val manager = manager()
@@ -405,6 +406,76 @@ class TokenManagerTest {
             assertNull(manager.forceRefreshBlocking())
             assertEquals(listOf("parent"), lapses.toList())
         }
+    }
+
+    /** 401s of the token endpoint that say nothing of the refresh token. */
+    private val saysNothingOfTheGrant = listOf(
+        "401 Unauthorized" to """{"error":"invalid_client"}""",
+        "401 Unauthorized" to """{"message":"invalid_grant"}""",
+        "401 Unauthorized" to "invalid_grant",
+        "401 Unauthorized" to gatewayPage,
+        "401 Unauthorized" to "",
+    )
+
+    @Test
+    fun `issue 92 a 401 that says nothing of the grant signs nobody out, the active account or another, and a later call renews`() {
+        // The parent's token ran out and the child is active; then the parent is.
+        parentRunOut()
+        for (active in listOf("child", "parent")) {
+            choose(active)
+            val manager = manager()
+            for (answer in saysNothingOfTheGrant) {
+                provider.answers = answer
+                val renewal = runBlocking { oidc().refresh("refresh-of-parent") }
+                assertTrue("401 ${answer.second} is no answer, not $renewal", renewal is Renewal.NoAnswer)
+                assertEquals("access-of-parent", manager.tokenOf("parent"))
+                assertTrue(runCatching { manager.forceRefreshOf("parent") }.exceptionOrNull() is java.io.IOException)
+                if (active == "parent") {
+                    assertEquals("access-of-parent", manager.validAccessTokenBlocking())
+                    assertTrue(runCatching { manager.forceRefreshBlocking() }.exceptionOrNull() is java.io.IOException)
+                }
+            }
+        }
+        assertParentSignedInAsBefore()
+        provider.answers = null
+        assertEquals("renewed-by-refresh-of-parent", manager().validAccessTokenBlocking())
+        assertEquals("renewed-by-refresh-of-parent", store.accountBlocking("parent")?.accessToken)
+        assertEquals(emptyList<String>(), lapses.toList())
+    }
+
+    @Test
+    fun `issue 92 a server error that names the grant is no answer`() {
+        activeParentRunOut()
+        provider.answers = "503 Service Unavailable" to """{"error":"invalid_grant"}"""
+        assertTrue(runBlocking { oidc().refresh("refresh-of-parent") } is Renewal.NoAnswer)
+    }
+
+    @Test
+    fun `issue 92 through the client the app builds, a 401 invalid_client of the provider ends as no connection and is not sent again by itself`() {
+        provider.stop()
+        provider = Provider(refused = emptySet(), apiRefuses = setOf("access-of-parent"))
+        signedIn("parent")
+        choose("parent")
+        val manager = manager()
+        val api = RetrofitFactory.create(
+            baseUrl = "${provider.base}/api/",
+            tokenProvider = manager::validAccessTokenBlocking,
+            forceRefresh = manager::forceRefreshBlocking,
+            accounts = manager,
+        ).create(ChinoApi::class.java)
+        val events = TelemetryBatch(sessionId = "session-1", events = emptyList())
+        provider.answers = saysNothingOfTheGrant.first()
+        // What the screen says of it: "Can't reach the server.", not "you're signed out".
+        val failure = runCatching { runBlocking { api.postTelemetry(events) } }.exceptionOrNull()
+        assertEquals(LoadFailure.Kind.Connection, failure?.let(::loadFailureOf)?.kind)
+        // One request to chino-api, and none sent again by itself.
+        assertEquals(1, provider.apiSeen.size)
+        assertParentSignedInAsBefore()
+        // The person tries again once the provider answers.
+        provider.answers = null
+        runBlocking { api.postTelemetry(events) }
+        assertEquals("/api/v1/play/events renewed-by-refresh-of-parent", provider.apiSeen.last())
+        assertEquals(emptyList<String>(), lapses.toList())
     }
 
     @Test
