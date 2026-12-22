@@ -482,12 +482,26 @@ class AppContainer internal constructor(
         okhttp3.OkHttpClient.Builder()
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
-            .addInterceptor(
-                okhttp3.logging.HttpLoggingInterceptor().apply {
-                    level = okhttp3.logging.HttpLoggingInterceptor.Level.BASIC
-                },
-            )
+            .addInterceptor(RetrofitFactory.playLogging())
             .build()
+    }
+
+    /** The app's installation id, kept in the files no backup takes. */
+    private val installationId = cloud.nalet.chino.tv.data.play.InstallationId { appCtx.noBackupFilesDir }
+
+    /** The play sessions of the players and of Zap. */
+    val playSessions: cloud.nalet.chino.tv.data.play.PlaySessions by lazy {
+        cloud.nalet.chino.tv.data.play.PlaySessions(
+            api = chinoApi,
+            scope = appScope,
+            device = {
+                cloud.nalet.chino.tv.data.play.PlayDevice(installationId.value(), cloud.nalet.chino.tv.data.play.tvName(appCtx), "tv")
+            },
+            client = "chino-androidtv ${BuildConfig.VERSION_NAME}",
+            server = { baseUrl },
+            kept = cloud.nalet.chino.tv.data.play.KeptSessionServerOnDevice(appCtx),
+            now = android.os.SystemClock::elapsedRealtime,
+        )
     }
 
     /**
@@ -540,11 +554,15 @@ class AppContainer internal constructor(
      * from an independent random first card). Fire-and-forget and failure-
      * tolerant — a cold home must never block on this. Once per account: the
      * card is handed to the prefetcher only while the account it was read for
-     * is still the active one.
+     * is still the active one. Left out where the server keeps play sessions
+     * ([cloud.nalet.chino.tv.data.play.PlaySessions.serverKeepsSessions]).
      */
     fun warmFirstZapCard() {
         followActiveAccount
         zapWarm.start { handOver ->
+            // A server that keeps play sessions is asked for no stream ahead
+            // of one: a Zap visit opens its own.
+            if (playSessions.serverKeepsSessions()) return@start
             val token = streamTokenManager.valid()
             if (token.isEmpty()) return@start
             val feed = cloud.nalet.chino.tv.ui.zap.ZapFeed(api = chinoApi)
