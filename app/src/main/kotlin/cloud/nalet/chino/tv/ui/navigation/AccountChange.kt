@@ -21,6 +21,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import cloud.nalet.chino.tv.data.auth.Account
 import cloud.nalet.chino.tv.data.auth.AccountStore
+import cloud.nalet.chino.tv.data.auth.RenewalPauses
 import cloud.nalet.chino.tv.ui.auth.AccountPickerScreen
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
 import cloud.nalet.chino.tv.ui.theme.Toast
@@ -120,7 +121,8 @@ internal fun StartOverOnAccountChange(nav: NavHostController, now: AccountStore.
  * said in the toast "Account deleted", over the screen the app started over
  * on: who's watching, or sign-in. A press of OK belongs to the screen it went
  * down on: on a screen it opened, its repeats and its release do nothing
- * ([OkPress]).
+ * ([OkPress]). And what a press asks for is asked of the sign-in service at
+ * once, whatever pause runs between renewals ([RenewalPauses]).
  */
 @Composable
 internal fun AccountNavHost(
@@ -139,7 +141,12 @@ internal fun AccountNavHost(
         deleted.collect { toast = ACCOUNT_DELETED_TOAST }
     }
     val okPress = remember { OkPress() }
-    Box(modifier = Modifier.fillMaxSize().onPreviewKeyEvent { okPress.drops(it, nav.currentBackStackEntry?.id) }) {
+    val keys = Modifier.onPreviewKeyEvent {
+        // A press never waits out a pause between sign-in renewals.
+        if (okPress.presses(it)) RenewalPauses.personPressed()
+        okPress.drops(it, nav.currentBackStackEntry?.id)
+    }
+    Box(modifier = Modifier.fillMaxSize().then(keys)) {
         // The screens fill the TV; the toast lies over them.
         NavHost(navController = nav, startDestination = startDestination, modifier = Modifier.fillMaxSize()) {
             composable(Routes.PICKER) { ShellScreen { WhoIsWatching(nav, accountStore, forgetAccount) } }

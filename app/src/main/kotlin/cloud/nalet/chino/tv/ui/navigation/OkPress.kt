@@ -23,6 +23,13 @@ internal class OkPress {
         )
     }
 
+    /** Whether [e] is the person pressing OK: it going down, or being let go -
+     *  a control acts at the one or the other. The repeats of a held one are
+     *  none. */
+    fun presses(e: KeyEvent): Boolean =
+        e.nativeKeyEvent.keyCode in OK_KEYS &&
+            (e.type == KeyEventType.KeyUp || e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0)
+
     // The screen the press went down on, while it is held.
     private var downOn: Any? = null
     private var held = false

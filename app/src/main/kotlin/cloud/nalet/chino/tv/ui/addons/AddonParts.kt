@@ -100,6 +100,7 @@ import cloud.nalet.chino.tv.data.addons.StatusState
 import cloud.nalet.chino.tv.data.addons.TRY_AGAIN
 import cloud.nalet.chino.tv.data.addons.Tone
 import cloud.nalet.chino.tv.data.addons.failedReason
+import cloud.nalet.chino.tv.data.auth.RenewalPauses
 import cloud.nalet.chino.tv.ui.library.EmptyMetaLine
 import cloud.nalet.chino.tv.ui.theme.ArtworkPlaceholder
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
@@ -694,7 +695,12 @@ fun AddonFailedSaying(
             modifier = Modifier.widthIn(max = 480.dp).padding(top = 8.dp),
         )
         Spacer(Modifier.height(20.dp))
-        ChinoButton(onClick = onRetry, modifier = Modifier.focusRequester(retry)) {
+        // The press said here too: a screen reader presses without a key.
+        val again = {
+            RenewalPauses.personPressed()
+            onRetry()
+        }
+        ChinoButton(onClick = again, modifier = Modifier.focusRequester(retry)) {
             Text(TRY_AGAIN)
         }
     }

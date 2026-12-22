@@ -23,6 +23,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.api.LoadFailure
+import cloud.nalet.chino.tv.data.auth.RenewalPauses
 
 /** Goes to sign-in for the account chosen: the NavHost's. */
 val LocalSignIn = staticCompositionLocalOf<() -> Unit> { {} }
@@ -147,7 +148,11 @@ private fun ErrorScreen(
             }
             Spacer(Modifier.height(4.dp))
             ChinoButton(
-                onClick = onAction,
+                // Said here too: a screen reader presses without a key.
+                onClick = {
+                    RenewalPauses.personPressed()
+                    onAction()
+                },
                 modifier = Modifier.focusRequester(first),
                 container = MaterialTheme.colorScheme.primary,
                 content = MaterialTheme.colorScheme.onPrimary,
