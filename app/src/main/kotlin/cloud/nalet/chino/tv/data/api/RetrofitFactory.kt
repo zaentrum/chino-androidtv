@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.data.api
 
+import cloud.nalet.chino.tv.data.play.redactAddresses
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
@@ -79,6 +80,13 @@ object RetrofitFactory {
         override fun deleted(accountId: String) {}
     }
 
+    /** The request and answer lines in logcat, of this client and the
+     *  players': no pass and no session id in them ([redactAddresses]). */
+    internal fun playLogging(
+        out: HttpLoggingInterceptor.Logger = HttpLoggingInterceptor.Logger.DEFAULT,
+    ): HttpLoggingInterceptor =
+        HttpLoggingInterceptor { out.log(redactAddresses(it)) }.apply { level = HttpLoggingInterceptor.Level.BASIC }
+
     /** The client every chino-api call goes through: the bearer on every
      *  request - of the account it carries ([accounts]), else the active
      *  account's - one refresh-and-retry on a 401, and [onRefusedAfterRefresh]
@@ -94,9 +102,7 @@ object RetrofitFactory {
         onRefusedAfterRefresh: () -> Unit = {},
         onAccountDeleted: (bearer: String) -> Unit = {},
     ): OkHttpClient.Builder {
-        val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        }
+        val logging = playLogging()
         return OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)

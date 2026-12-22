@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.feedback
 
+import cloud.nalet.chino.tv.data.play.redactAddresses
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -96,12 +97,13 @@ class FilePendingReportStore(
         }
     }
 
-    /** [report] with every server it names replaced: what goes to disk and
-     *  what goes out. Text that could not be cleaned is left out, never kept
-     *  as it was. Throws nothing. */
+    /** [report] with every server it names replaced, and no pass and no
+     *  session id of an address left in it ([redactAddresses]): what goes to
+     *  disk and what goes out. Text that could not be cleaned is left out,
+     *  never kept as it was. Throws nothing. */
     fun scrubbed(report: PendingReport): PendingReport {
         val known = runCatching(hosts).getOrDefault(emptyList())
-        fun clean(text: String): String? = runCatching { scrub(text, known) }.getOrNull()
+        fun clean(text: String): String? = runCatching { redactAddresses(scrub(text, known)) }.getOrNull()
         return report.copy(
             title = report.title?.let(::clean),
             // The server takes no report without one.
