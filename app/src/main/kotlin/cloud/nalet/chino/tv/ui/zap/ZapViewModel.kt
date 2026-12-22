@@ -8,6 +8,8 @@ import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.CodecCaps
 import cloud.nalet.chino.tv.data.UserFlagsRepository
 import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
+import cloud.nalet.chino.tv.ui.player.signsAnew
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.OpenedFor
 import cloud.nalet.chino.tv.data.api.RequestAccount
@@ -158,6 +160,9 @@ class ZapViewModel(
     private var reloadedAt: Long? = null
     private var refusal: Job? = null
 
+    /** When ([now]) the visit's pass was last refused and renewed. */
+    private var renewedAt: Long? = null
+
     init {
         // What is fetched ahead is asked with the visit's pass.
         prefetcher?.sign = ::signedAhead
@@ -299,7 +304,21 @@ class ZapViewModel(
             onLinkRefused()
             return true
         }
-        return false
+        return passRefused(error)
+    }
+
+    /** A 401 on the visit's pass: another session is opened and the card
+     *  loads in it - once; refused again, it is a card that does not play. */
+    private fun passRefused(error: PlaybackException): Boolean {
+        val status = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        val session = play ?: return false
+        if (status != 401 || session.pass() == null || !signsAnew(renewedAt?.let { now() - it })) return false
+        renewedAt = now()
+        viewModelScope.launch {
+            val state = session.renew()
+            if (state is SessionState.Open || state == SessionState.None) _reloads.value += 1
+        }
+        return true
     }
 
     /** A link of the player's was refused as its session's end: asks the

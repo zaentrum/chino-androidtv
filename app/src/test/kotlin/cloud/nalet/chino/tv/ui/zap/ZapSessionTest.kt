@@ -180,6 +180,18 @@ class ZapSessionTest {
     }
 
     @Test
+    fun `a refused pass is renewed once, then the card is dead`() {
+        val zap = zap()
+        zap.card()
+        assertEquals(true, zap.refused(playerError(401)))
+        until("the reload") { zap.reloads.value == 1 }
+        assertEquals(2, server.opens.size)
+        assertFalse(zap.refused(playerError(401)))
+        settle()
+        assertEquals(2, server.opens.size)
+    }
+
+    @Test
     fun `the session ends as Zap is closed`() {
         zap().card()
         store.clear()
