@@ -39,7 +39,7 @@ class PendingReportFile(val name: String, val content: String)
  *  field's name need not be there. */
 private val QUOTED_ANSWER = Regex("""(JSON input: ).*?(?=\n\s*at |\z)""", RegexOption.DOT_MATCHES_ALL)
 
-private fun withoutQuotedAnswers(text: String): String = text.replace(QUOTED_ANSWER) { it.groupValues[1] + "…" }
+internal fun withoutQuotedAnswers(text: String): String = text.replace(QUOTED_ANSWER) { it.groupValues[1] + "…" }
 
 /**
  * Report queue backed by `<filesDir>/bug_reports/`, a file per report, each

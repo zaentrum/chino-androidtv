@@ -9,6 +9,7 @@ import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.TelemetryBatch
 import cloud.nalet.chino.tv.data.api.TelemetryEvent
+import cloud.nalet.chino.tv.feedback.withoutQuotedAnswers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -89,7 +90,7 @@ class Telemetry(
             // user even when they switch between devices, and across
             // multiple profiles on a shared TV.
             accountIdSnapshot?.let { put("account_id", it) }
-            putAll(extra)
+            putAll(cleaned(extra))
         }
         scope.launch {
             runCatching {
@@ -111,6 +112,12 @@ class Telemetry(
             }
         }
     }
+
+    /** What a sender says, as an event carries it: without an answer the JSON
+     *  decoder's words quote ([withoutQuotedAnswers]). Here, where every event
+     *  is put together, so that no sender has to think of it. */
+    private fun cleaned(said: Map<String, String>): Map<String, String> =
+        said.mapValues { withoutQuotedAnswers(it.value) }
 
     /** A [queue]d event and the account it goes out under. */
     private class Queued(val event: TelemetryEvent, val account: suspend () -> RequestAccount?)
@@ -134,7 +141,7 @@ class Telemetry(
             ts = System.currentTimeMillis(),
             kind = kind,
             itemId = itemId,
-            payload = payload + ("client" to TELEMETRY_CLIENT),
+            payload = cleaned(payload) + ("client" to TELEMETRY_CLIENT),
         )
         if (queued.add(Queued(event, account))) {
             scope.launch {
