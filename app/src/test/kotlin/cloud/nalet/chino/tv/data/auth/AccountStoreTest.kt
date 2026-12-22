@@ -54,7 +54,7 @@ class AccountStoreTest {
             store.setActive("parent")
             store.addOrUpdate(account("guest"))
         }
-        store.updateTokensForBlocking("parent", Tokens(accessToken = "renewed", refreshToken = null, expiresAtEpochMillis = 1))
+        store.updateTokensForBlocking("parent", Tokens(accessToken = "renewed", refreshToken = null, expiresAtEpochMillis = 1), replacing = "refresh-of-parent")
         assertEquals(first, store.activeChoiceBlocking())
     }
 
@@ -75,7 +75,7 @@ class AccountStoreTest {
         signedIn("parent", "child")
         runBlocking { store.setActive("child") }
         assertEquals(store.activeChoiceBlocking().changes, store.activeChangesNow())
-        store.updateTokensForBlocking("child", Tokens(accessToken = "renewed", refreshToken = null, expiresAtEpochMillis = 1))
+        store.updateTokensForBlocking("child", Tokens(accessToken = "renewed", refreshToken = null, expiresAtEpochMillis = 1), replacing = "refresh-of-child")
         assertEquals(store.activeChoiceBlocking().changes, store.activeChangesNow())
     }
 
@@ -108,6 +108,7 @@ class AccountStoreTest {
                 store.updateTokensForBlocking(
                     "parent",
                     Tokens(accessToken = "renewed-$i", refreshToken = null, expiresAtEpochMillis = Long.MAX_VALUE),
+                    replacing = "refresh-of-parent",
                 )
             }
         }

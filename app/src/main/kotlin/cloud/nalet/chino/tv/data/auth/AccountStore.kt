@@ -164,20 +164,24 @@ class AccountStore internal constructor(
      *  important to scope by accountId rather than "active" because the
      *  user could have switched accounts in the picker mid-refresh, and a
      *  blind "write to active" would corrupt the new account's tokens with
-     *  the old account's refreshed values. */
-    fun updateTokensForBlocking(accountId: String, tokens: Tokens) {
+     *  the old account's refreshed values.
+     *
+     *  Only where the account still holds [replacing], the refresh token the
+     *  renewal was made with: after a sign-in made meanwhile, that one's
+     *  tokens stay. The account as it is then; null where it is no longer on
+     *  this device. */
+    fun updateTokensForBlocking(accountId: String, tokens: Tokens, replacing: String): Account? {
         synchronized(lock) {
             val blob = read()
-            val updated = blob.accounts.map {
-                if (it.id == accountId) {
-                    it.copy(
-                        accessToken = tokens.accessToken,
-                        refreshToken = tokens.refreshToken ?: it.refreshToken,
-                        expiresAtEpochMillis = tokens.expiresAtEpochMillis,
-                    )
-                } else it
-            }
-            write(blob, blob.copy(accounts = updated))
+            val account = blob.accounts.firstOrNull { it.id == accountId } ?: return null
+            if (account.refreshToken != replacing) return account
+            val renewed = account.copy(
+                accessToken = tokens.accessToken,
+                refreshToken = tokens.refreshToken ?: account.refreshToken,
+                expiresAtEpochMillis = tokens.expiresAtEpochMillis,
+            )
+            write(blob, blob.copy(accounts = blob.accounts.map { if (it.id == accountId) renewed else it }))
+            return renewed
         }
     }
 

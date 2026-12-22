@@ -132,11 +132,14 @@ class TokenManager(
             is Renewal.NoAnswer -> noAnswer(renewal)
         }
 
-    /** The renewed tokens kept for [account]: its fresh access token. */
-    private fun kept(account: Account, renewal: Renewal.Renewed): String {
-        accounts.updateTokensForBlocking(account.id, renewal.tokens)
-        return renewal.tokens.accessToken
-    }
+    /** The renewed tokens kept for [account]: the access token the account has
+     *  then. That is the renewal's - or, where the person signed in again while
+     *  it was under way, that sign-in's, which the renewal does not replace;
+     *  null where the account has left the device. */
+    private fun kept(account: Account, renewal: Renewal.Renewed): String? =
+        // What was renewed with: none of the callers renews without one.
+        accounts.updateTokensForBlocking(account.id, renewal.tokens, replacing = account.refreshToken.orEmpty())
+            ?.accessToken
 
     /** What ends a request that a 401 was answered to where the renewal got
      *  no answer: the renewal's own failure, which the HTTP client takes as

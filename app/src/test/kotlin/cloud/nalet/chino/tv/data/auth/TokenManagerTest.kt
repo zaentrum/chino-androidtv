@@ -59,6 +59,10 @@ class TokenManagerTest {
         /** What the token endpoint answers, whatever it is asked: a status
          *  line and a body; null: it renews, or refuses the [refused]. */
         @Volatile var answers: Pair<String, String>? = null
+
+        /** Run as a renewal has arrived, before it is answered: what happens
+         *  on the TV while a renewal is under way. */
+        @Volatile var underWay: () -> Unit = {}
         private val socket = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         private val thread = thread(isDaemon = true) {
             while (!socket.isClosed) {
@@ -79,6 +83,7 @@ class TokenManagerTest {
                         }
                     }
                     val form = CharArray(length).also { var read = 0; while (read < length) read += reader.read(it, read, length - read) }
+                    if (path == "/token") underWay()
                     if (path == "/token" && silent) return@use
                     val answer = answers
                     val (status, body) = if (path == "/token" && answersAPage) {
@@ -541,5 +546,44 @@ class TokenManagerTest {
         assertEquals("/api/v1/play/events renewed-by-refresh-of-parent", provider.apiSeen.last())
         assertEquals("renewed-by-refresh-of-parent", store.accountBlocking("parent")?.accessToken)
         assertEquals(emptyList<String>(), lapses.toList())
+    }
+
+    /** Each way a renewal is asked for, the parent's: what its caller gets. */
+    private val renewalsOfTheParent: List<Pair<String, (TokenManager) -> String?>> = listOf(
+        "the request's token" to { it.validAccessTokenBlocking() },
+        "the token after a 401" to { it.forceRefreshBlocking() },
+        "the account's token" to { it.tokenOf("parent") },
+        "the account's token after a 401" to { it.forceRefreshOf("parent") },
+    )
+
+    private val newSignIn = Account(
+        id = "parent", displayName = "parent", email = "", accessToken = "access-of-the-new-sign-in",
+        refreshToken = "refresh-of-the-new-sign-in", expiresAtEpochMillis = Long.MAX_VALUE, lastUsedAt = 0,
+    )
+
+    @Test
+    fun `issue 97 a renewal that ends after the person signed in again leaves that sign-in, and its token is what the caller gets`() {
+        for ((what, renewed) in renewalsOfTheParent) {
+            runBlocking { store.remove("parent") }
+            activeParentRunOut()
+            provider.underWay = { runBlocking { store.addOrUpdate(newSignIn, setActive = true) } }
+            assertEquals(what, "access-of-the-new-sign-in", renewed(manager()))
+            val parent = store.accountBlocking("parent")
+            assertEquals(what, "access-of-the-new-sign-in", parent?.accessToken)
+            assertEquals(what, "refresh-of-the-new-sign-in", parent?.refreshToken)
+            assertEquals(what, Long.MAX_VALUE, parent?.expiresAtEpochMillis)
+        }
+        assertEquals(renewalsOfTheParent.size, provider.renewals.size)
+        assertEquals(emptyList<String>(), lapses.toList())
+    }
+
+    @Test
+    fun `issue 97 a renewal that ends after the account was removed gives no token and brings nothing back`() {
+        for ((what, renewed) in renewalsOfTheParent) {
+            activeParentRunOut()
+            provider.underWay = { runBlocking { store.remove("parent") } }
+            assertNull(what, renewed(manager()))
+            assertNull(what, store.accountBlocking("parent"))
+        }
     }
 }
