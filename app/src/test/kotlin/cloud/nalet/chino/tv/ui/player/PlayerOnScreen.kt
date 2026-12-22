@@ -29,6 +29,7 @@ import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.FeedbackResponse
 import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.ProgressBody
 import cloud.nalet.chino.tv.data.api.ProgressResponse
@@ -126,6 +127,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                 defaultQuality = "high",
             )
             "postTelemetry" -> Unit
+            "submitFeedbackParts" -> FeedbackResponse(id = 12)
             "hashCode" -> 0
             "equals" -> false
             "toString" -> "the server"

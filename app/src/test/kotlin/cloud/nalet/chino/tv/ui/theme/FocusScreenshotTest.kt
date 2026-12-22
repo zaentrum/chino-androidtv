@@ -57,6 +57,9 @@ import cloud.nalet.chino.tv.ui.player.SpeedPanel
 import cloud.nalet.chino.tv.ui.player.SubtitlePanel
 import cloud.nalet.chino.tv.ui.player.SubtitleTrackInfo
 import cloud.nalet.chino.tv.ui.player.subtitleMenu
+import cloud.nalet.chino.tv.ui.player.PlayerStopScreen
+import cloud.nalet.chino.tv.ui.player.StopCause
+import cloud.nalet.chino.tv.ui.settings.BugReportState
 import cloud.nalet.chino.tv.ui.settings.LanguageMenu
 import cloud.nalet.chino.tv.ui.settings.LanguageSettingRow
 import cloud.nalet.chino.tv.ui.settings.Section
@@ -292,6 +295,12 @@ class FocusScreenshotTest {
     @Test fun signedOutFocused() = shot("signed_out_focused") {
         LibraryError(focusFirst = true, failure = LoadFailure(LoadFailure.Kind.SignedOut, "HTTP 401 Unauthorized"))
     }
+
+    // A play that stopped: try again, focused, with back beside it and the
+    // report under the details; and one that trying again can't help, where
+    // back is the one way on.
+    @Test fun playerStopFocused() = shot("player_stop_focused") { PlayerStop(StopCause.SignInRefused, "HTTP 401") }
+    @Test fun playerStopRemovedFocused() = shot("player_stop_removed_focused") { PlayerStop(StopCause.Removed, "HTTP 404") }
 
     /**
      * Renders [content] in the theme on the page background, moves the
@@ -573,6 +582,18 @@ class FocusScreenshotTest {
                 onBack = {},
             )
         }
+    }
+
+    @Composable
+    private fun PlayerStop(cause: StopCause, details: String) {
+        PlayerStopScreen(
+            cause = cause,
+            details = details,
+            onTryAgain = {},
+            onBack = {},
+            report = BugReportState.Idle,
+            onReport = {},
+        )
     }
 
     @Composable

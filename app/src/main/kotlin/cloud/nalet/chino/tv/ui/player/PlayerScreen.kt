@@ -8,7 +8,6 @@ import cloud.nalet.chino.tv.ui.theme.ChinoFocus
 import cloud.nalet.chino.tv.ui.theme.ChinoButton
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
-import cloud.nalet.chino.tv.ui.theme.ChinoError
 import cloud.nalet.chino.tv.ui.theme.ChinoMuted
 import cloud.nalet.chino.tv.ui.theme.ChinoSurface
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -16,6 +15,7 @@ import cloud.nalet.chino.tv.ui.theme.ChinoText
 import cloud.nalet.chino.tv.ui.theme.ChoiceNote
 import cloud.nalet.chino.tv.ui.theme.ChoiceRow
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
@@ -97,7 +97,6 @@ import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.KeyEventBus
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.model.Trailer
-import cloud.nalet.chino.tv.ui.settings.BugReportState
 import cloud.nalet.chino.tv.ui.trailer.launchTrailerLink
 import cloud.nalet.chino.tv.ui.trailer.trailerLinkLabel
 import com.composables.icons.lucide.ChevronDown
@@ -158,8 +157,12 @@ fun PlayerScreen(
         is PlayerUiState.Error -> {
             val report by viewModel.errorReport.collectAsState()
             val reportsTaken by viewModel.reportsTaken.collectAsState()
-            TerminalErrorScreen(
-                message = s.message,
+            val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            PlayerStopScreen(
+                cause = s.cause,
+                details = s.details,
+                onTryAgain = viewModel::tryAgain,
+                onBack = { dispatcher?.onBackPressed() },
                 report = report,
                 onReport = viewModel::fileTerminalErrorBug.takeIf { reportsTaken },
             )
@@ -204,76 +207,6 @@ private fun NotAvailableScreen(link: Trailer?, onOpenLink: (Trailer) -> Unit) {
                 androidx.tv.material3.Icon(Lucide.Youtube, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(text = trailerLinkLabel(link))
-            }
-        }
-    }
-}
-
-/**
- * Terminal playback failure — shown only after recovery has given up
- * (the on-the-fly ladder or a packaged title's retries spent / manifest
- * missing) and PlayerViewModel
- * flipped to [PlayerUiState.Error]. The retry/recovery logic is untouched;
- * this only ADDS chino-web's "Report a bug" affordance from PlayerPage's
- * fatal overlay: a focusable "Report this problem" row that files directly
- * via BugReporter.reportManual (title "Playback failed", description = the
- * technical error string the auto report shipped) and confirms inline with
- * "Filed bug #N". BACK keeps exiting the player exactly as before — no
- * BackHandler here.
- */
-@Composable
-private fun TerminalErrorScreen(
-    message: String,
-    report: BugReportState,
-    /** Sends a report; null where the server takes none, and nothing offers
-     *  to send one. */
-    onReport: (() -> Unit)?,
-) {
-    val reportRow = remember { FocusRequester() }
-    // Park focus on the report row — it's the only focusable on this screen,
-    // so without this the first CENTER press would land in a void (same
-    // BRAVIA last-focused-view trap the chrome's play/pause parking covers).
-    LaunchedEffect(onReport != null) { if (onReport != null) runCatching { reportRow.requestFocus() } }
-    Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(text = message, color = MaterialTheme.colorScheme.error)
-            when (report) {
-                // Mirrors the Settings ReportProblemDialog confirmation
-                // wording so the two manual surfaces read identically.
-                is BugReportState.Filed -> {
-                    Text(
-                        text = if (report.duplicate) "Added to existing bug #${report.id}"
-                        else "Filed bug #${report.id}",
-                        color = ChinoFg,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = cloud.nalet.chino.tv.ui.settings.REPORT_SENT,
-                        color = ChinoMuted,
-                        fontSize = 13.sp,
-                    )
-                }
-                else -> if (onReport != null) {
-                    if (report is BugReportState.Failed) {
-                        Text(text = report.message, color = ChinoError, fontSize = 13.sp)
-                    }
-                    ChinoButton(
-                        // Swallow repeat presses while a submit is in flight.
-                        onClick = { if (report !is BugReportState.Sending) onReport() },
-                        modifier = Modifier.focusRequester(reportRow),
-                    ) {
-                        Text(
-                            if (report is BugReportState.Sending) "sending the report…"
-                            else "report this problem",
-                        )
-                    }
-                }
             }
         }
     }

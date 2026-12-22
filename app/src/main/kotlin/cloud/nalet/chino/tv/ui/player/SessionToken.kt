@@ -29,11 +29,6 @@ fun sessionLifeMs(durationMs: Long?, startMs: Long): Long {
  *  taken either, rather than that another pause outlived it. */
 const val SIGN_ANEW_WINDOW_MS = 10L * 60 * 1000
 
-/** The sentence a play stops with where the server refuses a token just
- *  signed anew (chapter 17 of the specification: a sign-in refused right
- *  after it was made). */
-const val TOKEN_NOT_ACCEPTED = "The server didn't accept your sign-in."
-
 /**
  * What a 401 on the media is: a token the server no longer takes - signed
  * anew, the play rebuilt where it stands - or, where the links were signed

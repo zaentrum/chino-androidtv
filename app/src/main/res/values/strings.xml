@@ -34,4 +34,10 @@
     <string name="signed_out_title">you\'re signed out</string>
     <string name="signed_out_body">Sign in again to keep watching.</string>
     <string name="signed_out_action">sign in</string>
+
+    <!-- A play that stopped for good (PlayerStop), with the sentences above and its own. -->
+    <string name="player_stop_title">couldn\'t play this title</string>
+    <string name="player_stop_what">this title</string>
+    <string name="player_stop_sign_in">The server didn\'t accept your sign-in.</string>
+    <string name="player_stop_stopped">The stream stopped before it was done.</string>
 </resources>

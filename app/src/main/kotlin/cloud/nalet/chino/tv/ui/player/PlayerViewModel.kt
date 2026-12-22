@@ -95,7 +95,12 @@ sealed interface PlayerUiState {
          *  while the viewer had paused. Play goes on from there. */
         val startPaused: Boolean = false,
     ) : PlayerUiState
-    data class Error(val message: String) : PlayerUiState
+
+    /** The play stopped for good: why, and what separates the cases for the
+     *  people who fix things ([details]: the answer's status, the engine's
+     *  code; null where nothing answered). [PlayerViewModel.tryAgain] starts
+     *  it once more. */
+    data class Error(val cause: StopCause, val details: String? = null) : PlayerUiState
 
     /** An extra that is not there to play: its title or the extra is gone,
      *  the viewer's rating cap hides the title, or the master answered 404.
@@ -520,9 +525,36 @@ class PlayerViewModel(
                     startPaused = paused,
                 )
             } catch (e: Exception) {
-                PlayerUiState.Error(e.message ?: e::class.java.simpleName)
+                lastTechnicalError = e.message ?: e::class.java.simpleName
+                // Asked for the same again.
+                again = Again(quality = quality, atSec = atSec)
+                val cause = stopCauseOf(e)
+                PlayerUiState.Error(cause, details = lastTechnicalError.takeIf { cause != StopCause.NoAnswer })
             }
         }
+    }
+
+    /** What "try again" on the stop prepares: the q and the second the play
+     *  stopped at - null, as in [prepare], where it had not begun - and the
+     *  token the server refused, where that stopped it. */
+    private data class Again(val quality: String? = null, val atSec: Int? = null, val refusedToken: String? = null)
+
+    private var again = Again()
+
+    /**
+     * "try again" on the stop: the title is prepared once more, where it
+     * stopped and at its quality, and plays. What was tried before counts no
+     * more, and a report sent of the last stop is not one of the next.
+     * Nothing where the play has not stopped, or where it can't help
+     * ([StopCause.canTryAgain]).
+     */
+    fun tryAgain() {
+        val stop = _state.value as? PlayerUiState.Error ?: return
+        if (!stop.cause.canTryAgain) return
+        recovery = PlaybackRecovery()
+        lastTechnicalError = null
+        _errorReport.value = BugReportState.Idle
+        prepare(quality = again.quality, atSec = again.atSec, refusedToken = again.refusedToken)
     }
 
     /**
@@ -675,7 +707,9 @@ class PlayerViewModel(
      * Promotes a runtime ExoPlayer / HLS error to the Ready→Error transition
      * so PlayerScreen can render a recovery message instead of leaving the
      * surface black + frozen. Called from the Player.Listener.onPlayerError
-     * path in PlayerScreen; idempotent on already-Error state.
+     * path in PlayerScreen; idempotent on already-Error state. [positionMs]
+     * is where the play stopped, and where [tryAgain] starts it; null: where
+     * it was started.
      */
     fun reportPlaybackError(
         code: String,
@@ -683,6 +717,7 @@ class PlayerViewModel(
         type: String? = null,
         httpStatus: Int? = null,
         failedUrl: String? = null,
+        positionMs: Long? = null,
     ) {
         val extra = buildMap<String, String> {
             put("code", code)
@@ -695,26 +730,27 @@ class PlayerViewModel(
         // The player gives up: a stall it was in ends there.
         quality?.stop("error")
         if (_state.value !is PlayerUiState.Error && _state.value !is PlayerUiState.NotAvailable) {
-            // A 404 on the manifest means chino-stream has no playable asset for
-            // this item — show a plain-language message instead of the engine
-            // error code. Everything else keeps the diagnostic code.
-            val manifestMissing = httpStatus == 404 && (failedUrl?.contains(".m3u8") == true)
+            // The title's own playlist gone (404) is a title that isn't there;
+            // a 401 that ends the play is on a token just signed anew
+            // (recoverFromError): the server doesn't take the sign-in.
+            val cause = stopCauseOf(code, httpStatus, failedUrl)
             // An extra's: gone, or under the viewer's rating cap — not
             // available, as when its detail no longer names it.
-            if (manifestMissing && mode is PlayMode.Extra) {
+            if (cause == StopCause.Removed && mode is PlayMode.Extra) {
                 _state.value = PlayerUiState.NotAvailable(link)
                 return
             }
-            val userMessage = if (manifestMissing) {
-                "This title isn't available to stream yet."
-            } else if (httpStatus == 401) {
-                // A 401 that ends the play is on a token just signed anew
-                // (recoverFromError): the server doesn't take the sign-in.
-                TOKEN_NOT_ACCEPTED
-            } else {
-                "Playback failed: $code${message?.let { " — $it" } ?: ""}"
+            (_state.value as? PlayerUiState.Ready)?.let { cur ->
+                again = Again(
+                    quality = cur.currentQuality,
+                    atSec = positionMs?.let { (it / 1000L).toInt() } ?: cur.resumePositionSec,
+                    refusedToken = cur.streamToken.takeIf { httpStatus == 401 && it.isNotEmpty() },
+                )
             }
-            _state.value = PlayerUiState.Error(userMessage)
+            _state.value = PlayerUiState.Error(
+                cause,
+                details = httpStatus?.let { "HTTP $it" } ?: code.takeIf { cause != StopCause.NoAnswer },
+            )
         }
     }
 
@@ -744,7 +780,7 @@ class PlayerViewModel(
             append('\n')
             append(stack)
         }.take(8 * 1024)
-        // Stash for the terminal error UI's manual "Report this problem" row.
+        // Stash for the stop's manual "report this problem".
         // This fires on EVERY onPlayerError, so by the time recovery gives up
         // and the Error screen renders, it holds the last fatal error.
         lastTechnicalError = description
@@ -766,8 +802,8 @@ class PlayerViewModel(
      * the user-visible counterpart of [reportPlayerErrorBug]'s silent auto
      * report (web parity: PlayerPage's "Report a bug" button on the fatal
      * overlay). Files directly through BugReporter.reportManual with the same
-     * technical string the auto report shipped (falling back to the on-screen
-     * message for prepare-time failures that never hit onPlayerError) and
+     * technical string the auto report shipped (a failed prepare's own, which
+     * never hit onPlayerError; else the stop's details or its cause) and
      * maps the outcome onto [errorReport] exactly like the Settings picker,
      * so the error screen can show the inline "Filed bug #N" / failure line.
      * Recovery logic is untouched — this only runs once the state is already
@@ -775,13 +811,12 @@ class PlayerViewModel(
      */
     fun fileTerminalErrorBug() {
         if (_errorReport.value is BugReportState.Sending) return
-        val description = lastTechnicalError
-            ?: (state.value as? PlayerUiState.Error)?.message
-            ?: return
+        val stop = state.value as? PlayerUiState.Error ?: return
+        val description = lastTechnicalError ?: stop.details ?: stop.cause.name
         if (requests.telemetry) telemetry.event("bug_report_manual", extra = mapOf("screen" to "player"))
         _errorReport.value = BugReportState.Sending
         viewModelScope.launch {
-            _errorReport.value = try {
+            val outcome = try {
                 val resp = bugReporter.reportManual(
                     title = "Playback failed",
                     description = description,
@@ -797,6 +832,9 @@ class PlayerViewModel(
                     },
                 )
             }
+            // Said on the stop it is of: after a try again it is not the
+            // next one's.
+            if (_state.value === stop) _errorReport.value = outcome
         }
     }
 
@@ -877,8 +915,9 @@ class PlayerViewModel(
     }
 
     /** What has been tried about trouble at the current spot of the title —
-     *  kept across the reloads it starts (see [PlaybackRecovery]). */
-    private val recovery = PlaybackRecovery()
+     *  kept across the reloads it starts (see [PlaybackRecovery]), until the
+     *  viewer tries again. */
+    private var recovery = PlaybackRecovery()
 
     /** When ([clock]) the links of this play were last signed anew; null
      *  while they never were. */
@@ -950,7 +989,7 @@ class PlayerViewModel(
                 positionSec = positionMs / 1000L,
             )
         }
-        steps.stop?.let { reportPlaybackError(it.code, it.message, it.type, it.httpStatus, it.failedUrl) }
+        steps.stop?.let { reportPlaybackError(it.code, it.message, it.type, it.httpStatus, it.failedUrl, positionMs) }
         return steps.prepareInPlace
     }
 

@@ -194,7 +194,7 @@ class StreamTokenRefusedTest {
         // screen ends it.
         assertEquals(Recovery.GiveUp, vm.recoverFromError(positionMs = 61_000, httpStatus = 401, playing = true))
         vm.reportPlaybackError(code = "ERROR_CODE_IO_BAD_HTTP_STATUS", message = "Response code: 401", httpStatus = 401)
-        assertEquals(PlayerUiState.Error("The server didn't accept your sign-in."), vm.state.value)
+        assertEquals(PlayerUiState.Error(StopCause.SignInRefused, details = "HTTP 401"), vm.state.value)
     }
 
     @Test
@@ -312,7 +312,7 @@ class StreamTokenRefusedTest {
         ready(vm, after = first)
         elapsed += 30_000
         assertFalse(vm.onPlayerError(playerError(401), positionMs = 61_000, playWhenReady = true))
-        assertEquals(PlayerUiState.Error("The server didn't accept your sign-in."), vm.state.value)
+        assertEquals(PlayerUiState.Error(StopCause.SignInRefused, details = "HTTP 401"), vm.state.value)
     }
 
     @Test
