@@ -583,7 +583,9 @@ fun DetailTemplate(
                             .padding(top = 16.dp)
                             .widthIn(max = 640.dp)
                             .clearAndSetSemantics {
-                                contentDescription = listOf(detail.title, spokenValue(p, since)).filter { it.isNotEmpty() }.joinToString(", ")
+                                // Without a title, by the addon's name over the page.
+                                contentDescription = listOf(detail.title.ifEmpty { addonTitle }, spokenValue(p, since))
+                                    .filter { it.isNotEmpty() }.joinToString(", ")
                                 progressBarRangeInfo = p.share?.let { ProgressBarRangeInfo((it / 100.0).toFloat(), 0f..1f) }
                                     ?: ProgressBarRangeInfo.Indeterminate
                             },

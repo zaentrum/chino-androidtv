@@ -125,7 +125,8 @@ fun progressOf(v: JsonElement?): Progress? {
     val ep = o["episodes"] as? JsonObject
     val epDone = ep?.let { count(it["done"]) }
     val epOf = ep?.let { count(it["of"]) }
-    val episodes = if (epDone != null && epOf != null) Episodes(epDone, epOf) else null
+    // Episodes of none are none.
+    val episodes = if (epDone != null && epOf != null && epOf >= 1) Episodes(epDone, epOf) else null
     if (episodes != null) {
         done = null
         total = null
@@ -202,14 +203,15 @@ fun shareText(share: Double, locale: Locale = Locale.getDefault()): String {
     return NumberFormat.getPercentInstance(locale).format(shown / 100.0)
 }
 
-private val UNITS = listOf("byte", "kB", "MB", "GB", "TB")
+private val UNITS = listOf("B", "kB", "MB", "GB", "TB")
 
 /** The unit a number of bytes is written in (an index into [UNITS]), and
- *  how many bytes one of it is. */
+ *  how many bytes one of it is: the next one up once it would round to a
+ *  thousand. */
 private fun unitOf(bytes: Double): Pair<Int, Double> {
     var i = 0
     var step = 1.0
-    while (i < UNITS.size - 1 && bytes >= step * 1_000) {
+    while (i < UNITS.size - 1 && rounded(bytes / step) >= 1_000) {
         i++
         step *= 1_000
     }
@@ -224,12 +226,13 @@ fun bytesText(bytes: Double, locale: Locale = Locale.getDefault()): String {
 
 /** The bytes done of the bytes in all, in the unit of the whole: "1.4 of 2.2 GB". */
 fun sizeText(done: Double, total: Double, locale: Locale = Locale.getDefault()): String {
-    val step = unitOf(total).second
+    val (unit, step) = unitOf(total)
     val n = total / step
-    // As many digits after the point as the whole shows: "1.0 of 1.6 GB",
-    // "0.8 of 2.1 GB", "3 of 15 GB".
-    val places = if (n < 10 && rounded(n * 10) % 10 != 0L) 1 else 0
-    return "${number(done / step, locale, places, places)} of ${bytesText(total, locale)}"
+    // Below 10, both with one digit after the point where either has one:
+    // "1.0 of 1.6 GB", "1.4 of 2.0 GB", "3 of 15 GB".
+    fun fraction(v: Double) = rounded(v * 10) % 10 != 0L
+    val places = if (n < 10 && unit > 0 && (fraction(n) || fraction(done / step))) 1 else 0
+    return "${number(done / step, locale, places, places)} of ${number(n, locale, places, places)} ${UNITS[unit]}"
 }
 
 /** Bytes a second: "12 MB/s". */

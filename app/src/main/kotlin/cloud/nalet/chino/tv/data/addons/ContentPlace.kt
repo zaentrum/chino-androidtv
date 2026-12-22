@@ -26,6 +26,10 @@ import kotlinx.coroutines.launch
  * and no more once none is on its way.
  */
 
+/** What a screen reader is told once a page read again, and the how-many-th
+ *  time it is told something, so that the same words are heard again. */
+data class Told(val said: String, val at: Int)
+
 /** The app's timers, on [scope]: each a coroutine that waits. */
 class ScopeTimers(private val scope: CoroutineScope) : Timers {
     override fun after(ms: Long, run: () -> Unit): Any = scope.launch {
@@ -65,10 +69,10 @@ class ContentPlace(
     private var reading = false
     private var next: Any? = null
 
-    private val _told = MutableStateFlow("")
+    private val _told = MutableStateFlow(Told("", 0))
 
     /** What a screen reader is told once a page read again ([toldOnRead]). */
-    val told: StateFlow<String> = _told.asStateFlow()
+    val told: StateFlow<Told> = _told.asStateFlow()
 
     /** How soon what shows is read again; null for never. */
     private fun pace(): Long? {
@@ -123,7 +127,7 @@ class ContentPlace(
         contentRead = ContentRead.Loading
         waited = false
         show()
-        _told.value = ""
+        _told.value = Told("", _told.value.at)
         val askedFor = account() ?: return
         reading = true
         stopBlocks = blocksAfter(timers, BLOCKS_AFTER_MS) {
@@ -180,7 +184,7 @@ class ContentPlace(
     private fun tell(before: ContentRead, after: ContentRead) {
         if (place != Place.Page || before !is ContentRead.Answered || after !is ContentRead.Answered) return
         val said = toldOnRead(thingsOf(before.content), thingsOf(after.content))
-        if (said.isNotEmpty()) _told.value = said.joinToString(". ")
+        if (said.isNotEmpty()) _told.value = Told(said.joinToString(". "), _told.value.at + 1)
     }
 
     /** The place went, or asks for other values: nothing answered after it

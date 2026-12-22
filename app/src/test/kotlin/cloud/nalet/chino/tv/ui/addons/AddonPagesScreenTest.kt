@@ -1069,6 +1069,60 @@ class AddonPagesScreenTest {
         placeOf("Episode 4")
     }
 
+    private fun asks(key: String, item: String = "wing-it") =
+        ContentAction(key, key, mapOf("item" to JsonPrimitive(item)), true, "Really $key?")
+
+    private fun questions() = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).fetchSemanticsNodes().size
+
+    @Test
+    fun `19_C21 the question of a page for one thing closes once a read offers its action no more`() {
+        var now = oneThing(asks("remove"))
+        val reads = ListedReads(all) { _, _ -> now }
+        show(reads, page(title, mapOf("id" to "7")))
+        press(Key.DirectionCenter)
+        assertEquals("the question", 1, questions())
+        // Still offered, beside another: the question stays.
+        now = oneThing(menuAction("pause", "pause"), asks("remove"))
+        advance(5_000)
+        assertEquals(1, questions())
+        // For other values: it is another action.
+        now = oneThing(menuAction("pause", "pause"), asks("remove", "other"))
+        advance(5_000)
+        assertEquals("the question closed", 0, questions())
+        assertFocusOn("a safe button", "pause")
+        assertEquals(emptyList<String>(), reads.acted.toList())
+    }
+
+    @Test
+    fun `19_C21 the question of a row that left closes, and nothing is sent`() {
+        onTheirWay = listOf(episode("Monkaa", ContentOpen.Item("m"), asks("remove", "m")), episode("Sintel", ContentOpen.Item("s")))
+        val reads = progressReads()
+        show(reads, page(asked))
+        hold("Monkaa")
+        press(Key.DirectionCenter)
+        assertEquals("the question", 1, questions())
+        read(onTheirWay[1])
+        assertEquals("the question closed", 0, questions())
+        assertFocusOn("the row in its place", "Sintel")
+        assertTrue(reads.acted.isEmpty())
+    }
+
+    @Test
+    fun `19_C21 the same words told again are heard again`() {
+        fun monkaa(status: String) = episode("Monkaa", ContentOpen.Item("m"), status = status)
+        onTheirWay = listOf(monkaa("copying"))
+        show(progressReads(), page(asked))
+        val region = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion) and hasContentDescription("Monkaa, failed")
+        read(monkaa("failed"))
+        compose.onNode(region).assertExists()
+        read(monkaa(""))
+        read(monkaa("failed"))
+        compose.onNode(region).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(SAID_AGAIN_AFTER_MS)
+        compose.waitForIdle()
+        compose.onNode(region).assertExists()
+    }
+
     @Test
     fun `19_C21 a screen reader is told a changed status, never a number`() {
         val reads = progressReads()
