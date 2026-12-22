@@ -242,6 +242,33 @@ class StreamTokenRefusedTest {
     }
 
     @Test
+    fun `a paused play stays paused across a step down after an error`() {
+        val vm = player()
+        val first = ready(vm)
+        assertEquals(Recovery.StepDown("medium"), vm.recoverFromError(positionMs = 60_000, httpStatus = 502, playing = false))
+        assertTrue(ready(vm, after = first).startPaused)
+    }
+
+    @Test
+    fun `a paused play stays paused across a packaged title's reload`() {
+        servedMode = "packaged"
+        val vm = player()
+        val first = ready(vm)
+        repeat(IN_PLACE_TRIES) { vm.recoverFromError(positionMs = 60_000, httpStatus = 502, playing = false) }
+        assertTrue(vm.recoverFromError(positionMs = 60_000, httpStatus = 502, playing = false) is Recovery.Reload)
+        assertTrue(ready(vm, after = first).startPaused)
+    }
+
+    @Test
+    fun `a paused play stays paused across a step down after a stall`() {
+        val vm = player()
+        val first = ready(vm)
+        val recovery = vm.recoverFromStall(positionMs = 60_000, loading = true, bufferedAheadMs = 0, playing = false)
+        assertEquals(Recovery.StepDown("medium"), recovery)
+        assertTrue(ready(vm, after = first).startPaused)
+    }
+
+    @Test
     fun `a play resumed late in the title keeps a token that outlasts what is left of it`() {
         // Kept token: one hour left. Resumed at 1 h 40 of 2 h: 20 minutes and
         // the half hour's margin to go.

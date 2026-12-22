@@ -691,6 +691,7 @@ private fun ExoPlayback(
                 positionMs = pos,
                 loading = player.isLoading,
                 bufferedAheadMs = player.bufferedPosition - pos,
+                playing = player.playWhenReady,
             )
             when (recovery) {
                 Recovery.RetryInPlace -> player.seekTo(pos)

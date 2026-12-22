@@ -950,7 +950,7 @@ class PlayerViewModel(
         val cur = _state.value as? PlayerUiState.Ready ?: return Recovery.GiveUp
         if (httpStatus == 401) return onTokenRefused(cur, positionMs, playing)
         val r = recovery.onError(streamMode(mode, cur.playInfo), cur.currentQuality, positionMs, shownQualities(cur.playInfo))
-        carryOut(r, cur, positionMs, cause = "error")
+        carryOut(r, cur, positionMs, cause = "error", playing = playing)
         return r
     }
 
@@ -959,14 +959,15 @@ class PlayerViewModel(
      * error (the BRAVIA's "stutters every few minutes but never errors").
      * An on-the-fly title steps down as on an error; a packaged one that is
      * fetching with nothing buffered is left to it, else it is nudged in
-     * place and rebuilt at its quality after that.
+     * place and rebuilt at its quality after that. A player built anew for
+     * it is paused where [playing] is false.
      */
-    fun recoverFromStall(positionMs: Long, loading: Boolean, bufferedAheadMs: Long): Recovery {
+    fun recoverFromStall(positionMs: Long, loading: Boolean, bufferedAheadMs: Long, playing: Boolean = true): Recovery {
         val cur = _state.value as? PlayerUiState.Ready ?: return Recovery.Wait
         val r = recovery.onStall(
             streamMode(mode, cur.playInfo), cur.currentQuality, positionMs, loading, bufferedAheadMs, shownQualities(cur.playInfo),
         )
-        carryOut(r, cur, positionMs, cause = "stall")
+        carryOut(r, cur, positionMs, cause = "stall", playing = playing)
         return r
     }
 
@@ -1019,7 +1020,7 @@ class PlayerViewModel(
         return Recovery.SignAnew
     }
 
-    private fun carryOut(r: Recovery, cur: PlayerUiState.Ready, positionMs: Long, cause: String) {
+    private fun carryOut(r: Recovery, cur: PlayerUiState.Ready, positionMs: Long, cause: String, playing: Boolean) {
         val atSec = (positionMs / 1000L).toInt()
         when (r) {
             is Recovery.StepDown -> {
@@ -1035,14 +1036,14 @@ class PlayerViewModel(
                         extra = mapOf("from" to cur.currentQuality, "to" to r.quality, "cause" to cause),
                     )
                 }
-                prepare(quality = r.quality, atSec = atSec)
+                prepare(quality = r.quality, atSec = atSec, paused = !playing)
             }
             is Recovery.Reload -> {
                 reportTelemetry(
                     "playback_reload",
                     mapOf("quality" to r.quality, "cause" to cause, "position_sec" to atSec.toString()),
                 )
-                prepare(quality = r.quality, atSec = atSec)
+                prepare(quality = r.quality, atSec = atSec, paused = !playing)
             }
             Recovery.RetryInPlace ->
                 reportTelemetry("playback_retry", mapOf("cause" to cause, "position_sec" to atSec.toString()))
