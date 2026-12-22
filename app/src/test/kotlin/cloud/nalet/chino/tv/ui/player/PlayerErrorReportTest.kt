@@ -29,6 +29,9 @@ import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
 import cloud.nalet.chino.tv.feedback.FilePendingReportStore
 import java.util.concurrent.CountDownLatch
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,6 +75,9 @@ class PlayerErrorReportTest {
 
     private var servedMode = "transcode"
 
+    /** The server answers no request for a title. */
+    @Volatile private var unanswered = false
+
     /** What a prepare waits for; null while it doesn't. */
     @Volatile private var preparation: CountDownLatch? = null
 
@@ -80,7 +86,11 @@ class PlayerErrorReportTest {
     private val api = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
     ) { _, method, args ->
-        when (method.name) {
+        if (unanswered && method.name == "getItem") {
+            val never: suspend () -> Any? = { awaitCancellation() }
+            @Suppress("UNCHECKED_CAST")
+            never.startCoroutineUninterceptedOrReturn(args.last() as Continuation<Any?>)
+        } else when (method.name) {
             "getItem" -> Item(id = "t1", title = "A title", kind = "movie", durationMs = 7_200_000)
             "getProgress" -> ProgressResponse(positionSec = 0)
             "playInfo" -> PlayInfo(
@@ -370,13 +380,11 @@ class PlayerErrorReportTest {
     @Test
     fun `a viewer who leaves while the title is prepared anew did not see it give up`() {
         val vm = player()
-        val held = CountDownLatch(1)
-        preparation = held
+        // The request is under way, and ends with the player that asked.
+        unanswered = true
         vm.onPlayerError(playerError(502), positionMs = 60_000, playWhenReady = true)
         shadowOf(Looper.getMainLooper()).idle()
         store.clear()
-        shadowOf(Looper.getMainLooper()).idle()
-        held.countDown()
         assertEquals("left", sent(1).single().context["outcome"])
     }
 
