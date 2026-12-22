@@ -15,6 +15,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import android.content.Context
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.auth.Account
 import cloud.nalet.chino.tv.data.auth.AccountStore
@@ -36,6 +37,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -146,7 +148,13 @@ class SignInChangeServerTest {
     }
 
     private fun pressChangeServer() {
-        compose.waitUntil(10_000) { signIn.state.value is AuthUiState.WaitingForUser }
+        // The code comes off the main thread and is handed back to it: under
+        // Robolectric that runs only when the main thread is idled, and
+        // waiting alone doesn't.
+        compose.waitUntil(10_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            signIn.state.value is AuthUiState.WaitingForUser
+        }
         compose.onNode(hasClickAction() and hasAnyDescendant(hasText("change server")), useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
