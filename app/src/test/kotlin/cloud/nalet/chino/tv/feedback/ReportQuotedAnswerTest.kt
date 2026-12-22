@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * What is sent is looked at whole, and it holds a random UUID, the boundary
  * between its parts: the value here has letters no UUID has.
  */
-class ReportSecretsTest {
+class ReportQuotedAnswerTest {
     @get:Rule val folder = TemporaryFolder()
 
     private val secret = "the-pass"
@@ -95,7 +95,7 @@ class ReportSecretsTest {
         reporter.flushPending()
         noSecret("sent", sent.single())
         // Its frames, and what comes after the quoted answer, stay.
-        assertTrue("the stack after the quoted answer is gone", "Suppressed: " in sent.single() && "ReportSecretsTest" in sent.single())
+        assertTrue("the stack after the quoted answer is gone", "Suppressed: " in sent.single() && "ReportQuotedAnswerTest" in sent.single())
     }
 
     @Test
