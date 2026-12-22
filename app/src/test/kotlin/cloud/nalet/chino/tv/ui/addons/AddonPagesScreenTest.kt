@@ -892,7 +892,8 @@ class AddonPagesScreenTest {
         press(Key.DirectionDown)
         onTheirWay = listOf(onTheirWay[0].copy(actions = ITEMS[0].actions.drop(1)), onTheirWay[1])
         advance(5_000)
-        assertFocusOn("the menu, with the row's actions as they are now", "decline")
+        assertFocusOn("the menu, as it was opened", "decline")
+        compose.onNodeWithText("approve").assertExists()
         onTheirWay = onTheirWay.drop(1)
         advance(5_000)
         compose.onNodeWithText("decline").assertDoesNotExist()
@@ -917,32 +918,6 @@ class AddonPagesScreenTest {
     private fun readWith(vararg actions: ContentAction) {
         onTheirWay = listOf(onTheirWay[0].copy(actions = actions.toList()), onTheirWay[1])
         advance(5_000)
-    }
-
-    @Test
-    fun `19_C21 the focus stays on its action while the rows actions change, and OK sends what the last read gave`() {
-        val approve = menuAction("approve", "approve")
-        val (_, sent) = openMenu(approve, menuAction("decline", "decline", danger = true))
-        press(Key.DirectionDown)
-        assertFocusOn("DOWN", "decline")
-        val now = menuAction("decline", "decline", danger = true, item = "wing-it-2")
-        readWith(menuAction("later", "later"), approve, now)
-        assertFocusOn("an action more, and other values", "decline")
-        press(Key.DirectionCenter)
-        assertEquals(listOf(now), sent)
-    }
-
-    @Test
-    fun `19_C21 the focused action gone, the focus is not put on a destructive one that does not ask`() {
-        val decline = menuAction("decline", "decline", danger = true)
-        val later = menuAction("later", "later")
-        openMenu(menuAction("approve", "approve"), decline, later)
-        assertFocusOn("the menu", "approve")
-        readWith(decline, later)
-        assertFocusOn("approve gone", "later")
-        readWith(decline)
-        compose.onNodeWithText("decline").assertDoesNotExist()
-        assertFocusOn("nothing safe left: the menu closed, on its row", "Monkaa")
     }
 
     private fun cancel(item: String, key: String = "cancel", label: String = key) = menuAction(key, label, item = item)
@@ -985,7 +960,7 @@ class AddonPagesScreenTest {
             episode("Sintel", null, cancel("s", "retry", "try again"), status = "failed").copy(progress = null),
             episode("Spring", null, cancel("p")),
         )
-        assertFocusOn("the menu, still its row's", "try again")
+        assertFocusOn("the menu, still its row's, as opened", "cancel")
         val told = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion) and hasContentDescription("Sintel, failed")
         compose.onNode(told).assertExists()
     }
@@ -1121,6 +1096,90 @@ class AddonPagesScreenTest {
         compose.mainClock.advanceTimeBy(SAID_AGAIN_AFTER_MS)
         compose.waitForIdle()
         compose.onNode(region).assertExists()
+    }
+
+    /** What was sent. */
+    private fun ListedReads.sending(): MutableList<ContentAction> {
+        val sent = mutableListOf<ContentAction>()
+        acting = { sent += it; ActionOutcome.Done("") }
+        return sent
+    }
+
+    @Test
+    fun `19_C21 an open menu keeps what it held, and never sends the values of a row that took its title`() {
+        val opened = cancel("ep-1")
+        onTheirWay = listOf(episode("Monkaa", null, opened))
+        val reads = progressReads()
+        val sent = reads.sending()
+        show(reads, page(asked))
+        hold("Monkaa")
+        read(episode("Monkaa", null, cancel("ep-2", "retry", "try again")))
+        assertFocusOn("as it was opened", "cancel")
+        press(Key.DirectionCenter)
+        assertEquals(listOf(opened), sent)
+    }
+
+    @Test
+    fun `19_C21 an action of an open menu that asks is not asked once the row offers it no more`() {
+        onTheirWay = listOf(episode("Monkaa", null, asks("remove", "ep-1")))
+        val reads = progressReads()
+        val sent = reads.sending()
+        show(reads, page(asked))
+        hold("Monkaa")
+        read(episode("Monkaa", null, asks("remove", "ep-2")))
+        press(Key.DirectionCenter)
+        assertEquals(0, questions())
+        assertTrue(sent.isEmpty())
+        assertFocusOn("back on the row", "Monkaa")
+    }
+
+    private fun leftFor(vararg rows: ListItem, then: () -> List<ListItem>) {
+        onTheirWay = rows.toList()
+        show(progressReads(), page(asked))
+        press(Key.DirectionDown)
+        press(Key.DirectionCenter)
+        onTheirWay = then()
+        pressBack()
+    }
+
+    private fun opening(title: String, vararg actions: ContentAction) = episode(title, ContentOpen.Item(title), *actions)
+
+    @Test
+    fun `19_C21 back to a row whose title changed meanwhile comes to that row`() {
+        val rows = listOf("Monkaa", "Sintel", "Spring").map { opening(it) }
+        leftFor(*rows.toTypedArray()) { listOf(opening("New"), rows[0], rows[1].copy(title = "Sintel, part two"), rows[2]) }
+        assertFocusOn("the row left", "Sintel, part two")
+    }
+
+    @Test
+    fun `19_C21 back to a row whose values changed meanwhile comes to that row`() {
+        val rows = listOf("Monkaa", "Sintel", "Spring").map { opening(it, cancel(it)) }
+        leftFor(*rows.toTypedArray()) { listOf(opening("New"), rows[0], opening("Sintel", cancel("other")), rows[2]) }
+        assertFocusOn("the row left", "Sintel")
+    }
+
+    @Test
+    fun `19_C21 back to a row that left meanwhile comes to the row in its place`() {
+        val rows = listOf("Monkaa", "Sintel", "Spring").map { opening(it) }
+        leftFor(*rows.toTypedArray()) { listOf(rows[0], rows[2]) }
+        assertFocusOn("the row in its place", "Spring")
+    }
+
+    @Test
+    fun `19_C21 cancel leaves no focus on a destructive button that no longer asks`() {
+        var now = oneThing(asks("remove"))
+        val reads = ListedReads(all) { _, _ -> now }
+        val sent = reads.sending()
+        show(reads, page(title, mapOf("id" to "7")))
+        press(Key.DirectionCenter)
+        assertEquals("the question", 1, questions())
+        now = oneThing(menuAction("remove", "remove", danger = true))
+        advance(5_000)
+        assertFocusOn("still asked, on cancel", "cancel")
+        press(Key.DirectionCenter)
+        assertEquals(0, questions())
+        press(Key.DirectionCenter)
+        assertTrue(sent.isEmpty())
     }
 
     @Test
