@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.api.AccountSignedOutException
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.RequestAccount
@@ -590,13 +591,65 @@ class TokenManagerTest {
     }
 
     @Test
-    fun `issue 97 a renewal that ends after the account was removed gives no token and brings nothing back`() {
-        for ((what, renewed) in renewalsOfTheParent) {
+    fun `issue 97 a renewal that ends after the account was removed gives no token, says no lapse and brings nothing back`() {
+        signedIn("child")
+        for (refused in listOf(emptySet(), setOf("refresh-of-parent"))) {
+            provider.stop()
+            provider = Provider(refused)
+            for ((what, renewed) in renewalsOfTheParent) {
+                activeParentRunOut()
+                provider.underWay = { runBlocking { store.remove("parent") } }
+                val got = runCatching { renewed(manager()) }
+                // A call that names no account is not sent at all.
+                if (what == "the request's token") {
+                    assertTrue(what, got.exceptionOrNull() is AccountSignedOutException)
+                } else {
+                    assertNull(what, got.getOrThrow())
+                }
+                assertNull(what, store.accountBlocking("parent"))
+                assertEquals(what, emptyList<String>(), lapses.toList())
+            }
+        }
+    }
+
+    @Test
+    fun `issue 97 through the client the app builds, a call whose account is removed while its renewal runs is not sent, and the next account is left alone`() {
+        for (outcome in listOf("renewed", "refused", "no answer")) {
+            provider.stop()
+            provider = Provider(refused = if (outcome == "refused") setOf("refresh-of-parent") else emptySet())
+            provider.silent = outcome == "no answer"
+            signedIn("child", expiresAt = 0)
             activeParentRunOut()
             provider.underWay = { runBlocking { store.remove("parent") } }
-            assertNull(what, renewed(manager()))
-            assertNull(what, store.accountBlocking("parent"))
+            val manager = manager()
+            val api = RetrofitFactory.create(
+                baseUrl = "${provider.base}/api/",
+                tokenProvider = manager::validAccessTokenBlocking,
+                forceRefresh = manager::forceRefreshBlocking,
+                accounts = manager,
+            ).create(ChinoApi::class.java)
+            val failure = runCatching {
+                runBlocking { api.postTelemetry(TelemetryBatch(sessionId = "session-1", events = emptyList())) }
+            }.exceptionOrNull()
+            assertTrue("$outcome: $failure", failure is AccountSignedOutException)
+            assertEquals(outcome, emptyList<String>(), provider.apiSeen.toList())
+            assertTrue(outcome, "refresh-of-child" !in provider.renewals)
         }
+    }
+
+    @Test
+    fun `issue 97 a refusal of the sign-in before is no lapse of the one the person made while it was under way`() {
+        provider.stop()
+        provider = Provider(refused = setOf("refresh-of-parent"))
+        for ((what, renewed) in renewalsOfTheParent) {
+            runBlocking { store.remove("parent") }
+            activeParentRunOut()
+            provider.underWay = { runBlocking { store.addOrUpdate(newSignIn, setActive = true) } }
+            assertEquals(what, "access-of-the-new-sign-in", renewed(manager()))
+            assertEquals(what, "refresh-of-the-new-sign-in", store.accountBlocking("parent")?.refreshToken)
+            assertEquals(what, emptyList<String>(), lapses.toList())
+        }
+        assertEquals(renewalsOfTheParent.size, provider.renewals.size)
     }
 
     /** The store's preferences as a process killed now would leave them:

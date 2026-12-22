@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.data.auth
 
+import cloud.nalet.chino.tv.data.api.AccountSignedOutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -41,6 +42,10 @@ class TokenManager(
 ) : cloud.nalet.chino.tv.data.api.AccountBearers {
     private val mutex = Mutex()
 
+    /** The active account's token for a call that names no account. Where the
+     *  account leaves the device while its renewal runs, the call is not sent
+     *  ([AccountSignedOutException]): sent without a token, its 401 would be
+     *  answered with another account's. */
     fun validAccessTokenBlocking(): String? = runBlocking {
         val current = accounts.activeAccount.first() ?: return@runBlocking null
         if (System.currentTimeMillis() < current.expiresAtEpochMillis - REFRESH_SLACK_MS) {
@@ -60,12 +65,14 @@ class TokenManager(
                 return@runBlocking target.accessToken
             }
             val rt = target.refreshToken ?: return@runBlocking null
-            when (val renewal = oidc.refresh(rt)) {
+            val token = when (val renewal = oidc.refresh(rt)) {
                 is Renewal.Renewed -> kept(target, renewal)
                 // The 401 that follows says the lapse ([forceRefreshBlocking]).
-                Renewal.Refused -> null
+                Renewal.Refused -> refused(target) {}
                 is Renewal.NoAnswer -> target.accessToken
             }
+            if (accounts.accountBlocking(target.id) == null) throw AccountSignedOutException(target.id)
+            token
         }
     }
 
@@ -79,10 +86,7 @@ class TokenManager(
             }
             when (val renewal = oidc.refresh(rt)) {
                 is Renewal.Renewed -> kept(latest, renewal)
-                Renewal.Refused -> {
-                    onLapsed(latest.id)
-                    null
-                }
+                Renewal.Refused -> refused(latest, onLapsed)
                 is Renewal.NoAnswer -> throw unanswered(renewal)
             }
         }
@@ -128,12 +132,21 @@ class TokenManager(
     private suspend fun renewLocked(account: Account, noAnswer: (Renewal.NoAnswer) -> String?): String? =
         when (val renewal = account.refreshToken?.let { oidc.refresh(it) } ?: Renewal.Refused) {
             is Renewal.Renewed -> kept(account, renewal)
-            Renewal.Refused -> {
-                lapsedIfActive(account.id)
-                null
-            }
+            Renewal.Refused -> refused(account, ::lapsedIfActive)
             is Renewal.NoAnswer -> noAnswer(renewal)
         }
+
+    /** What a refused renewal of [account] comes to. Where it still holds the
+     *  refresh token that was sent, its sign-in [lapsed] and there is no
+     *  token. A sign-in made while the renewal was under way is not the one
+     *  refused: its access token. Nothing is said of an account that has left
+     *  the device. */
+    private fun refused(account: Account, lapsed: (accountId: String) -> Unit): String? {
+        val now = accounts.accountBlocking(account.id) ?: return null
+        if (now.refreshToken != account.refreshToken) return now.accessToken
+        lapsed(account.id)
+        return null
+    }
 
     /** The renewed tokens kept for [account], on disk before they are used,
      *  written off the main thread: the access token the account has then.
