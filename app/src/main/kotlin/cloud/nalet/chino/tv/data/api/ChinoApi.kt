@@ -3,6 +3,9 @@ package cloud.nalet.chino.tv.data.api
 import cloud.nalet.chino.tv.data.model.FileMember
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.play.OpenPlaySession
+import cloud.nalet.chino.tv.data.play.OpenedPlaySession
+import cloud.nalet.chino.tv.data.play.PlayBeat
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -415,6 +418,8 @@ interface ChinoApi {
         @Path("id") id: String,
         @Query("caps") caps: String? = null,
         @Query("q") quality: String? = null,
+        /** The play session's pass, where one is open. */
+        @Query("stream") stream: String? = null,
     ): PlayInfo
 
     /** Raw WebVTT trickplay (scrub-preview thumbnail) cue file for a packaged
@@ -454,6 +459,8 @@ interface ChinoApi {
         @Query("caps") caps: String? = null,
         @Query("q") quality: String? = null,
         @Query("t") seekSec: Int? = null,
+        /** The play session's pass, where one is open. */
+        @Query("stream") stream: String? = null,
     )
 
     /** Full Item objects the current user has watched end-to-end (each carries
@@ -506,6 +513,32 @@ interface ChinoApi {
         @Part("report") report: RequestBody,
         @Part screenshot: MultipartBody.Part?,
     ): FeedbackResponse
+
+    /** Opens a play session for the account the play is for: 201. 409
+     *  `too_many_streams`, 404 `title_not_found`; a plain 404 where the
+     *  server keeps no sessions. */
+    @POST("v1/play/sessions")
+    suspend fun openPlaySession(
+        @Body body: OpenPlaySession,
+        @Tag account: RequestAccount?,
+    ): OpenedPlaySession
+
+    /** Says a session is alive, and what it plays: 204, or 410
+     *  `session_ended`. */
+    @POST("v1/play/sessions/{id}/beat")
+    suspend fun beatPlaySession(
+        @Path("id") id: String,
+        @Body body: PlayBeat,
+        @Tag account: RequestAccount?,
+    ): retrofit2.Response<Unit>
+
+    /** Ends a session of the account: the player's own, or another one of
+     *  the same person. 204. */
+    @DELETE("v1/play/sessions/{id}")
+    suspend fun endPlaySession(
+        @Path("id") id: String,
+        @Tag account: RequestAccount?,
+    ): retrofit2.Response<Unit>
 }
 
 /**
