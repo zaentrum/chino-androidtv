@@ -98,8 +98,8 @@ class PlayerRouteTest {
             player.seekTo(6_050_000)
         }
         compose.mainClock.autoAdvance = false
-        screen.waitFor("the countdown's last second") { shown("Up next in 1s") }
-        compose.mainClock.advanceTimeBy(600)
+        screen.waitFor("the countdown") { shown("Up next in 5s") }
+        compose.mainClock.advanceTimeBy(4_600)
         assertTrue(shown("Up next in 1s"))
     }
 
