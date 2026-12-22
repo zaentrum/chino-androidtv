@@ -21,14 +21,14 @@ import androidx.compose.ui.input.key.type
  * the ring shows where an arrow starts from. Once the screen draws what is
  * to have it, it gives it on - only where the person hasn't moved it since.
  *
- * The person moves the focus with the remote's arrows: an arrow after which
- * the item the screen put the focus on has it no more - or before the screen
- * put it anywhere - is a move, and from then on the screen gives the focus
- * nowhere - it stays where the person put it - until nothing on the screen
- * has it, or the screen puts it somewhere itself. A focus that went
- * elsewhere without an arrow - the item that had it gone from the screen -
- * is no move of the person's. Put [Modifier.holdsFocus] on the screen's
- * outermost part.
+ * The person moves the focus with the remote's arrows, or with Tab on a
+ * connected keyboard: a key after which the item the screen put the focus on
+ * has it no more - or before the screen put it anywhere - is a move, and from
+ * then on the screen gives the focus nowhere - it stays where the person put
+ * it - until nothing on the screen has it, or the screen puts it somewhere
+ * itself. A focus that went elsewhere without such a key - the item that had
+ * it gone from the screen - is no move of the person's. Put
+ * [Modifier.holdsFocus] on the screen's outermost part.
  */
 @Stable
 class HeldFocus {
@@ -61,9 +61,10 @@ class HeldFocus {
         return true
     }
 
-    /** An arrow was pressed: where the focus left the item the screen put
-     *  it on, or the screen put it nowhere yet, the person moved it. */
-    internal fun afterArrow() {
+    /** The person pressed a key that moves the focus: where it left the item
+     *  the screen put it on, or the screen put it nowhere yet, they moved
+     *  it. */
+    internal fun afterMove() {
         if (moved || at?.hasFocus() == true) return
         moved = true
         onMoved?.invoke()
@@ -81,21 +82,22 @@ class HeldFocus {
 fun rememberHeldFocus(): HeldFocus = remember { HeldFocus() }
 
 /** The screen whose focus [held] keeps: whether anything on it has the
- *  focus, and the remote's arrows pressed on it - each looked at once the
- *  focus has moved with it. */
+ *  focus, and the keys pressed on it that move the focus - the remote's
+ *  arrows and Tab - each looked at once the focus has moved with it. */
 fun Modifier.holdsFocus(held: HeldFocus): Modifier = this
     .onFocusChanged { held.screenHas = it.hasFocus }
     .onPreviewKeyEvent { e ->
-        if (e.type == KeyEventType.KeyDown && e.key in ARROWS) {
+        if (e.type == KeyEventType.KeyDown && e.key in MOVES) {
             // The focus moves after the key is handed down, on this pass.
-            mainThread.post { held.afterArrow() }
+            mainThread.post { held.afterMove() }
         }
         false
     }
 
 private val mainThread = Handler(Looper.getMainLooper())
 
-private val ARROWS = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)
+/** The keys that move the focus: not a number or a media key. */
+private val MOVES = setOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.Tab)
 
 /** Whether the item of this requester has the focus now: it takes the focus
  *  captured only where it has it, and is let go at once. */

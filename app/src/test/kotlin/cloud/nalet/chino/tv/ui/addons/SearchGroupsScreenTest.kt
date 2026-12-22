@@ -507,6 +507,31 @@ class SearchGroupsScreenTest {
     }
 
     @Test
+    fun `issue 59 Tab while a slow group is asked is the person's move, and its card leaves the focus there`() {
+        state = library("Tears of Steel", "Coffee Run", "Pioneer One")
+        var slow = false
+        val reads = ListedReads(listOf(group)) { _, _ -> if (slow) null else cards }
+        show(reads)
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        repeat(4) { press(Key.DirectionRight) }
+        press(Key.DirectionCenter)
+        assertEquals("The Daily Dweebs", opened)
+        slow = true
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        assertFocusOn("BACK, at once", "Tears of Steel")
+        advance(250)
+        press(Key.Tab)
+        assertFocusOn("Tab", "Coffee Run")
+        compose.runOnIdle { reads.answer(synchronized(reads.held) { reads.held.keys.single() }, cards) }
+        compose.waitForIdle()
+        compose.onNodeWithText(heading).assertExists()
+        assertFocusOn("the group shown", "Coffee Run")
+    }
+
+    @Test
     fun backWhereTheGroupDoesNotShowAgainLeavesTheFocusOnTheFirstResult() {
         state = library("Tears of Steel")
         var answer: ContentRead = cards
