@@ -1,9 +1,11 @@
 package cloud.nalet.chino.tv.data
 
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
 
@@ -24,29 +26,36 @@ internal class LocalServer(private val answer: (method: String, path: String) ->
         thread(isDaemon = true) {
             while (!socket.isClosed) {
                 val conn = runCatching { socket.accept() }.getOrNull() ?: break
-                conn.use { c ->
-                    val reader = BufferedReader(InputStreamReader(c.getInputStream()))
-                    val (method, path) = (reader.readLine() ?: return@use).split(' ').let { it[0] to it[1] }
-                    var length = 0
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                            length = line.substringAfter(':').trim().toInt()
-                        }
-                    }
-                    if (length > 0) reader.read(CharArray(length), 0, length)
-                    seen += "$method $path"
-                    val (status, body) = answer(method, path) ?: (404 to "{}")
-                    c.getOutputStream().apply {
-                        write(
-                            ("HTTP/1.1 $status X\r\nContent-Type: application/json\r\n" +
-                                "Content-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body").toByteArray(),
-                        )
-                        flush()
-                    }
+                // A client may hang up before its answer: the next one is
+                // answered all the same.
+                try {
+                    conn.use(::serve)
+                } catch (_: IOException) {
                 }
             }
+        }
+    }
+
+    private fun serve(c: Socket) {
+        val reader = BufferedReader(InputStreamReader(c.getInputStream()))
+        val (method, path) = (reader.readLine() ?: return).split(' ').let { it[0] to it[1] }
+        var length = 0
+        while (true) {
+            val line = reader.readLine() ?: break
+            if (line.isEmpty()) break
+            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                length = line.substringAfter(':').trim().toInt()
+            }
+        }
+        if (length > 0) reader.read(CharArray(length), 0, length)
+        seen += "$method $path"
+        val (status, body) = answer(method, path) ?: (404 to "{}")
+        c.getOutputStream().apply {
+            write(
+                ("HTTP/1.1 $status X\r\nContent-Type: application/json\r\n" +
+                    "Content-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body").toByteArray(),
+            )
+            flush()
         }
     }
 
