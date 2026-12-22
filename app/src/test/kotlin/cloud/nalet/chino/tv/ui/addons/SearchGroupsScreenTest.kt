@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.tv.material3.Text
@@ -529,6 +530,63 @@ class SearchGroupsScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText(heading).assertExists()
         assertFocusOn("the group shown", "Coffee Run")
+    }
+
+    @Test
+    fun `issue 59 the keyboard's search key moving the focus to the results is the person's move`() {
+        // The library found nothing: BACK gives the focus to the field, and
+        // the search key takes it to the first group's first card.
+        state = SearchUiState.NoMatches
+        doneFor = "ee"
+        val other = contribution(Template.Cards, Slot.SearchGroup, "elsewhere", "elsewhere")
+        val elsewhere = ContentRead.Answered(ContributionContent.Cards(listOf(card("Far Away", "", "teal"))))
+        var slow = false
+        val reads = ListedReads(listOf(group, other)) { c, _ ->
+            if (c.key != "elsewhere") cards else if (slow) null else elsewhere
+        }
+        show(reads)
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionDown)
+        assertFocusOn("into the second group", "Far Away")
+        press(Key.DirectionCenter)
+        assertEquals("Far Away", opened)
+        slow = true
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        advance(250)
+        assertEquals("the field", focused())
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertFocusOn("the search key", "Monkaa")
+        compose.runOnIdle { reads.answer("elsewhere ee", elsewhere) }
+        compose.waitForIdle()
+        compose.onNodeWithText("requests · elsewhere").assertExists()
+        assertFocusOn("the second group shown", "Monkaa")
+    }
+
+    @Test
+    fun `issue 59 the search key with nowhere to go moves nothing, and the card takes the focus back`() {
+        state = SearchUiState.NoMatches
+        doneFor = "ee"
+        var slow = false
+        val reads = ListedReads(listOf(group)) { _, _ -> if (slow) null else cards }
+        show(reads)
+        advance(250)
+        press(Key.DirectionDown)
+        press(Key.DirectionCenter)
+        assertEquals("Monkaa", opened)
+        slow = true
+        compose.runOnIdle { opened = null }
+        compose.waitForIdle()
+        advance(250)
+        assertEquals("the field", focused())
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.waitForIdle()
+        assertEquals("the field", focused())
+        compose.runOnIdle { reads.answer(synchronized(reads.held) { reads.held.keys.single() }, cards) }
+        compose.waitForIdle()
+        assertFocusOn("the group shown", "Monkaa")
     }
 
     @Test

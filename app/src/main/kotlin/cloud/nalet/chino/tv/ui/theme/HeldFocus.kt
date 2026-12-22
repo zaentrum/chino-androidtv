@@ -21,13 +21,14 @@ import androidx.compose.ui.input.key.type
  * the ring shows where an arrow starts from. Once the screen draws what is
  * to have it, it gives it on - only where the person hasn't moved it since.
  *
- * The person moves the focus with the remote's arrows, or with Tab on a
- * connected keyboard: a key after which the item the screen put the focus on
- * has it no more - or before the screen put it anywhere - is a move, and from
+ * The person moves the focus with the remote's arrows, with Tab on a
+ * connected keyboard, and by what a screen says is a move of theirs
+ * ([moveByPerson]): one after which the item the screen put the focus on has
+ * it no more - or before the screen put it anywhere - is a move, and from
  * then on the screen gives the focus nowhere - it stays where the person put
  * it - until nothing on the screen has it, or the screen puts it somewhere
- * itself. A focus that went elsewhere without such a key - the item that had
- * it gone from the screen - is no move of the person's. Put
+ * itself. A focus that went elsewhere without one of them - the item that
+ * had it gone from the screen - is no move of the person's. Put
  * [Modifier.holdsFocus] on the screen's outermost part.
  */
 @Stable
@@ -61,9 +62,18 @@ class HeldFocus {
         return true
     }
 
-    /** The person pressed a key that moves the focus: where it left the item
-     *  the screen put it on, or the screen put it nowhere yet, they moved
-     *  it. */
+    /** The person sends the focus to [target] by a way that is no key the
+     *  screen hears: the on-screen keyboard's search key. A move of theirs
+     *  where the focus leaves the item the screen put it on; with nowhere to
+     *  go it moves nothing. */
+    fun moveByPerson(target: FocusRequester?) {
+        runCatching { target?.requestFocus() }
+        afterMove()
+    }
+
+    /** The person pressed a key that moves the focus, or sent it on: where it
+     *  left the item the screen put it on, or the screen put it nowhere yet,
+     *  they moved it. */
     internal fun afterMove() {
         if (moved || at?.hasFocus() == true) return
         moved = true

@@ -274,6 +274,7 @@ internal fun SearchContent(
                             },
                             focusRequester = fieldFocus,
                             focusFirst = !returning,
+                            onSearchKey = held::moveByPerson,
                         )
                     },
                 )
@@ -351,6 +352,9 @@ private fun SearchInput(
     /** The field takes the focus as the screen opens - not where it comes
      *  back to a card that opened something. */
     focusFirst: Boolean = true,
+    /** The keyboard's search key: the person sends the focus on to
+     *  [downTarget]. */
+    onSearchKey: (FocusRequester?) -> Unit,
 ) {
     // BasicTextField + a styled wrapper Box gives us full control of the
     // focus border (Compose for TV's TextField is still alpha and doesn't
@@ -398,7 +402,7 @@ private fun SearchInput(
                 // DPAD-down, so this is the reliable "done typing → browse" path;
                 // DOWN from the field (keyboard closed) also lands there.
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { runCatching { downTarget?.requestFocus() } }),
+                keyboardActions = KeyboardActions(onSearch = { onSearchKey(downTarget) }),
                 modifier = Modifier
                     .fillMaxWidth()
                     // The remote's keys before the text field takes them - it
