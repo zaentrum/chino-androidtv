@@ -316,6 +316,24 @@ class PlayerSessionTest {
     }
 
     @Test
+    fun `a next title opened while the session is lost plays, and its opening is tried again`() {
+        server.openRefusals += IOException("unreachable")
+        server.openRefusals += IOException("unreachable")
+        val first = player("t1", key = "first")
+        ready(first)
+        first.handOn()
+        val second = player("t2", key = "second")
+        assertEquals("account-token", ready(second).masterPass)
+        first.onLeft()
+        first.leaveSession()
+
+        waitFor("another try") { server.opens.size == 3 }
+        assertEquals("t2", server.opens.last().itemId)
+        waitFor("its pass") { second.passNow("") == "pass-1" }
+        assertNull(second.playingElsewhere.value)
+    }
+
+    @Test
     fun `the next title plays on in the session, and is named at once`() {
         val first = player("t1", key = "first")
         ready(first)

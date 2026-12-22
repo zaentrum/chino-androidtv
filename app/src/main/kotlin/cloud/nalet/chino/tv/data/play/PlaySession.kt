@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -149,6 +150,12 @@ class PlaySession internal constructor(
     @Volatile
     private var closed = false
 
+    /** The player was let play its title. The limit is asked about as a title
+     *  is opened, never while it plays: from here on a session refused at the
+     *  limit is one more that did not open. */
+    @Volatile
+    private var began = false
+
     /** A session was open at least once: from then on the player's addresses
      *  are this one's to sign. */
     @Volatile
@@ -210,6 +217,8 @@ class PlaySession internal constructor(
         val next = Title(itemId, extraId)
         if (title == next) return
         title = next
+        // Another title where no session is held is opened anew.
+        if (_state.value == SessionState.Parked) began = false
         reported = PlayReport(paused = reported.paused)
         if (atOnce) scope.launch { beat() }
     }
@@ -314,6 +323,7 @@ class PlaySession internal constructor(
         unanswered = 0
         told = wanted
         val open = SessionState.Open(opened.id, opened.stream, now())
+        began = true
         _state.update { if (closed) SessionState.Closed else open }
         // Left between the check and here.
         if (closed) end(opened.id) else if (parked) park()
@@ -336,8 +346,8 @@ class PlaySession internal constructor(
         }
     }
 
-    /** What a refused opening leaves: only 409 and `title_not_found` keep the
-     *  player from playing. */
+    /** What a refused opening leaves: only `title_not_found`, and 409 before the
+     *  title plays, keep the player from playing. */
     private fun refused(e: Throwable) {
         if (e is CancellationException) throw e
         val status = (e as? HttpException)?.code()
@@ -345,8 +355,13 @@ class PlaySession internal constructor(
         when {
             status == 409 && answer?.error == "too_many_streams" -> {
                 serverKeeps(true)
-                lost = false
-                settle(SessionState.Busy(answer.maxStreams.coerceAtLeast(1), answer.sessions))
+                if (began) {
+                    // It plays on, and is asked for as any lost session.
+                    lose()
+                } else {
+                    lost = false
+                    settle(SessionState.Busy(answer.maxStreams.coerceAtLeast(1), answer.sessions))
+                }
             }
             status == 404 && answer?.error == "title_not_found" -> {
                 lost = false
@@ -375,7 +390,7 @@ class PlaySession internal constructor(
     /** [state], unless the session is over, or the player left meanwhile: a
      *  stop and a title it may not see hold all the same. */
     private fun settle(state: SessionState) {
-        _state.update {
+        val settled = _state.updateAndGet {
             when {
                 closed -> SessionState.Closed
                 it is SessionState.Stopped -> it
@@ -383,6 +398,7 @@ class PlaySession internal constructor(
                 else -> state
             }
         }
+        if (settled == SessionState.None) began = true
     }
 
     private suspend fun beat() {

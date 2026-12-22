@@ -144,6 +144,69 @@ class PlaySessionTest {
         assertEquals("pass-1", (settled.await() as SessionState.Open).pass)
     }
 
+    private fun limit() = Answer.Refused(
+        refusal(409, """{"error":"too_many_streams","maxStreams":1,"sessions":[{"id":"o1","device":{"name":"Phone"}}]}"""),
+    )
+
+    @Test
+    fun `the limit is not asked about while the title plays`() = runTest {
+        val session = playSession(server)
+        runCurrent()
+        // It ran out, and as many streams play meanwhile as the account may.
+        server.beatAnswers += Answer.Refused(refusal(410, ENDED_BY_TIME))
+        server.openAnswers += limit()
+        server.openAnswers += limit()
+        later(30_000)
+        assertEquals(SessionState.None, session.state.value)
+        assertEquals(2, server.opens.size)
+
+        later(5_000)
+        assertEquals(SessionState.None, session.state.value)
+        later(10_000)
+        assertEquals("pass-2", session.pass())
+    }
+
+    @Test
+    fun `a paused player back from a session that ran out plays on at the limit`() = runTest {
+        val session = playSession(server)
+        runCurrent()
+        session.report(PlayReport(paused = true))
+        server.beatAnswers += Answer.Refused(refusal(410, ENDED_BY_TIME))
+        later(30_000)
+        assertEquals(SessionState.Parked, session.state.value)
+
+        server.openAnswers += limit()
+        session.report(PlayReport(paused = false))
+        runCurrent()
+        assertEquals(SessionState.None, session.state.value)
+    }
+
+    @Test
+    fun `a first opening that got no answer is never answered with the limit later`() = runTest {
+        server.openAnswers += Answer.Never
+        server.openAnswers += limit()
+        val session = playSession(server)
+        later(5_000)
+        assertEquals(SessionState.None, session.state.value)
+
+        later(5_000)
+        assertEquals(2, server.opens.size)
+        assertEquals(SessionState.None, session.state.value)
+    }
+
+    @Test
+    fun `another title opened after a session was let go is asked about at the limit`() = runTest {
+        val session = playSession(server)
+        runCurrent()
+        session.park()
+        runCurrent()
+        session.show("t2")
+        server.openAnswers += limit()
+        session.resume()
+        runCurrent()
+        assertTrue("${session.state.value}", session.state.value is SessionState.Busy)
+    }
+
     @Test
     fun `an opening that failed is asked for again with growing pauses while the title plays`() = runTest {
         server.everyOpen = Answer.Refused(refusal(500))

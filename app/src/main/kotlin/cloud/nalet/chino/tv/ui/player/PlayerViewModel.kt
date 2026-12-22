@@ -325,13 +325,6 @@ class PlayerViewModel(
      *  its links are signed anew as they are asked for. */
     val reloads: StateFlow<Int> = _reloads.asStateFlow()
 
-    /** Where the play was, as the player said last. */
-    private var lastPositionSec: Int? = null
-
-    /** The player went while streams were in the way: the title is prepared
-     *  again once it may play. */
-    private var interrupted = false
-
     /** The screen was left and not shown again. */
     private var away = false
 
@@ -1056,7 +1049,6 @@ class PlayerViewModel(
         // A screen that was left takes no place back, whatever its player
         // still says of itself.
         if (handedOn || away) return
-        lastPositionSec = positionSec
         play?.report(PlayReport(paused = paused, positionSec = positionSec, height = height))
     }
 
@@ -1113,16 +1105,8 @@ class PlayerViewModel(
     private fun onSession(state: SessionState) {
         if (handedOn) return
         when (state) {
-            is SessionState.Busy -> {
-                _playingElsewhere.value = PlayingElsewhere(state.maxStreams, state.sessions)
-                // A player that is up goes: it would play on from what it has
-                // buffered. It is prepared again once it may play.
-                (_state.value as? PlayerUiState.Ready)?.let { cur ->
-                    interrupted = true
-                    again = Again(quality = cur.currentQuality, atSec = lastPositionSec ?: cur.resumePositionSec)
-                    _state.value = PlayerUiState.Preparing
-                }
-            }
+            // Only before the title plays: nothing is up to be stopped.
+            is SessionState.Busy -> _playingElsewhere.value = PlayingElsewhere(state.maxStreams, state.sessions)
             is SessionState.Stopped -> {
                 _playingElsewhere.value = null
                 _state.value = PlayerUiState.StreamStopped(state.by, state.name)
@@ -1136,14 +1120,7 @@ class PlayerViewModel(
                     PlayerUiState.Error(StopCause.Removed)
                 }
             }
-            is SessionState.Open, SessionState.None -> {
-                _playingElsewhere.value = null
-                if (interrupted) {
-                    interrupted = false
-                    prepare(quality = again.quality, atSec = again.atSec)
-                }
-            }
-            SessionState.Closed -> _playingElsewhere.value = null
+            is SessionState.Open, SessionState.None, SessionState.Closed -> _playingElsewhere.value = null
             SessionState.Opening, SessionState.Parked -> Unit
         }
     }
