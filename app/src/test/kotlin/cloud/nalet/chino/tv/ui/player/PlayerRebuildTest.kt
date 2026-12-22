@@ -145,8 +145,11 @@ class PlayerRebuildTest {
         screen.servedMode = "packaged"
         val first = playing(::setAll)
         compose.mainClock.autoAdvance = false
-        compose.runOnUiThread { repeat(IN_PLACE_TRIES + 1) { vm.recoverFromError(2_400_000, httpStatus = 502) } }
-        assertEquals(PlayerUiState.Preparing, vm.state.value)
+        compose.runOnUiThread {
+            repeat(IN_PLACE_TRIES) { vm.recoverFromError(2_400_000, httpStatus = 502) }
+            assertTrue(vm.recoverFromError(2_400_000, httpStatus = 502) is Recovery.Reload)
+            assertEquals(PlayerUiState.Preparing, vm.state.value)
+        }
         screen.waitWithoutFrames("the title prepared again") { vm.state.value is PlayerUiState.Ready }
         compose.mainClock.autoAdvance = true
         assertAllHeld(screen.player(after = first))
