@@ -1067,9 +1067,19 @@ class PlayerViewModel(
      *  so never on the main thread. */
     fun signed(url: String): String = play?.sign(url, streamTokens::valid) ?: url
 
+    /** The account's stream token, held for [passNow] from when a session
+     *  is not to be had: the screen must not wait for one. */
+    @Volatile
+    private var accountToken: String? = null
+
     /** The pass the screen builds an address of its own with: the session's,
-     *  else [built], the one the play's links were built with. */
-    fun passNow(built: String): String = play?.pass() ?: built
+     *  the account's token while none is held, else [built], the one the
+     *  play's links were built with - a session's, maybe, that has ended. */
+    fun passNow(built: String): String {
+        val session = play ?: return built
+        if (session.state.value == SessionState.None) return accountToken?.takeIf { it.isNotEmpty() } ?: built
+        return session.pass() ?: built
+    }
 
     /** **stop** on one of the streams in the way. */
     fun stopOther(id: String) {
@@ -1120,7 +1130,13 @@ class PlayerViewModel(
                     PlayerUiState.Error(StopCause.Removed)
                 }
             }
-            is SessionState.Open, SessionState.None, SessionState.Closed -> _playingElsewhere.value = null
+            SessionState.None -> {
+                _playingElsewhere.value = null
+                viewModelScope.launch {
+                    accountToken = withContext(Dispatchers.IO) { runCatching(streamTokens::valid).getOrNull() }
+                }
+            }
+            is SessionState.Open, SessionState.Closed -> _playingElsewhere.value = null
             SessionState.Opening, SessionState.Parked -> Unit
         }
     }

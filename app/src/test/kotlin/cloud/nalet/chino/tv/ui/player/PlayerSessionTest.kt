@@ -236,6 +236,16 @@ class PlayerSessionTest {
     }
 
     @Test
+    fun `while the session is lost, what the screen builds itself carries the account's token`() {
+        val vm = player()
+        ready(vm)
+        assertEquals("pass-1", vm.passNow("pass-1"))
+        server.everyOpen = { IOException("unreachable") }
+        vm.recoverFromError(positionMs = 600_000, httpStatus = 401, playing = true)
+        waitFor("the account's token") { vm.passNow("pass-1") == "account-token" }
+    }
+
+    @Test
     fun `beats that get no answer never stop the title`() {
         server.everyBeat = { IOException("no route") }
         val vm = player()
