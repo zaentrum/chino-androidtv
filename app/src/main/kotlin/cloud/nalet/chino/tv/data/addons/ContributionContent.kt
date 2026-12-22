@@ -139,6 +139,11 @@ data class ListItem(
     val time: String,
     val open: ContentOpen?,
     val actions: List<ContentAction>,
+    /** How many more asked, beside the note's names: a whole number, 0 kept;
+     *  null where the answer has none. */
+    val more: Int? = null,
+    /** How far it is on its way, under the row's lines (19.C21); null for none. */
+    val progress: Progress? = null,
 )
 
 data class Detail(
@@ -149,6 +154,8 @@ data class Detail(
     val status: Status?,
     val actions: List<ContentAction>,
     val sections: List<CardRow>,
+    /** How far it is on its way, under the status (19.C21); null for none. */
+    val progress: Progress? = null,
 )
 
 /** A content, one of the five templates. `empty` is the addon's sentence for
@@ -383,6 +390,8 @@ private fun listItemOf(v: JsonElement?, addon: String): ListItem? {
         time = timeOf(o["time"]),
         open = (open as? OpenRead.Opens)?.open,
         actions = actionsOf(o["actions"]),
+        more = wholeCount(o["more"]),
+        progress = progressOf(o["progress"]),
     )
 }
 
@@ -418,6 +427,7 @@ fun contentOf(raw: JsonElement?, c: Contribution): ContributionContent? {
                 status = statusOf(o["status"]),
                 actions = actionsOf(o["actions"]),
                 sections = cardRowsOf(o["sections"], c.addon, ContentLimits.SECTIONS),
+                progress = progressOf(o["progress"]),
             ),
         )
     }

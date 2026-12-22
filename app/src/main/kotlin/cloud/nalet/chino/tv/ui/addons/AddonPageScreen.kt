@@ -51,6 +51,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import cloud.nalet.chino.tv.data.addons.rowKeys
+import kotlinx.coroutines.awaitCancellation
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -403,16 +410,40 @@ private fun PageShown(
     // the row held, or the button that asked.
     val giveBack = remember { GiveBack() }
     val onAction: OnAction = { a ->
-        if (!actions.busy(a) && questionOf(a) != null) giveBack.to = focusOf(a)
+        if (!actions.busy(a) && questionOf(a) != null) {
+            giveBack.to = focusOf(a)
+            giveBack.at = null
+        }
         actions.onAction(a)
     }
     // A row with an action sent opens none, as its actions rest.
     val onHold: OnHold = { item, row ->
         if (item.actions.none(actions::busy)) {
-            giveBack.to = row
-            heldRow = HeldRow(item, row)
+            val items = listItems(shown)
+            val at = items.indexOfFirst { it === item }
+            if (at >= 0) {
+                giveBack.to = row
+                giveBack.at = at
+                giveBack.onItsWay = items.any { row -> row.progress != null }
+                heldRow = HeldRow(rowKeys(items)[at], item)
+            }
         }
     }
+    // While something is on its way the page is read again (19.8): only
+    // while it is seen - never while the app is in the background, the TV's
+    // screen is off or shows something else.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(reads, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            reads.seen(true)
+            try {
+                awaitCancellation()
+            } finally {
+                reads.seen(false)
+            }
+        }
+    }
+    val told by reads.told.collectAsState()
     val over = heldRow != null || actions.asking != null
     LaunchedEffect(over) {
         if (over) return@LaunchedEffect
@@ -420,20 +451,44 @@ private fun PageShown(
         giveBack.to = null
         // A frame for the menu or the question to go.
         withFrameNanos { }
-        if (!held.put(to) && !held.put(first)) held.put(railFocus)
+        if (held.put(to)) return@LaunchedEffect
+        // Its row left the list meanwhile, or is another by its key now: the
+        // row in its place.
+        val keys = rowKeys(listItems(shown))
+        val there = giveBack.at?.let { at -> rowInItsPlace(keys, at, giveBack.onItsWay) }
+        if (there != null && held.put(back.requester(listBackKey(there)))) return@LaunchedEffect
+        if (!held.put(first)) held.put(railFocus)
     }
-    DisposableEffect(overlay, actions) {
+    // A row's menu stays open while the list is read again, with the row's
+    // actions as they are now; it goes where its row, or its actions, went.
+    LaunchedEffect(shown) {
+        val h = heldRow ?: return@LaunchedEffect
+        if (rowNow(shown, h) == null) heldRow = null
+    }
+    DisposableEffect(overlay, actions, reads) {
         overlay.content = {
             AddonToaster(actions.shownToasts, modifier = Modifier.align(Alignment.BottomCenter))
+            // What a screen reader is told once the page read again: the
+            // node is there from the start, so that its change is heard.
+            Box(
+                modifier = Modifier.size(1.dp).semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = told
+                },
+            )
             heldRow?.let { h ->
-                CardActionsMenu(
-                    title = h.item.title,
-                    name = actionsFor(h.item.title),
-                    // Sent as they are: the focus goes back to the row held,
-                    // past the question too, not to a button of the action.
-                    actions = h.item.actions.map { a -> CardAction(icon = null, label = a.label, destructive = a.danger) { actions.onAction(a) } },
-                    onDismiss = { heldRow = null },
-                )
+                val item = rowNow(shown, h) ?: h.item
+                // Other actions: drawn anew, so one of them has the focus.
+                key(item.actions.map(::actionId)) {
+                    CardActionsMenu(
+                        title = item.title,
+                        name = actionsFor(item.title),
+                        // Sent as they are: the focus goes back to the row held,
+                        // past the question too, not to a button of the action.
+                        actions = item.actions.map { a -> CardAction(icon = null, label = a.label, destructive = a.danger) { actions.onAction(a) } },
+                        onDismiss = { heldRow = null },
+                    )
+                }
             }
             actions.asking?.let { AddonQuestion(it, onCancel = actions::cancel, onConfirm = actions::confirm) }
         }
@@ -444,10 +499,26 @@ private fun PageShown(
     // put a status in the place of, a row gone - the page's first takes it.
     val content = remember { ContentFocus() }
     val hadIt = remember(shown) { content.has }
+    // The row of a list that had the focus, and the rows as they were.
+    val hadRow = remember(shown) { back.lastFocused }
+    val rowsBefore = remember { RowsBefore() }
     LaunchedEffect(shown) {
+        val before = rowsBefore.keys
+        val onItsWay = rowsBefore.onItsWay
+        val items = listItems(shown)
+        val after = rowKeys(items).map(::listBackKey)
+        rowsBefore.keys = after
+        rowsBefore.onItsWay = items.any { it.progress != null }
         if (shown !is Shown.Drawn || !hadIt) return@LaunchedEffect
         withFrameNanos { }
-        if (!content.has && heldRow == null && actions.asking == null && !held.put(first)) held.put(railFocus)
+        if (heldRow != null || actions.asking != null) return@LaunchedEffect
+        // The focus stays on its row, or goes to the row that took its place.
+        val at = before.indexOf(hadRow)
+        val left = at >= 0 && hadRow !in after
+        if (content.has && !left) return@LaunchedEffect
+        val row = if (left) rowInItsPlace(after, at, onItsWay) else hadRow?.takeIf { it in after }
+        if (row != null && held.put(back.requester(row))) return@LaunchedEffect
+        if (!held.put(first)) held.put(railFocus)
     }
     LaunchedEffect(shown::class) {
         when (shown) {
@@ -504,12 +575,41 @@ private fun PageShown(
     }
 }
 
-/** A list's row whose actions show: the row, and its requester. */
-private class HeldRow(val item: ListItem, val row: FocusRequester?)
+/** A list's row whose actions show: its key, and the row as it was held. */
+private class HeldRow(val key: String, val item: ListItem)
+
+/** The rows of a list that shows; none for anything else. */
+private fun listItems(shown: Shown): List<ListItem> =
+    ((shown as? Shown.Drawn)?.content as? ContributionContent.ListOf)?.items.orEmpty()
+
+/** The row held, as the list holds it now; null where it left, or has no
+ *  actions any more. */
+private fun rowNow(shown: Shown, held: HeldRow): ListItem? {
+    val items = listItems(shown)
+    return items.getOrNull(rowKeys(items).indexOf(held.key))?.takeIf { it.actions.isNotEmpty() }
+}
+
+/** The row that takes the place [at] of one that left: the one there now.
+ *  Past the list's end, the last where something was on its way (19.8), else
+ *  none - the page's first takes the focus, as after any action. */
+private fun rowInItsPlace(keys: List<String>, at: Int, onItsWay: Boolean): String? =
+    keys.getOrNull(at) ?: keys.lastOrNull()?.takeIf { onItsWay }
+
+/** The keys of the rows the page showed last. Not a state. */
+private class RowsBefore {
+    var keys: List<String> = emptyList()
+    var onItsWay = false
+}
 
 /** Where the focus goes back to once what stood over the page is gone. */
 private class GiveBack {
     var to: FocusRequester? = null
+
+    /** The place of the row held in its list. */
+    var at: Int? = null
+
+    /** Whether something on that list was on its way. */
+    var onItsWay = false
 }
 
 /** Whether a page's content has the focus. Not a state: a change of the

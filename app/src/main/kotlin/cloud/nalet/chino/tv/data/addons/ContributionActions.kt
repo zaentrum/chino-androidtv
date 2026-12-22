@@ -171,6 +171,19 @@ fun actionFailed(refused: Boolean, addonTitle: String): String =
 fun actionId(action: ContentAction): String =
     "${action.key} ${action.with.keys.sorted().joinToString(",") { "$it=${action.with.getValue(it)}" }}"
 
+/** Each row of a list, as a key of its own that stays with it while rows
+ *  before it come and go: where it leads, else its title and its actions'
+ *  values; one the same as an earlier row's is told apart by its count. */
+fun rowKeys(items: List<ListItem>): List<String> {
+    val seen = HashMap<String, Int>()
+    return items.map { item ->
+        val base = item.open?.let { "open $it" } ?: "row ${item.title} ${item.actions.joinToString(" ") { actionId(it) }}"
+        val n = (seen[base] ?: 0) + 1
+        seen[base] = n
+        if (n == 1) base else "$base #$n"
+    }
+}
+
 /**
  * The actions of one page: [run] sends an action in [scope] while its button
  * rests ([busy]), unless that button is sent already; [changed] is called

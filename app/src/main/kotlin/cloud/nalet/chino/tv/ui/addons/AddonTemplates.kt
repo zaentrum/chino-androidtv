@@ -20,6 +20,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.key
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import cloud.nalet.chino.tv.data.addons.Ago
+import cloud.nalet.chino.tv.data.addons.actionId
+import cloud.nalet.chino.tv.data.addons.drawsSomething
+import cloud.nalet.chino.tv.data.addons.factSaid
+import cloud.nalet.chino.tv.data.addons.moreFact
+import cloud.nalet.chino.tv.data.addons.rowKeys
+import cloud.nalet.chino.tv.data.addons.spokenValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -223,8 +235,9 @@ fun rowBackKey(index: Int): String = "row/$index"
 /** The key a section of a page for one thing is known by: "section/1". */
 fun sectionBackKey(index: Int): String = "section/$index"
 
-/** The key a list's row is known by: "list/1". */
-fun listBackKey(index: Int): String = "list/$index"
+/** The key a list's row is known by, from its own key ([rowKeys]): it stays
+ *  with the row while the list is read again. */
+fun listBackKey(rowKey: String): String = "list/$rowKey"
 
 /** `rows`: several rows of cards, each with its title, up to six of up to
  *  20 cards each, each row moved through card by card and running [runOn]
@@ -261,11 +274,24 @@ fun RowsTemplate(
 }
 
 /** What a screen reader hears of a list's row: its title, then the rest -
- *  its line, its note, its status and how long ago. */
-fun rowSaid(item: ListItem, ago: String): String =
-    listOf(item.title, item.line, item.note, item.status?.let { statusSaid(it) }.orEmpty(), ago)
+ *  its line, its note, how many more asked, its status and how long ago, and
+ *  its progress with its facts, each once as a name and a value ("more: 3").
+ *  [since] says the time since the progress's last report. */
+fun rowSaid(item: ListItem, ago: String, since: Ago? = null): String =
+    listOf(
+        item.title,
+        item.line,
+        item.note,
+        moreFact(item.more)?.let { factSaid(it) }.orEmpty(),
+        item.status?.let { statusSaid(it) }.orEmpty(),
+        ago,
+        item.progress?.let { spokenValue(it, since) }.orEmpty(),
+    )
         .filter { it.isNotEmpty() }
         .joinToString(", ")
+
+/** How wide a row's progress is at most, as figure 19.21 draws it. */
+private val ROW_PROGRESS_WIDTH = 460.dp
 
 /** The name of a row's actions: "actions for Wing It!". */
 fun actionsFor(title: String): String = "actions for $title"
@@ -291,6 +317,8 @@ fun ListRow(
     zone: TimeZone = TimeZone.getDefault(),
 ) {
     val ago = if (item.time.isNotEmpty()) agoText(item.time, now, zone) else ""
+    val since: Ago = { agoText(it, now, zone) }
+    val more = moreFact(item.more)
     val open = item.open
     val hold = onHold?.takeIf { item.actions.isNotEmpty() }
     val pressable = (open != null && onOpen != null) || hold != null
@@ -317,7 +345,7 @@ fun ListRow(
                 },
             )
             .clearAndSetSemantics {
-                contentDescription = rowSaid(item, ago)
+                contentDescription = rowSaid(item, ago, since)
                 if (pressable) role = Role.Button
             }
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -344,15 +372,24 @@ fun ListRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (item.note.isNotEmpty()) {
-                Text(
-                    item.note,
-                    color = ChinoFocus.text(ChinoMuted, focused),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            if (item.note.isNotEmpty() || more != null) {
+                // The names, and how many more asked as a fact of its own
+                // beside them: a long note shortens, the fact never.
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Bottom) {
+                    if (item.note.isNotEmpty()) {
+                        Text(
+                            item.note,
+                            color = ChinoFocus.text(ChinoMuted, focused),
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    more?.let { AddonFact(it, focused = focused) }
+                }
             }
+            item.progress?.let { AddonProgress(it, since, Modifier.padding(top = 6.dp).widthIn(max = ROW_PROGRESS_WIDTH), focused) }
         }
         // The status and the time at the row's end, the status beside the
         // time. The time keeps its room: a long status shortens, it never
@@ -388,26 +425,36 @@ fun ListTemplate(
     back: ReturnFocus? = null,
 ) {
     // The row the focus comes back to, where it is one of this list's.
-    val returningTo = back?.openedBy?.takeIf { key -> items.indices.any { listBackKey(it) == key } }
+    val keys = rowKeys(items).map(::listBackKey)
+    val returningTo = back?.openedBy?.takeIf { it in keys }
     if (back != null && returningTo != null) {
         LaunchedEffect(returningTo) { back.restore() }
     }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEachIndexed { i, item ->
-            val key = listBackKey(i)
-            val opens: OnOpen? = if (back == null) onOpen else onOpen?.let { go -> { open -> back.opens(key); go(open) } }
-            val holds: ((ListItem) -> Unit)? = onHold?.let { h -> { held -> h(held, back?.requester(key)) } }
-            ListRow(
-                item,
-                origin,
-                opens,
-                holds,
-                now,
-                modifier = Modifier
-                    .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
-                    .then(if (back != null) Modifier.focusRequester(back.requester(key)) else Modifier)
-                    .then(if (i == items.lastIndex) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier),
-            )
+            val key = keys[i]
+            // A row is followed by its own key while rows before it come and go.
+            key(key) {
+                val opens: OnOpen? = if (back == null) onOpen else onOpen?.let { go -> { open -> back.opens(key); go(open) } }
+                val holds: ((ListItem) -> Unit)? = onHold?.let { h -> { held -> h(held, back?.requester(key)) } }
+                ListRow(
+                    item,
+                    origin,
+                    opens,
+                    holds,
+                    now,
+                    modifier = Modifier
+                        .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+                        .then(
+                            if (back != null) {
+                                Modifier.focusRequester(back.requester(key)).onFocusChanged { if (it.isFocused) back.sawFocus(key) }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .then(if (i == items.lastIndex) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier),
+                )
+            }
         }
     }
 }
@@ -526,21 +573,41 @@ fun DetailTemplate(
                     )
                 }
                 detail.status?.let { AddonStatus(it, Modifier.padding(top = 16.dp)) }
+                detail.progress?.takeIf { drawsSomething(it) }?.let { p ->
+                    val since: Ago = { agoText(it, now) }
+                    // The platform's progress control, named by the page's
+                    // title, its value in words; it takes no focus.
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 16.dp)
+                            .widthIn(max = 640.dp)
+                            .clearAndSetSemantics {
+                                contentDescription = listOf(detail.title, spokenValue(p, since)).filter { it.isNotEmpty() }.joinToString(", ")
+                                progressBarRangeInfo = p.share?.let { ProgressBarRangeInfo((it / 100.0).toFloat(), 0f..1f) }
+                                    ?: ProgressBarRangeInfo.Indeterminate
+                            },
+                    ) {
+                        AddonProgress(p, since)
+                    }
+                }
                 if (detail.actions.isNotEmpty()) {
                     Row(
                         modifier = Modifier.padding(top = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap),
                     ) {
                         detail.actions.forEachIndexed { i, a ->
-                            AddonActionButton(
-                                a,
-                                buttonLook(a, i == 0),
-                                onAction,
-                                modifier = Modifier
-                                    .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
-                                    .then(actionFocus?.let { Modifier.focusRequester(it(a)) } ?: Modifier),
-                                busy = busy?.invoke(a) == true,
-                            )
+                            // A button stays its action's while the page is read again.
+                            key(actionId(a)) {
+                                AddonActionButton(
+                                    a,
+                                    buttonLook(a, i == 0),
+                                    onAction,
+                                    modifier = Modifier
+                                        .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
+                                        .then(actionFocus?.let { Modifier.focusRequester(it(a)) } ?: Modifier),
+                                    busy = busy?.invoke(a) == true,
+                                )
+                            }
                         }
                     }
                 }

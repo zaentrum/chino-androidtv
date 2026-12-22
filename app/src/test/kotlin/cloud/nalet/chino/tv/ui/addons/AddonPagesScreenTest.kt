@@ -11,6 +11,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -40,9 +45,12 @@ import cloud.nalet.chino.tv.data.addons.ContributionContent
 import cloud.nalet.chino.tv.data.addons.ContributionsView
 import cloud.nalet.chino.tv.data.addons.HandClock
 import cloud.nalet.chino.tv.data.addons.Leads
+import cloud.nalet.chino.tv.data.addons.ListItem
 import cloud.nalet.chino.tv.data.addons.ListKnown
 import cloud.nalet.chino.tv.data.addons.NOTHING_HERE_YET
 import cloud.nalet.chino.tv.data.addons.Slot
+import cloud.nalet.chino.tv.data.addons.Status
+import cloud.nalet.chino.tv.data.addons.StatusState
 import cloud.nalet.chino.tv.data.addons.TRY_AGAIN
 import cloud.nalet.chino.tv.data.addons.Template
 import cloud.nalet.chino.tv.ui.library.TvSideRail
@@ -146,7 +154,21 @@ class AddonPagesScreenTest {
 
     private fun page(c: Contribution, values: Map<String, String> = emptyMap()) = Leads.Page(AddonRoute(c.addon, c.key, values))
 
+    /** The screen's lifecycle, moved by hand: in front until a test says not. */
+    private class Front : LifecycleOwner {
+        val registry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = registry
+    }
+
+    private val front = Front()
+
+    private fun inFront(state: Lifecycle.State) {
+        compose.runOnIdle { front.registry.currentState = state }
+        compose.waitForIdle()
+    }
+
     private fun show(reads: ListedReads, start: Any) {
+        compose.runOnUiThread { front.registry.currentState = Lifecycle.State.RESUMED }
         stack += start
         compose.setContent {
             val context = LocalContext.current
@@ -159,6 +181,7 @@ class AddonPagesScreenTest {
                 LocalAddonGo provides go,
                 LocalAddonMore provides { moreOpened++ },
                 LocalPageTimers provides clock,
+                LocalLifecycleOwner provides front,
             ) {
                 ChinoTvTheme {
                     RemoteInput()
@@ -774,6 +797,117 @@ class AddonPagesScreenTest {
         press(Key.DirectionLeft)
         val now = focused()
         assertTrue("LEFT from the page: the focus is on \"$now\", not on the rail", now in listOf("Home", "Movies", "Series", "Watchlist", "Zap", "Settings"))
+    }
+
+    // ─── 19.C21: read again while something is on its way ───────────────────
+
+    /** What the addon answers the list with now. */
+    private var onTheirWay: List<ListItem> = ON_THEIR_WAY
+
+    private fun progressReads() = ListedReads(all) { c, _ ->
+        if (c.key == "requests") ContentRead.Answered(ContributionContent.ListOf(onTheirWay, "")) else answers(c)
+    }
+
+    private fun at(share: Double) = ON_THEIR_WAY.map { it.copy(progress = it.progress?.copy(share = it.progress.share?.let { share })) }
+
+    private fun said(text: String) = compose.onAllNodesWithContentDescription(text, substring = true).fetchSemanticsNodes().size
+
+    @Test
+    fun `19_C21 a list on its way is read again every 5 seconds, keeps its row, and stops once nothing is`() {
+        val reads = progressReads()
+        show(reads, page(asked))
+        press(Key.DirectionDown)
+        assertFocusOn("DOWN", "Caminandes")
+        advance(4_999)
+        assertEquals(1, reads.asked.size)
+        onTheirWay = at(80.0)
+        advance(1)
+        assertEquals(2, reads.asked.size)
+        assertFocusOn("read again", "Caminandes")
+        assertFocusOn("its new share", "80%")
+        // The first row leaves: the focus stays on its row.
+        onTheirWay = onTheirWay.drop(1)
+        advance(5_000)
+        assertEquals(0, said("Monkaa"))
+        assertFocusOn("a row before it left", "Caminandes")
+        // Its own row leaves: the row that took its place.
+        onTheirWay = onTheirWay.drop(1)
+        advance(5_000)
+        assertFocusOn("its row left", "Sintel")
+        // Nothing on its way any more.
+        onTheirWay = onTheirWay.map { it.copy(progress = null, status = Status("ready", StatusState.Success)) }
+        advance(5_000)
+        val asked = reads.asked.size
+        advance(600_000)
+        assertEquals(asked, reads.asked.size)
+        assertFocusOn("still", "Sintel")
+    }
+
+    @Test
+    fun `19_C21 the last row gone, the focus is on the row before`() {
+        val reads = progressReads()
+        show(reads, page(asked))
+        repeat(3) { press(Key.DirectionDown) }
+        assertFocusOn("DOWN to the last", "Spring")
+        onTheirWay = ON_THEIR_WAY.dropLast(1)
+        advance(5_000)
+        assertFocusOn("the last row left", "Sintel")
+    }
+
+    @Test
+    fun `19_C21 rows that all wait are read every 30 seconds`() {
+        onTheirWay = listOf(ON_THEIR_WAY[1])
+        val reads = progressReads()
+        show(reads, page(asked))
+        advance(29_999)
+        assertEquals(1, reads.asked.size)
+        advance(1)
+        assertEquals(2, reads.asked.size)
+    }
+
+    @Test
+    fun `19_C21 nothing is read while the app is not in front, and at once when it is back`() {
+        val reads = progressReads()
+        show(reads, page(asked))
+        inFront(Lifecycle.State.CREATED)
+        advance(600_000)
+        assertEquals(1, reads.asked.size)
+        inFront(Lifecycle.State.RESUMED)
+        assertEquals(2, reads.asked.size)
+        advance(5_000)
+        assertEquals(3, reads.asked.size)
+    }
+
+    @Test
+    fun `19_C21 a rows menu stays open while the list is read again, and goes with its row`() {
+        onTheirWay = listOf(ON_THEIR_WAY[0].copy(actions = ITEMS[0].actions), ON_THEIR_WAY[1])
+        val reads = progressReads()
+        show(reads, page(asked))
+        compose.onNodeWithContentDescription("Monkaa", substring = true).performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitForIdle()
+        assertFocusOn("the menu", "approve")
+        onTheirWay = listOf(onTheirWay[0].copy(actions = ITEMS[0].actions.drop(1)), onTheirWay[1])
+        advance(5_000)
+        assertFocusOn("the menu, with the row's actions as they are now", "decline")
+        onTheirWay = onTheirWay.drop(1)
+        advance(5_000)
+        compose.onNodeWithText("decline").assertDoesNotExist()
+        assertFocusOn("the row in its place", "Caminandes")
+    }
+
+    @Test
+    fun `19_C21 a screen reader is told a changed status, never a number`() {
+        val reads = progressReads()
+        show(reads, page(asked))
+        onTheirWay = at(80.0)
+        advance(5_000)
+        assertEquals(0, compose.onAllNodes(hasContentDescription("Monkaa, being prepared")).fetchSemanticsNodes().size)
+        onTheirWay = onTheirWay.map {
+            if (it.title == "Monkaa") it.copy(status = Status("being prepared", StatusState.Information), progress = null) else it
+        }
+        advance(5_000)
+        val told = compose.onNode(hasContentDescription("Monkaa, being prepared")).fetchSemanticsNode()
+        assertEquals(LiveRegionMode.Polite, told.config[SemanticsProperties.LiveRegion])
     }
 
     @Test

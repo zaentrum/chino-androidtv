@@ -14,6 +14,9 @@ import cloud.nalet.chino.tv.data.addons.ContentAction
 import cloud.nalet.chino.tv.data.addons.ContentOpen
 import cloud.nalet.chino.tv.data.addons.Contribution
 import cloud.nalet.chino.tv.data.addons.Detail
+import cloud.nalet.chino.tv.data.addons.Episodes
+import cloud.nalet.chino.tv.data.addons.Progress
+import cloud.nalet.chino.tv.data.addons.ProgressState
 import cloud.nalet.chino.tv.data.addons.Fact
 import cloud.nalet.chino.tv.data.addons.ListItem
 import cloud.nalet.chino.tv.data.addons.Slot
@@ -146,3 +149,28 @@ internal val FACTS = listOf(
 
 internal fun contribution(template: Template, slot: Slot = Slot.Page, key: String = "discover", title: String = "discover") =
     Contribution(addon = "requests", addonTitle = "requests", key = key, slot = slot, template = template, title = title, icon = "")
+
+/** A progress (19.C21): on its way at 62%, unless the test says otherwise. */
+internal val FETCHING = Progress(
+    ProgressState.Active, 62.0, 1.4e9, 2.2e9, null, 12e6, 240.0, "", null, "",
+)
+
+/** A list of requests, one in each state of a progress: on its way, waiting,
+ *  failed, and one whose share isn't known. */
+internal val ON_THEIR_WAY = listOf(
+    ListItem("Monkaa", "2013", "asked by Anna", picture("purple"), Status("on its way", StatusState.Information),
+        "2026-11-02T09:00:00Z", ContentOpen.Item("monkaa"), emptyList(), more = 2, progress = FETCHING),
+    ListItem("Caminandes", "2013", "", picture("teal"), Status("waiting", StatusState.Neutral),
+        "2026-11-02T11:00:00Z", ContentOpen.Item("caminandes"), emptyList(),
+        progress = Progress(ProgressState.Waiting, 67.0, null, null, Episodes(2, 3), null, null, "waiting for a source", 0, "2026-11-02T11:39:00Z")),
+    ListItem("Sintel", "2010", "", picture("brown"), Status("failed", StatusState.Error),
+        "2026-11-01T12:00:00Z", ContentOpen.Item("sintel"), emptyList(),
+        progress = Progress(ProgressState.Failed, 40.0, 9e8, 2.2e9, null, null, null, "the source went away", 1, "")),
+    ListItem("Spring", "2019", "", picture("olive"), Status("on its way", StatusState.Information),
+        "2026-11-02T11:55:00Z", ContentOpen.Item("spring"), emptyList(), more = 0,
+        progress = Progress(ProgressState.Active, null, 1.4e9, null, null, 12e6, null, "", null, "")),
+)
+
+/** A page for one thing on its way, with [progress] and [status]. */
+internal fun onItsWay(progress: Progress, status: String = "on its way", state: StatusState = StatusState.Information) =
+    WING_IT.copy(status = Status(status, state), progress = progress, actions = listOf(action("cancel", "cancel")), sections = emptyList())
