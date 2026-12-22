@@ -10,6 +10,7 @@ import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import cloud.nalet.chino.tv.data.play.Answer
+import cloud.nalet.chino.tv.data.play.ENDED_BY_TIME
 import cloud.nalet.chino.tv.data.play.FakeSessionServer
 import cloud.nalet.chino.tv.data.play.playSession
 import cloud.nalet.chino.tv.data.play.refusal
@@ -202,7 +203,9 @@ class SessionDataSourceTest {
         assertEquals("http://s/a?q=1", session.sign("http://s/a?q=1") { "account" })
         runCurrent()
         assertEquals("http://s/a?stream=pass-1", session.sign("http://s/a?stream=written") { "account" })
-        server.beatAnswers += Answer.Refused(refusal(404, "404 page not found"))
+        // The session runs out, and the one asked for in its place does not open.
+        server.openAnswers += Answer.Refused(refusal(500))
+        server.beatAnswers += Answer.Refused(refusal(410, ENDED_BY_TIME))
         backgroundScope.launch { session.check() }
         runCurrent()
         assertEquals("http://s/a?stream=account", session.sign("http://s/a?stream=written") { "account" })
