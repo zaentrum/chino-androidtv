@@ -812,8 +812,9 @@ fun ChinoTvNavHost(container: AppContainer) {
                             popUpTo(Routes.LIBRARY) { inclusive = true }
                         }
                     },
-                    // At the trailer's end. Only while it is still the screen on
-                    // top: a BACK that came first has popped it already.
+                    // At the trailer's end, and the remote's Stop. Only while it
+                    // is still the screen on top: a BACK that came first has
+                    // popped it already.
                     onClose = {
                         if (navController.currentBackStackEntry?.id == backStackEntry.id) {
                             navController.popBackStack()
@@ -894,6 +895,13 @@ fun ChinoTvNavHost(container: AppContainer) {
                         // need to thread a separate callback through.
                         navController.navigate(Routes.player(nextId, fromBinge = true)) {
                             popUpTo(Routes.PLAYER) { inclusive = true }
+                        }
+                    },
+                    // The remote's Stop, as BACK; only while the player is
+                    // still the screen on top, as for a trailer.
+                    onClose = {
+                        if (navController.currentBackStackEntry?.id == backStackEntry.id) {
+                            navController.popBackStack()
                         }
                     },
                 )

@@ -60,6 +60,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,12 +143,15 @@ fun PlayerScreen(
     // Home affordance next to Back (chino-web parity). Optional so existing
     // call sites / previews compile; when null the Home button is hidden.
     onHome: (() -> Unit)? = null,
-    // Leaves the player, back to where it was opened from: what the end of
-    // the media does where the mode closes at its end (an extra, back to its
-    // title — PlayMode.closesAtEnd).
+    // Leaves the player, back to where it was opened from, as BACK does from
+    // a playing one: the remote's Stop, and the end of the media where the
+    // mode closes at its end (an extra, back to its title —
+    // PlayMode.closesAtEnd).
     onClose: (() -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsState()
+    // A player that is up has the remote's keys to itself (ExoPlayback).
+    if (state !is PlayerUiState.Ready) StopKey(onClose)
     val context = LocalContext.current
     // The control bar's focus, kept while a quality's pick rebuilds the
     // player: the focus comes back to the quality button there too.
@@ -176,6 +180,26 @@ fun PlayerScreen(
         )
         is PlayerUiState.Ready -> ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, barFocus)
     }
+}
+
+/** The remote's Stop while no player is up: the title is prepared, has
+ *  stopped, or isn't available. */
+@Composable
+private fun StopKey(onClose: (() -> Unit)?) {
+    val close by rememberUpdatedState(onClose)
+    DisposableEffect(Unit) {
+        val handler: (android.view.KeyEvent) -> Boolean = { closesOnStop(it, close) }
+        KeyEventBus.register(handler)
+        onDispose { KeyEventBus.clear(handler) }
+    }
+}
+
+/** Whether [e] is the remote's Stop, which is the player's then: its press
+ *  leaves by [onClose], once however long it is held. */
+private fun closesOnStop(e: android.view.KeyEvent, onClose: (() -> Unit)?): Boolean {
+    if (e.keyCode != android.view.KeyEvent.KEYCODE_MEDIA_STOP || onClose == null) return false
+    if (e.action == android.view.KeyEvent.ACTION_DOWN && e.repeatCount == 0) onClose()
+    return true
 }
 
 /**
@@ -888,6 +912,7 @@ private fun ExoPlayback(
     // keycode quirks (Sony BRAVIA buttons can map to different codes than
     // emulator/dev kits). Tag is unique so `adb logcat -s ChinoPlayKey:V`
     // filters to just these lines.
+    val close by rememberUpdatedState(onClose)
     DisposableEffect(Unit) {
         val handler: (android.view.KeyEvent) -> Boolean = handler@{ e ->
             val phase = when (e.action) {
@@ -900,6 +925,9 @@ private fun ExoPlayback(
                 "ChinoPlayKey",
                 "$phase $name (${e.keyCode}) chrome=$controllerVisible repeat=${e.repeatCount}",
             )
+            // Stop leaves the player whatever is open over it: a menu, the
+            // info, a countdown, which BACK would close first.
+            if (closesOnStop(e, close)) return@handler true
             // Wake chrome on any key (matches web: any keypress reveals controls)
             if (e.action == android.view.KeyEvent.ACTION_DOWN) noteInteraction()
             if (e.action == android.view.KeyEvent.ACTION_DOWN) {
