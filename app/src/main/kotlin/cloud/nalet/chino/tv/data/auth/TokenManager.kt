@@ -23,8 +23,9 @@ import kotlinx.coroutines.withContext
  * connection, a timeout, a server error - anything but its refusal of the grant) is no
  * lapse, and the account stays signed in as it is. Asked
  * for a token then, [validAccessTokenBlocking] and [tokenOf] give the one the account
- * has and let no exception out: the request goes out with it, and the next call tries
- * the renewal again. After a 401 nothing mends the request: [forceRefreshBlocking] and
+ * has and let no exception out: the request goes out with it, and the renewal is tried
+ * again after pauses that grow, at once after a person's press ([RenewalPauses]).
+ * After a 401 nothing mends the request: [forceRefreshBlocking] and
  * [forceRefreshOf] end it as one that did not reach the server (see [unanswered]).
  *
  * When the user switches accounts via the picker, [AccountStore.setActive] flips the

@@ -25,6 +25,9 @@ import java.net.ServerSocket
 import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.concurrent.thread
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * The bearer of the account a request was made under (change P.C16 of the
@@ -134,6 +137,13 @@ class TokenManagerTest {
         tokenEndpoint = tokenEndpoint,
         userinfoEndpoint = "${provider.base}/userinfo",
         clientId = "tv",
+        // A call here comes long after the one before: no pause between
+        // renewals (RenewalPausesTest) runs any more.
+        pauses = RenewalPauses(object : TimeSource {
+            override fun markNow(): TimeMark = object : TimeMark {
+                override fun elapsedNow() = 1.hours
+            }
+        }),
     )
 
     private fun manager(oidc: OidcDeviceClient = oidc()) = TokenManager(store, oidc, onLapsed = { lapses += it })

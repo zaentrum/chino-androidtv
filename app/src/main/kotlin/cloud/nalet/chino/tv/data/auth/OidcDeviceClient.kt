@@ -7,10 +7,14 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.FormBody
+import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * RFC 8628 OAuth 2.0 Device Authorization Grant against Keycloak.
@@ -32,6 +36,8 @@ class OidcDeviceClient(
     private val tokenEndpoint: String,
     private val userinfoEndpoint: String,
     private val clientId: String,
+    /** Between renewals the sign-in service gives no answer to. */
+    private val pauses: RenewalPauses = RenewalPauses(),
 ) {
     /**
      * Builds the standard Keycloak openid-connect endpoint paths
@@ -120,8 +126,14 @@ class OidcDeviceClient(
      * among them. Those say nothing of the refresh token, which still holds once
      * the provider answers again; a sign-out for them would cost the person
      * a new sign-in on the phone for an outage that passes by itself.
+     *
+     * After no answer the next one is sent only once a pause has passed
+     * ([RenewalPauses]), or a person has pressed something.
      */
-    suspend fun refresh(refreshToken: String): Renewal = withContext(Dispatchers.IO) {
+    suspend fun refresh(refreshToken: String): Renewal = pauses.renewal { send(refreshToken) }
+
+    /** One renewal with [refreshToken], sent now ([refresh]). */
+    private suspend fun send(refreshToken: String): Renewal = withContext(Dispatchers.IO) {
         val body = FormBody.Builder()
             .add("client_id", clientId)
             .add("grant_type", "refresh_token")
@@ -131,8 +143,12 @@ class OidcDeviceClient(
             .url(tokenEndpoint)
             .post(body)
             .build()
+        var retryAfter: Duration? = null
         val (code, text) = try {
-            http.newCall(req).execute().use { it.code to (it.body?.string().orEmpty()) }
+            http.newCall(req).execute().use {
+                retryAfter = retryAfter(it.headers)
+                it.code to (it.body?.string().orEmpty())
+            }
         } catch (e: IOException) {
             return@withContext Renewal.NoAnswer(e)
         }
@@ -140,14 +156,14 @@ class OidcDeviceClient(
             return@withContext if (refusesTheGrant(code, text)) {
                 Renewal.Refused
             } else {
-                Renewal.NoAnswer(IOException("the token endpoint answered HTTP $code, which refuses no grant"))
+                Renewal.NoAnswer(IOException("the token endpoint answered HTTP $code, which refuses no grant"), retryAfter)
             }
         }
         // A success that carries no tokens is not the provider's answer: a
         // page something on the way put in its place. The decoder's failure
         // is not kept as the cause: its words quote the answer.
         val tok = readableTokens(text)
-            ?: return@withContext Renewal.NoAnswer(IOException("the token endpoint's HTTP $code carries no tokens"))
+            ?: return@withContext Renewal.NoAnswer(IOException("the token endpoint's HTTP $code carries no tokens"), retryAfter)
         Renewal.Renewed(
             Tokens(
                 accessToken = tok.accessToken,
@@ -155,6 +171,15 @@ class OidcDeviceClient(
                 expiresAtEpochMillis = System.currentTimeMillis() + tok.expiresIn * 1000L,
             ),
         )
+    }
+
+    /** The time a Retry-After header of [headers] names, from now: seconds or
+     *  an HTTP date (RFC 9110, section 10.2.3). Null where it names none. */
+    private fun retryAfter(headers: Headers): Duration? {
+        val named = headers["Retry-After"]?.trim() ?: return null
+        named.toLongOrNull()?.let { return if (it >= 0) it.seconds else null }
+        val at = headers.getDate("Retry-After")?.time ?: return null
+        return (at - System.currentTimeMillis()).coerceAtLeast(0).milliseconds
     }
 
     /** The tokens a success of the token endpoint carries: null where [text]
@@ -245,8 +270,9 @@ sealed interface Renewal {
      *  connection, a timeout -, what came back was not its answer, or an
      *  answer that says nothing of the grant - a 5xx, a 408, a 429, any
      *  status but a refusal's. Nothing is known of the sign-in, which
-     *  stands. */
-    data class NoAnswer(val cause: IOException) : Renewal
+     *  stands. [retryAfter] is the time the provider named before the next
+     *  try (Retry-After), where it named one. */
+    data class NoAnswer(val cause: IOException, val retryAfter: Duration? = null) : Renewal
 }
 
 @Serializable
