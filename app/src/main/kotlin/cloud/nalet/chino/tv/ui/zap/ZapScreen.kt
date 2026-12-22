@@ -214,7 +214,9 @@ fun ZapScreen(
     // A session that refused a link loads the card again where it stands.
     val reloadsAtStart = remember { viewModel.reloads.value }
     LaunchedEffect(player) {
-        viewModel.reloads.collect { if (it > reloadsAtStart) player.prepare() }
+        // Back in a new visit the card's source may not be set yet: it is
+        // prepared as it is.
+        viewModel.reloads.collect { if (it > reloadsAtStart && player.mediaItemCount > 0) player.prepare() }
     }
     // Nothing plays while the dialog asks about the streams in the way.
     val elsewhere by viewModel.playingElsewhere.collectAsState()

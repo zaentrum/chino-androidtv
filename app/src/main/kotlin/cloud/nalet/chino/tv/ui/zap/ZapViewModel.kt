@@ -132,7 +132,8 @@ class ZapViewModel(
     // mobile's `prewarmed` set / web's prewarmedRef).
     private val prewarmed = HashSet<String>()
 
-    /** The visit's play session. */
+    /** The visit's play session; read on the player's threads too. */
+    @Volatile
     private var play: PlaySession? = null
     private var playWatch: Job? = null
 
@@ -270,6 +271,14 @@ class ZapViewModel(
      *  ([reportPlay]); a visit still opening takes it now. */
     fun onShown() {
         away = false
+        // A visit closed while Zap is still here - another opening of this
+        // app's took its place - stays closed: a new one is opened, and the
+        // card's player loads again in it.
+        val card = currentEntry()
+        if (card != null && play?.state?.value == SessionState.Closed) {
+            visit(card.item.id)
+            _reloads.value += 1
+        }
         if (_state.value is ZapUiState.Loading) play?.resume()
     }
 
@@ -351,6 +360,9 @@ class ZapViewModel(
         val entry = currentEntry() ?: return 0
         prefs.update(entry.features, ZapPreferences.EXPAND)
         telemetry.event("zap_expand", itemId = entry.item.id, extra = baseExtra(entry))
+        // Zap is left before the title's player opens its own session, which
+        // takes this one's place: the card behind asks nothing of it then.
+        onLeft()
         return if (currentPositionSec > 0) currentPositionSec else entry.seekSec
     }
 

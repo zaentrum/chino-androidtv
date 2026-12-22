@@ -65,6 +65,16 @@ class ZapSessionTest {
         }
     }
 
+    private val sessions by lazy { server.sessions(appScope) }
+
+    /** What would have happened by now has happened. */
+    private fun settle() {
+        repeat(20) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
     private fun zap(): ZapViewModel = ViewModelProvider(
         store,
         viewModelFactory {
@@ -77,7 +87,7 @@ class ZapSessionTest {
                     telemetry = Telemetry(ApplicationProvider.getApplicationContext()) { null },
                     baseUrl = "https://media.example.org/api",
                     random = Random(468),
-                    sessions = server.sessions(appScope),
+                    sessions = sessions,
                 )
             }
         },
@@ -120,6 +130,40 @@ class ZapSessionTest {
         zap.onShown()
         zap.reportPlay(paused = false, positionSec = 3, height = 720)
         until("a session again") { server.opens.size == 2 }
+    }
+
+    @Test
+    fun `OK on a card ends Zap's session before the player is opened`() {
+        val zap = zap()
+        zap.card()
+        zap.onExpand(3)
+        until("the end") { server.ends == listOf("s1") }
+        assertNull(zap.signedAhead(SEGMENT))
+        // The card behind may still say it plays for a moment.
+        zap.reportPlay(paused = false, positionSec = 4, height = 720)
+        settle()
+        assertEquals(1, server.opens.size)
+    }
+
+    @Test
+    fun `back on a visit the app's own next opening closed, a new one is opened`() {
+        val zap = zap()
+        zap.card()
+        // A title's player opens while Zap is still up, and takes its place.
+        val player = sessions.play("z9", null) { null }
+        until("the player's session") { server.opens.size == 2 }
+        server.beatRefusals += refusal(410, """{"error":"session_ended","by":"self"}""")
+        zap.onLinkRefused()
+        until("Zap's beat") { server.beats.any { it.first == "s1" } }
+        settle()
+        player.close()
+
+        zap.onLeft()
+        zap.onShown()
+        until("a new visit") { server.opens.size == 3 }
+        assertEquals("zap", server.opens.last().kind)
+        assertEquals(SEGMENT.replace("account-token", "pass-3"), zap.signed(SEGMENT))
+        assertEquals("the card loads again", 1, zap.reloads.value)
     }
 
     @Test
