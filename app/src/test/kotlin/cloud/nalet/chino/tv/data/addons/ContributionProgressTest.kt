@@ -47,6 +47,22 @@ class ContributionProgressTest {
     }
 
     @Test
+    fun `19_C21 small and round values are written as meant, and episodes of none are none`() {
+        assertEquals("0 of 0 B", sizeText(0.0, 0.0, en))
+        assertEquals("256 of 512 B", sizeText(256.0, 512.0, en))
+        assertEquals("1 B/s", speedText(1.0, en))
+        assertEquals("0.5 of 1.0 GB", sizeText(5e8, 999_999_999.0, en))
+        assertEquals("1 GB", bytesText(999_600_000.0, en))
+        assertEquals("999 MB", bytesText(999_400_000.0, en))
+        assertEquals("1 MB/s", speedText(999_999.0, en))
+        assertEquals("1 kB", bytesText(999.6, en))
+        assertEquals("1.4 of 2.0 GB", sizeText(1.4e9, 2e9, en))
+        assertEquals("1 of 2 GB", sizeText(1e9, 2e9, en))
+        assertNull(read("""{"episodes":{"done":0,"of":0}}"""))
+        assertEquals("1 of 2 B", valueLine(read("""{"done":1,"total":2,"episodes":{"done":0,"of":0}}""")!!, en))
+    }
+
+    @Test
     fun `19_C21 nothing moves while it waits or failed, so no speed and no time left`() {
         for (state in listOf("waiting", "failed")) {
             val p = read("""{"state":"$state","share":62,"speed":5,"left":240,"text":"waiting for a source"}""")!!

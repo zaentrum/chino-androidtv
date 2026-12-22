@@ -98,6 +98,12 @@ class AddonTemplatesTest {
     }
 
     @Test
+    fun `19_C21 the progress of a page without a title is named by the addon`() {
+        show { DetailTemplate("requests", onItsWay(FETCHING).copy(title = ""), ORIGIN, onOpen = {}, onAction = {}, first = it, now = NOW) }
+        compose.onNode(hasContentDescription("requests, 62%, 1.4 of 2.2 GB")).assertExists()
+    }
+
+    @Test
     fun `19_C21 a row says how many more asked, its progress and each fact as a name and a value, once`() {
         val first = show { ListTemplate(ON_THEIR_WAY, ORIGIN, onOpen = {}, onHold = { _, _ -> }, first = it, now = NOW) }
         focus(first)

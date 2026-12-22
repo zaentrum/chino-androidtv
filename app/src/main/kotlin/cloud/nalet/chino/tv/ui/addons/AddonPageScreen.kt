@@ -417,7 +417,11 @@ private fun PageShown(
     // Where the focus goes once the row's actions and the question are gone:
     // the row held, or the button that asked.
     val giveBack = remember { GiveBack() }
+    // Where the action was pressed whose question shows: a row, or null for
+    // the page for one thing.
+    var askedRow by remember { mutableStateOf<String?>(null) }
     val onAction: OnAction = { a ->
+        askedRow = null
         if (!actions.busy(a) && questionOf(a) != null) {
             giveBack.to = focusOf(a)
             giveBack.at = null
@@ -454,6 +458,24 @@ private fun PageShown(
         }
     }
     val told by reads.told.collectAsState()
+    val heard by rememberUpdatedState(rememberHeard(told.said, told.at))
+    // Whether what an action was pressed on still offers it, by its key and
+    // values: a question holds only so long.
+    fun offered(a: ContentAction): Boolean {
+        val row = askedRow
+        val offers = if (row == null) {
+            ((shown as? Shown.Drawn)?.content as? ContributionContent.OneThing)?.detail?.actions
+        } else {
+            followedRows(shown)?.let { rows -> rows.items.getOrNull(rows.keys.indexOf(row))?.actions }
+        }
+        return offers.orEmpty().any { actionId(it) == actionId(a) }
+    }
+    // A read that takes the action away takes its question with it: nothing
+    // is sent.
+    LaunchedEffect(shown, actions.asking) {
+        val a = actions.asking ?: return@LaunchedEffect
+        if (!offered(a)) actions.cancel()
+    }
     val over = heldRow != null || actions.asking != null
     // Where the page's content goes when what had the focus is gone: its
     // first - on a page for one thing only a button that is not destructive or
@@ -498,7 +520,7 @@ private fun PageShown(
             Box(
                 modifier = Modifier.size(1.dp).semantics {
                     liveRegion = LiveRegionMode.Polite
-                    contentDescription = told
+                    contentDescription = heard
                 },
             )
             heldRow?.let { h ->
@@ -512,13 +534,16 @@ private fun PageShown(
                     // Each known by its key, whatever its values are now.
                     actions = item.actions.map { a ->
                         CardAction(icon = null, label = a.label, destructive = a.danger, id = a.key, confirms = a.confirm.isNotEmpty()) {
+                            askedRow = h.key
                             actions.onAction(a)
                         }
                     },
                     onDismiss = { heldRow = null },
                 )
             }
-            actions.asking?.let { AddonQuestion(it, onCancel = actions::cancel, onConfirm = actions::confirm) }
+            actions.asking?.let {
+                AddonQuestion(it, onCancel = actions::cancel, onConfirm = { if (offered(it)) actions.confirm() else actions.cancel() })
+            }
         }
         onDispose { overlay.content = null }
     }
