@@ -112,8 +112,9 @@ class SettingsWatchlistTest {
                 saves += account to on
                 if (holdSaves) {
                     @Suppress("UNCHECKED_CAST")
-                    waiting = args.last() as Continuation<Any?>
                     waitingChange = account to on
+                    // Last: what [answerSave] waits for.
+                    waiting = args.last() as Continuation<Any?>
                     COROUTINE_SUSPENDED
                 } else {
                     saveFails?.let { throw it }
@@ -216,8 +217,10 @@ class SettingsWatchlistTest {
      *  alone doesn't. */
     private fun idleMain() = shadowOf(android.os.Looper.getMainLooper()).idle()
 
-    /** The held save answered: kept, or failed with [failure]. */
+    /** The held save answered, once it has reached the server: kept, or
+     *  failed with [failure]. */
     private fun answerSave(failure: Throwable? = null) {
+        waitFor { waiting != null }
         val (account, on) = waitingChange!!
         val cont = waiting!!
         waiting = null
@@ -304,6 +307,8 @@ class SettingsWatchlistTest {
         assertEquals("off", switchLabel())
         // A press while it is saved does nothing.
         press(kindsSwitch())
+        // The save goes out off the main thread.
+        waitFor { saves.isNotEmpty() }
         assertEquals(listOf("parent" to false), saves.toList())
         answerSave()
         assertEquals("off", switchLabel())
