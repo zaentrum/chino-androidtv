@@ -93,6 +93,7 @@ class PlaySessions(
         openings = openings,
         now = now,
         serverKeeps = ::keeps,
+        known = ::serverKeepsSessions,
         itemId = itemId,
         extraId = extraId,
     )

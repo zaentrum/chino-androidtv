@@ -121,6 +121,8 @@ class PlaySession internal constructor(
     private val now: () -> Long,
     /** Told whether the server keeps sessions, as an opening shows it. */
     private val serverKeeps: (Boolean) -> Unit,
+    /** Whether the server has kept sessions before. */
+    private val known: () -> Boolean,
     itemId: String,
     extraId: String? = null,
 ) {
@@ -155,6 +157,11 @@ class PlaySession internal constructor(
      *  limit is one more that did not open. */
     @Volatile
     private var began = false
+
+    /** The server was known to keep sessions as this player asked it: one
+     *  "no such route" from it is then not its last word. */
+    @Volatile
+    private var knew = false
 
     /** A session was open at least once: from then on the player's addresses
      *  are this one's to sign. */
@@ -297,6 +304,8 @@ class PlaySession internal constructor(
         if (closed || _state.value is SessionState.Stopped) return
         if (!quietly) _state.update { if (closed) SessionState.Closed else SessionState.Opening }
         val wanted = title
+        // Read before the answer, which may say otherwise.
+        if (known()) knew = true
         val attempt = scope.async { runCatching { send(wanted) } }
         val outcome = withTimeoutOrNull(PLAY_OPEN_LIMIT_MS) { attempt.await() }
         if (outcome == null) {
@@ -346,8 +355,8 @@ class PlaySession internal constructor(
         }
     }
 
-    /** What a refused opening leaves: only `title_not_found`, and 409 before the
-     *  title plays, keep the player from playing. */
+    /** What a refused opening leaves: only `title_not_found` and 409, each
+     *  before the title plays, keep the player from playing. */
     private fun refused(e: Throwable) {
         if (e is CancellationException) throw e
         val status = (e as? HttpException)?.code()
@@ -363,16 +372,26 @@ class PlaySession internal constructor(
                     settle(SessionState.Busy(answer.maxStreams.coerceAtLeast(1), answer.sessions))
                 }
             }
-            status == 404 && answer?.error == "title_not_found" -> {
+            status == 404 && answer?.error == "title_not_found" -> if (began) {
+                // It plays on: the stream says so itself if it may not.
+                lose()
+            } else {
                 lost = false
                 settle(SessionState.Missing)
             }
-            // A 404 without that code: a server without the routes. It is not
-            // asked again until the next player.
+            // A 404 without that code: a server without the routes.
             status == 404 || status == 405 -> {
                 serverKeeps(false)
-                lost = false
-                settle(SessionState.None)
+                if (knew || hadSession) {
+                    // It kept sessions a moment ago: asked again, at the slow
+                    // pace.
+                    reopenPauseMs = PLAY_REOPEN_MAX_MS
+                    lose()
+                } else {
+                    // Not asked again until the next player.
+                    lost = false
+                    settle(SessionState.None)
+                }
             }
             else -> lose()
         }
@@ -441,12 +460,9 @@ class PlaySession internal constructor(
                     reopenPauseMs = PLAY_REOPEN_MS
                 }
                 status == 410 -> openLock.withLock { if (_state.value == open) ended(open, answer, report.paused) }
-                // The server keeps no sessions any more.
-                status == 404 -> {
-                    serverKeeps(false)
-                    lost = false
-                    settle(SessionState.None)
-                }
+                // "No such route" from a server this session was opened on: it
+                // stumbled. Tried again at the usual pace.
+                status == 404 -> waitMs = beatMs
                 // No answer stops nothing; soon again a few times, then at
                 // the usual pace.
                 else -> {

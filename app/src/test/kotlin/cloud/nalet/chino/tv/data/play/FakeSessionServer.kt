@@ -88,6 +88,8 @@ internal fun TestScope.playSession(
     openings: PlayOpenings = PlayOpenings(),
     keeps: MutableList<Boolean> = mutableListOf(),
     kind: String = "play",
+    /** The server has kept sessions before. */
+    known: Boolean = false,
 ) = PlaySession(
     port = server,
     kind = kind,
@@ -97,5 +99,6 @@ internal fun TestScope.playSession(
     openings = openings,
     now = { testScheduler.currentTime },
     serverKeeps = { keeps += it },
+    known = { known },
     itemId = "t1",
 )

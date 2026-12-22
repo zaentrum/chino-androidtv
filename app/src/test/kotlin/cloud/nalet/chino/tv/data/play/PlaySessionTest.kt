@@ -116,6 +116,66 @@ class PlaySessionTest {
     }
 
     @Test
+    fun `one 404 on a beat changes nothing on a server that keeps sessions`() = runTest {
+        server.beatAnswers += Answer.Refused(refusal(404, "404 page not found"))
+        val session = playSession(server)
+        session.report(PlayReport(paused = false))
+        advanceTimeBy(31_000)
+        runCurrent()
+        assertEquals("pass-1", session.pass())
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertEquals(2, server.beats.size)
+        assertEquals(1, server.opens.size)
+    }
+
+    @Test
+    fun `a 404 on a retried opening is not the last try on a server known to keep sessions`() = runTest {
+        server.openAnswers += Answer.Refused(refusal(500))
+        server.openAnswers += Answer.Refused(refusal(404, "404 page not found"))
+        val session = playSession(server, known = true)
+        session.report(PlayReport(paused = false))
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(2, server.opens.size)
+        advanceTimeBy(58_000)
+        runCurrent()
+        assertEquals("at the slow pace", 2, server.opens.size)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals("pass-1", session.pass())
+    }
+
+    @Test
+    fun `a 404 after a session ran out is tried again, the player having had one`() = runTest {
+        server.openAnswers += Answer.Ok
+        server.openAnswers += Answer.Refused(refusal(404, "404 page not found"))
+        server.beatAnswers += Answer.Refused(refusal(410, ENDED_BY_TIME))
+        val session = playSession(server)
+        session.report(PlayReport(paused = false))
+        advanceTimeBy(31_000)
+        runCurrent()
+        assertEquals(SessionState.None, session.state.value)
+        advanceTimeBy(61_000)
+        runCurrent()
+        assertEquals("pass-2", session.pass())
+    }
+
+    @Test
+    fun `a retry answered title_not_found does not take a playing title away`() = runTest {
+        server.openAnswers += Answer.Refused(refusal(500))
+        server.openAnswers += Answer.Refused(refusal(404, """{"error":"title_not_found"}"""))
+        val session = playSession(server)
+        session.report(PlayReport(paused = false))
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(SessionState.None, session.state.value)
+        advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals("pass-1", session.pass())
+    }
+
+    @Test
     fun `a title the account may not see is missing`() = runTest {
         server.openAnswers += Answer.Refused(refusal(404, """{"error":"title_not_found"}"""))
         val session = playSession(server)
