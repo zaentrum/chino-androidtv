@@ -60,7 +60,7 @@ class ChinoTvApp : Application() {
                         name = throwable.javaClass.name,
                         // Without the server's name, which is no part of
                         // what the fault is.
-                        message = throwable.message?.let { scrubServers(it) },
+                        message = throwable.message?.let { runCatching { scrubServers(it) }.getOrNull() },
                         stack = stack,
                     ),
                     context = deviceStaticContext() + mapOf("thread" to thread.name),

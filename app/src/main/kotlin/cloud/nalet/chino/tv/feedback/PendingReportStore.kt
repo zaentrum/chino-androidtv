@@ -49,6 +49,8 @@ class FilePendingReportStore(
      *  asked in a dying process: from memory only. */
     private val hosts: () -> List<String> = { emptyList() },
     private val crashOwner: () -> ReportOwner = { ReportOwner() },
+    /** [scrubServers]; a test passes one that fails. */
+    private val scrub: (String, Collection<String>) -> String = ::scrubServers,
 ) {
 
     /**
@@ -88,24 +90,29 @@ class FilePendingReportStore(
         try {
             write(name, report)
             trim(jsonFiles().filter { it.name.endsWith(HELD) })
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
+            // Never the player's trouble, whatever was thrown.
             // Sent all the same, where the process lives to send it.
         }
     }
 
     /** [report] with every server it names replaced: what goes to disk and
-     *  what goes out. */
+     *  what goes out. Text that could not be cleaned is left out, never kept
+     *  as it was. Throws nothing. */
     fun scrubbed(report: PendingReport): PendingReport {
         val known = runCatching(hosts).getOrDefault(emptyList())
+        fun clean(text: String): String? = runCatching { scrub(text, known) }.getOrNull()
         return report.copy(
-            title = report.title?.let { scrubServers(it, known) },
-            description = scrubServers(report.description, known),
-            context = report.context.mapValues { scrubServers(it.value, known) },
+            title = report.title?.let(::clean),
+            // The server takes no report without one.
+            description = clean(report.description) ?: UNCLEANED,
+            context = buildMap { report.context.forEach { (key, value) -> clean(value)?.let { put(key, it) } } },
         )
     }
 
     /** Beside it, then renamed: a process that dies in the middle leaves the
      *  report that was there, never half of one. */
+    @Synchronized
     private fun write(name: String, report: PendingReport) {
         dir.mkdirs()
         val beside = File(dir, "$name.part")
@@ -117,7 +124,14 @@ class FilePendingReportStore(
         files.dropLast(MAX_PENDING).forEach { it.delete() }
     }
 
+    /** Not while a file is being written: what is beside then is its own. */
+    @Synchronized
+    private fun dropHalfWritten() {
+        dir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.forEach { it.delete() }
+    }
+
     suspend fun list(): List<PendingReportFile> = withContext(Dispatchers.IO) {
+        dropHalfWritten()
         jsonFiles().mapNotNull { f ->
             runCatching { PendingReportFile(name = f.name, content = f.readText()) }.getOrNull()
         }
@@ -146,5 +160,6 @@ class FilePendingReportStore(
     companion object {
         private const val MAX_PENDING = 5
         private const val HELD = ".held.json"
+        private const val UNCLEANED = "[removed]"
     }
 }

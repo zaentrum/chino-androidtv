@@ -39,6 +39,10 @@ private val SAID = listOf(
     Regex("(?i)\\bhostname ([^\\s:]+) (?:not verified|was not verified)"),
     Regex("(?i)communication to ([^\\s]+) not permitted"),
     Regex("UnknownHostException: ([A-Za-z0-9_.-]+)(?=\\s*(?:\\n|$))"),
+    // A certificate's names are hosts, whatever they start with.
+    Regex("\\bCN=([^,\\s\\]\\)\"]+)"),
+    Regex("\\bDNS:([^,\\s\\]\\)\"]+)"),
+    Regex("subjectAltNames: \\[([^\\]\\n]+)\\]"),
 )
 
 private val IPV4 = Regex("(?<![\\w.])(?:(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?![\\w]|\\.\\d)")
@@ -50,7 +54,9 @@ private val IPV6 = Regex(
     "(?<![\\w:])(?:(?:$H:){7}$H|(?:$H(?::$H){0,6})::(?:$H(?::$H){0,6})?|::$H(?::$H){0,6})(?:%\\w+)?(?![\\w:])",
 )
 
-private val DOTTED = Regex("(?<![A-Za-z0-9_$-])(?<![A-Za-z0-9_$-]\\.)[A-Za-z0-9_$-]+(?:\\.[A-Za-z0-9_$-]+)+(?![A-Za-z0-9_$(-])")
+/** A dotted word, but not the second half of a media type
+ *  (audio/vnd.dts.hd, application/vnd.apple.mpegurl). */
+private val DOTTED = Regex("(?<!\\b(?:application|audio|image|text|video)/)(?<![A-Za-z0-9_$-])(?<![A-Za-z0-9_$-]\\.)[A-Za-z0-9_$-]+(?:\\.[A-Za-z0-9_$-]+)+(?![A-Za-z0-9_$(-])")
 
 private val LABEL = Regex("[a-z0-9-]+")
 private val LAST_LABEL = Regex("[a-z]{2,}|xn--[a-z0-9-]+")

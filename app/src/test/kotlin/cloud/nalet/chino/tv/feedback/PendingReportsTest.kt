@@ -121,6 +121,35 @@ class PendingReportsTest {
     }
 
     @Test
+    fun `what a dead write left beside is dropped as the reports are listed`() = runBlocking {
+        val store = store()
+        store.writeHeldSync("1.held.json", PendingReport("player", description = "whole"))
+        File(folder.root, "2.held.json.part").writeText("half")
+        assertEquals(listOf("1.held.json"), store.list().map { it.name })
+        assertEquals(listOf("1.held.json"), files())
+    }
+
+    @Test
+    fun `text that could not be cleaned is left out, and nothing is thrown`() = runBlocking {
+        // As a pattern the platform's engine rejects would: an Error.
+        val failing = FilePendingReportStore(folder.root, scrub = { text, _ ->
+            if ("nas" in text) throw ExceptionInInitializerError("rejected") else text
+        })
+        val reporter = BugReporter(api, emptyMap(), failing)
+        offline = true
+        reporter.hold("one", send = false) {
+            BugReporter.Auto("player", "nas", "nas failed", "a", mapOf("x" to "nas", "y" to "kept"))
+        }
+        failing.writeCrashSync("nas failed", "fp", emptyMap())
+        failing.list().forEach { assertFalse(it.content, "nas" in it.content) }
+        offline = false
+        reporter.reportManual(title = "nas", description = "nas failed", context = mapOf("x" to "nas"))
+        val report = reports.single()
+        assertFalse(report.toString(), "nas" in report.toString())
+        assertEquals("[removed]", report.description)
+    }
+
+    @Test
     fun `no report names a server, on disk or sent`() = runBlocking {
         val said = "Failed to connect to media.example.org/192.0.2.7:443 and nas"
         offline = true

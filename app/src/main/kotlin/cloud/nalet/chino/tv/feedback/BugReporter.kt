@@ -181,8 +181,15 @@ class BugReporter(
      * connected, or another account than the one active. Once per process —
      * call sites can fire it on every library mount without re-walking the
      * directory.
+     *
+     * It runs on the reporter's own scope: leaving the screen that asked for
+     * it does not stop it midway.
      */
     suspend fun flushPending() {
+        scope.launch { drain() }.join()
+    }
+
+    private suspend fun drain() {
         throttle.withLock {
             if (flushedPending) return
             flushedPending = true

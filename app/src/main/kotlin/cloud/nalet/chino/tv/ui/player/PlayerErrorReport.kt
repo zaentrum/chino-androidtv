@@ -145,7 +145,10 @@ internal class PlayerErrorReports(
         if (preparing) return
         limit = scope.launch {
             delay(REPORT_LIMIT_MS)
-            close("not_yet")
+            // A player still on its way, neither ready nor paused (a try in
+            // place counts), has no outcome yet: one trouble, one report.
+            val report = open ?: return@launch
+            if (!report.ready && !report.paused) startLimit() else close("not_yet")
         }
     }
 

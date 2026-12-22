@@ -346,7 +346,10 @@ class PlayerErrorReportTest {
         }
         val unsettled = listOf(
             one { it.left() },
-            one { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS)) },
+            one {
+                it.look(1_000, ready = true, playWhenReady = true)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS))
+            },
             one { it.step("stall_in_place 2", true); it.left() },
             one { it.step("sign_anew", true); it.left() },
         )
@@ -373,8 +376,25 @@ class PlayerErrorReportTest {
         nothingSent()
         held.countDown()
         ready(vm)
+        vm.lookAtPlayer(60_000, ready = true, playWhenReady = true)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS))
         assertEquals("not_yet", sent(1).single().context["outcome"])
+    }
+
+    @Test
+    fun `a player still on its way at the limit is waited for, one trouble one report`() {
+        servedMode = "packaged"
+        val vm = player()
+        // Tried in place, and neither ready nor paused since.
+        vm.fails(playerError(502))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS * 3))
+        nothingSent()
+        vm.fails(playerError(502))
+        vm.lookAtPlayer(60_000, ready = true, playWhenReady = true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(REPORT_LIMIT_MS))
+        val report = sent(1).single()
+        assertEquals("not_yet", report.context["outcome"])
+        assertEquals("2", report.context["errors"])
     }
 
     @Test

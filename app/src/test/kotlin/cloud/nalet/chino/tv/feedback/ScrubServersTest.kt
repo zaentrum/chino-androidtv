@@ -23,9 +23,26 @@ class ScrubServersTest {
             "GET https://media.example.org:8443/api/x?stream=abc failed" to "GET [server] failed",
             "GET http://[2001:db8::7]:8080/a failed" to "GET [server] failed",
             "at fe80::1%wlan0 and 2001:db8:0:0:0:0:0:7" to "at [server] and [server]",
-            "DN: CN=*.example.org, DNS:media.example.org" to "DN: CN=*.[server], DNS:[server]",
+            "DN: CN=*.example.org, DNS:media.example.org" to "DN: CN=[server], DNS:[server]",
         )
         cases.forEach { (said, clean) -> assertEquals(said, clean, scrubbed(said)) }
+    }
+
+    @Test
+    fun `a certificate's names are hosts, whatever they start with`() {
+        assertEquals("DN: CN=[server], O=x", scrubbed("DN: CN=cloud.other.org, O=x"))
+        assertEquals(
+            "subjectAltNames: [[server]]",
+            scrubbed("subjectAltNames: [cloud.other.org, com.other.org, *.other.org, Tv.Other.Org]"),
+        )
+        assertEquals("DNS:[server]", scrubbed("DNS:net.other.org"))
+    }
+
+    @Test
+    fun `a media type is no host`() {
+        val types = "audio/vnd.dts audio/vnd.dts.hd application/vnd.apple.mpegurl video/vnd.on2.vp9 " +
+            "format=Format(1, null, audio/vnd.dts.hd, en)"
+        assertEquals(types, scrubbed(types))
     }
 
     @Test

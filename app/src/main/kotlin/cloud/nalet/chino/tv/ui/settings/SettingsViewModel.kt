@@ -290,10 +290,7 @@ class SettingsViewModel(
                 val resp = bugReporter.reportManual(
                     title = category,
                     description = "$category (reported from TV settings)",
-                    context = buildMap {
-                        put("screen", "settings")
-                        serverHost?.let { put("server", it) }
-                    },
+                    context = mapOf("screen" to "settings"),
                 )
                 BugReportState.Filed(id = resp.id, duplicate = resp.duplicate)
             } catch (e: Exception) {
