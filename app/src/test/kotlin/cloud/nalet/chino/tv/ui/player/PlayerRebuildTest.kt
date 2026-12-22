@@ -144,13 +144,17 @@ class PlayerRebuildTest {
     fun `a reload done before the next frame builds another player too, and all of them hold`() {
         screen.servedMode = "packaged"
         val first = playing(::setAll)
+        val load = (vm.state.value as PlayerUiState.Ready).reloadKey
         compose.mainClock.autoAdvance = false
         compose.runOnUiThread {
             repeat(IN_PLACE_TRIES) { vm.recoverFromError(2_400_000, httpStatus = 502) }
             assertTrue(vm.recoverFromError(2_400_000, httpStatus = 502) is Recovery.Reload)
-            assertEquals(PlayerUiState.Preparing, vm.state.value)
         }
-        screen.waitWithoutFrames("the title prepared again") { vm.state.value is PlayerUiState.Ready }
+        // Not that it is "Preparing" in between: where what it asks off the
+        // main thread is answered at once, the reload is done as it returns.
+        screen.waitWithoutFrames("the title prepared again") {
+            (vm.state.value as? PlayerUiState.Ready)?.let { it.reloadKey != load } == true
+        }
         compose.mainClock.autoAdvance = true
         assertAllHeld(screen.player(after = first))
     }

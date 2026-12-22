@@ -41,6 +41,7 @@ import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.play.PlaySessions
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
 import cloud.nalet.chino.tv.feedback.FilePendingReportStore
@@ -206,7 +207,8 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     }
 
     /** The view model of a player opened for [itemId], as its route makes one. */
-    fun viewModel(itemId: String = "t1") = PlayerViewModel(
+    fun viewModel(itemId: String = "t1", sessions: PlaySessions? = null) = PlayerViewModel(
+        sessions = sessions,
         api = api,
         streamTokens = tokens,
         settingsStore = SettingsStore(compose.activity),

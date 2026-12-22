@@ -159,6 +159,9 @@ internal class QoeAnalytics(
     }
 
     override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+        // A session that ended, or one the server could not check, is no
+        // failure of the playback.
+        if (sessionRefusalOf(error) != null) return
         val failed = error.cause as? HttpDataSource.HttpDataSourceException
         quality.fatal(
             errorCode = error.errorCode,
@@ -182,8 +185,10 @@ internal class QoeAnalytics(
     internal companion object {
         const val MAX_REQUESTS = 64
 
-        /** A request by its address and where it starts in the resource. */
-        fun key(dataSpec: DataSpec): String = "${dataSpec.uri}#${dataSpec.position}"
+        /** A request by its address and where it starts in the resource. Its
+         *  `stream=` is left out: in a play session an address is asked with
+         *  another pass than the one it was written with. */
+        fun key(dataSpec: DataSpec): String = "${withPass(dataSpec.uri.toString(), "")}#${dataSpec.position}"
 
         /** What Media3 loads, as a segment kind: the main variants' media and
          *  init segments are the video's (HLS's main track type is DEFAULT),

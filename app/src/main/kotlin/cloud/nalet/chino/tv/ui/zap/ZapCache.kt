@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.ui.zap
 
 import android.content.Context
 import androidx.media3.database.StandaloneDatabaseProvider
+import cloud.nalet.chino.tv.ui.player.SessionDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -69,8 +70,26 @@ object ZapCache {
      * those same bytes ahead of time). No caps/quality decisions here — those are
      * already baked into the resolved segment URLs.
      */
-    fun dataSourceFactory(context: Context, upstreamClient: OkHttpClient, userAgent: String): CacheDataSource.Factory {
-        val upstream = OkHttpDataSource.Factory(upstreamClient).setUserAgent(userAgent)
+    fun dataSourceFactory(
+        context: Context,
+        upstreamClient: OkHttpClient,
+        userAgent: String,
+        /** An address as it is to be asked - in a play session, with its pass.
+         *  Under the cache: the bytes are kept by the address as written, so
+         *  what was fetched ahead is found whatever pass asked for it. */
+        sign: (String) -> String = { it },
+        /** A link was refused as its session's end. */
+        ended: () -> Unit = {},
+        /** Whether a link the server could not check waits; fetching ahead
+         *  lets it go instead. */
+        waits: Boolean = true,
+    ): CacheDataSource.Factory {
+        val upstream = SessionDataSource.Factory(
+            OkHttpDataSource.Factory(upstreamClient).setUserAgent(userAgent),
+            sign,
+            ended = ended,
+            waits = waits,
+        )
         return CacheDataSource.Factory()
             .setCache(get(context))
             .setUpstreamDataSourceFactory(upstream)

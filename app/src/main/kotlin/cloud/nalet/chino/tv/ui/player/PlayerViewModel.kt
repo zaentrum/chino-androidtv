@@ -17,7 +17,13 @@ import cloud.nalet.chino.tv.data.api.QualityRung
 import cloud.nalet.chino.tv.data.api.OpenedFor
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.api.SidecarSubtitle
+import cloud.nalet.chino.tv.data.api.loadFailureOf
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
+import cloud.nalet.chino.tv.data.play.PlayReport
+import cloud.nalet.chino.tv.data.play.PlaySession
+import cloud.nalet.chino.tv.data.play.PlaySessions
+import cloud.nalet.chino.tv.data.play.SessionState
+import cloud.nalet.chino.tv.data.play.redactAddresses
 import cloud.nalet.chino.tv.data.model.Trailer
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
@@ -32,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -107,6 +114,11 @@ sealed interface PlayerUiState {
      *  the viewer's rating cap hides the title, or the master answered 404.
      *  [link] is the title's trailer link, when it has one. */
     data class NotAvailable(val link: Trailer?) : PlayerUiState
+
+    /** The play session was stopped, [by] "admin" (whose [name], where the
+     *  server says it) or "self", another device of the account. Nothing
+     *  starts it again. */
+    data class StreamStopped(val by: String, val name: String?) : PlayerUiState
 }
 
 /**
@@ -177,6 +189,9 @@ class PlayerViewModel(
     /** A clock that runs on while the TV sleeps: how long ago the links
      *  were signed anew is told by it. Tests pass their own. */
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    /** The app's play sessions: a title and an extra play in one (the
+     *  specification's "A play session"). None in a test that brings none. */
+    private val sessions: PlaySessions? = null,
 ) : ViewModel() {
 
     private val itemId: String = mode.itemId
@@ -290,6 +305,37 @@ class PlayerViewModel(
         _qualityNotice.value = null
     }
 
+    /** The play session this screen plays in; none where the app keeps none. */
+    private var play: PlaySession? = null
+
+    private var playWatch: kotlinx.coroutines.Job? = null
+
+    /** The player went on to the next title's screen, which holds the session
+     *  now: this one says and ends nothing of it any more. */
+    private var handedOn = false
+
+    private val _playingElsewhere = MutableStateFlow<PlayingElsewhere?>(null)
+
+    /** The streams in the way, while the dialog asks about them. */
+    val playingElsewhere: StateFlow<PlayingElsewhere?> = _playingElsewhere.asStateFlow()
+
+    private val _reloads = MutableStateFlow(0)
+
+    /** Counts up where the screen prepares its player again where it stands:
+     *  its links are signed anew as they are asked for. */
+    val reloads: StateFlow<Int> = _reloads.asStateFlow()
+
+    /** The screen was left and not shown again. */
+    private var away = false
+
+    /** When ([clock]) the player was last prepared again for a session's
+     *  sake, and the asking about a refused link that runs now. */
+    private var reloadedAt: Long? = null
+    private var refusal: kotlinx.coroutines.Job? = null
+
+    /** The links that wait for the server to check the session. */
+    private val heldLinks = java.util.concurrent.atomic.AtomicInteger()
+
     init {
         viewModelScope.launch { _reportsTaken.value = runCatching { takesReports() }.getOrDefault(false) }
         prepare(quality = null)
@@ -311,15 +357,32 @@ class PlayerViewModel(
         errorReports.preparing()
         // Whatever was said of the stream before is not said of this one.
         _qualityNotice.value = null
+        val session = session()
         viewModelScope.launch {
-            _state.value = try {
+            val prepared = try {
+                // Nothing is asked of a stream before its play session is open,
+                // or known not to be: it waits while streams are in the way.
+                if (session != null) {
+                    // A new stream is asked for: it takes its place again -
+                    // not while the app is hidden, but as it is back.
+                    if (!away) session.resume()
+                    when (val settled = session.settled()) {
+                        is SessionState.Stopped, SessionState.Missing -> {
+                            onSession(settled)
+                            return@launch
+                        }
+                        SessionState.Closed -> return@launch
+                        else -> Unit
+                    }
+                }
+                val sessionPass = session?.pass()
                 // Never the token the server just refused, whatever its
                 // expiry says.
                 refusedToken?.let { withContext(Dispatchers.IO) { streamTokens.refused(it) } }
                 // An extra's links are built as its detail is read: a trailer
                 // is minutes long, so the margin of a play is enough.
                 val extraToken = if (mode is PlayMode.Extra) {
-                    withContext(Dispatchers.IO) { streamTokens.validFor(SESSION_MARGIN_MS) }
+                    sessionPass ?: withContext(Dispatchers.IO) { streamTokens.validFor(SESSION_MARGIN_MS) }
                 } else {
                     null
                 }
@@ -337,6 +400,8 @@ class PlayerViewModel(
                         is ExtraLoad.NotAvailable -> {
                             link = loaded.link
                             errorReports.gaveUp()
+                            // Nothing plays: no stream is held for it.
+                            session?.close()
                             _state.value = PlayerUiState.NotAvailable(loaded.link)
                             return@launch
                         }
@@ -375,7 +440,7 @@ class PlayerViewModel(
                     val infoDef = async {
                         if (!requests.playInfo) null
                         else runCatching {
-                            api.playInfo(itemId, caps = capsParam.ifEmpty { null }, quality = quality)
+                            api.playInfo(itemId, caps = capsParam.ifEmpty { null }, quality = quality, stream = sessionPass)
                         }.getOrNull()
                     }
                     // The server's subtitle languages: once a session, none
@@ -460,7 +525,9 @@ class PlayerViewModel(
                 // The links are built once and asked for until the play ends:
                 // signed with a token that outlasts what is left to play
                 // (sessionLifeMs), a new one where the kept one would not.
-                val token = extraToken ?: withContext(Dispatchers.IO) {
+                // In a play session it is the session's pass, which the player
+                // asks anew of every address as it goes (PlaySigning).
+                val token = sessionPass ?: extraToken ?: withContext(Dispatchers.IO) {
                     streamTokens.validFor(sessionLifeMs(served?.durationMs ?: item?.durationMs, effectiveResume * 1000L))
                 }
                 // Append the stream token to each sidecar URL — chino-stream's
@@ -552,6 +619,9 @@ class PlayerViewModel(
                 errorReports.gaveUp()
                 PlayerUiState.Error(cause, details = status.takeIf { cause != StopCause.NoAnswer })
             }
+            // Stopped, or not to be seen, while it was prepared: that stays.
+            val held = session?.state?.value
+            if (held !is SessionState.Stopped && held != SessionState.Missing) _state.value = prepared
             errorReports.prepared()
         }
     }
@@ -709,9 +779,13 @@ class PlayerViewModel(
      *  mode does not prewarm. */
     fun prewarmMaster(nextId: String) {
         if (!requests.prewarm) return
+        val session = play
         appScope.launch {
             runCatching {
-                val token = streamTokens.valid()
+                // In a play session, with its pass; none is asked for while a
+                // session that was open is not.
+                val token = session?.pass()
+                    ?: if (session?.hadSession == true) return@launch else streamTokens.valid()
                 val capsParam = playCaps().query
                 val base = baseUrl
                 val url = buildString {
@@ -743,10 +817,10 @@ class PlayerViewModel(
     ) {
         val extra = buildMap<String, String> {
             put("code", code)
-            put("msg", message ?: "")
+            put("msg", redactAddresses(message ?: ""))
             type?.takeIf { it.isNotBlank() }?.let { put("type", it) }
             httpStatus?.let { put("http_status", it.toString()) }
-            failedUrl?.takeIf { it.isNotBlank() }?.let { put("url", it) }
+            failedUrl?.takeIf { it.isNotBlank() }?.let { put("url", redactAddresses(it)) }
         }
         if (requests.telemetry) telemetry.event("playback_error", extra = extra)
         // The player gives up: a stall it was in ends there.
@@ -941,12 +1015,159 @@ class PlayerViewModel(
         telemetry.flush()
     }
 
-    /** The player screen closed: a stall ends there, and the quality reports go. */
+    /** The player screen closed: a stall ends there, the quality reports go,
+     *  and the play session ends. */
     override fun onCleared() {
         quality?.stop("exit")
         errorReports.left()
         telemetry.flush()
+        leaveSession()
         super.onCleared()
+    }
+
+    /** The screen is left - another one over it, or the app in the background
+     *  (the remote's Home): no stream is held meanwhile. */
+    fun onLeft() {
+        away = true
+        if (!handedOn) play?.park()
+    }
+
+    /** The screen is shown again. A player that is up takes its place only as
+     *  it plays ([reportPlay]); one still being prepared takes it now. */
+    fun onShown() {
+        away = false
+        if (!handedOn && _state.value !is PlayerUiState.Ready) play?.resume()
+    }
+
+    /** The player is left for good, or the person cancels: the session ends. */
+    fun leaveSession() {
+        if (!handedOn) play?.close()
+    }
+
+    /** What the player does, for the session's beats: paused or playing, where
+     *  it is, and the height it plays at. */
+    fun reportPlay(paused: Boolean, positionSec: Int, height: Int?) {
+        // A screen that was left takes no place back, whatever its player
+        // still says of itself.
+        if (handedOn || away) return
+        play?.report(PlayReport(paused = paused, positionSec = positionSec, height = height))
+    }
+
+    /** The next title's screen plays on in this session: it is handed to it. */
+    fun handOn() {
+        val session = play ?: return
+        val state = session.state.value
+        if (state !is SessionState.Open && state != SessionState.Parked) return
+        handedOn = true
+        playWatch?.cancel()
+        sessions?.handOn(session)
+    }
+
+    /** [url] as the player is to ask it now: in its play session, with the
+     *  session's pass. Blocking while the session is not there to ask with,
+     *  so never on the main thread. */
+    fun signed(url: String): String = play?.sign(url, streamTokens::valid) ?: url
+
+    /** The account's stream token, held for [passNow] from when a session
+     *  is not to be had: the screen must not wait for one. */
+    @Volatile
+    private var accountToken: String? = null
+
+    /** The pass the screen builds an address of its own with: the session's,
+     *  the account's token while none is held, else [built], the one the
+     *  play's links were built with - a session's, maybe, that has ended. */
+    fun passNow(built: String): String {
+        val session = play ?: return built
+        if (session.state.value == SessionState.None) return accountToken?.takeIf { it.isNotEmpty() } ?: built
+        return session.pass() ?: built
+    }
+
+    /** **stop** on one of the streams in the way. */
+    fun stopOther(id: String) {
+        val session = play ?: return
+        val shown = _playingElsewhere.value ?: return
+        if (shown.stopping != null) return
+        _playingElsewhere.value = shown.copy(stopping = id, failure = null)
+        viewModelScope.launch {
+            val failure = runCatching { session.stopOther(id) }.exceptionOrNull()
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            _playingElsewhere.update { it?.copy(stopping = null, failure = failure?.let(::loadFailureOf)) }
+        }
+    }
+
+    /** The session this screen plays in: the one the player before it handed
+     *  on, else a new one for what plays. */
+    private fun session(): PlaySession? {
+        val sessions = sessions ?: return null
+        play?.takeIf { it.state.value != SessionState.Closed }?.let { return it }
+        val extraId = (mode as? PlayMode.Extra)?.extraId
+        val handed = sessions.takeHanded()
+        val taken = handed?.takeIf { it.state.value is SessionState.Open || it.state.value == SessionState.Parked }
+        if (taken == null) handed?.close()
+        val session = taken?.also { it.show(itemId, extraId, atOnce = true) }
+            ?: sessions.play(itemId, extraId, hidden = away) { playsForAccount.account() }
+        play = session
+        playWatch?.cancel()
+        playWatch = viewModelScope.launch { session.state.collect(::onSession) }
+        return session
+    }
+
+    /** What the screen shows of where its session stands. */
+    private fun onSession(state: SessionState) {
+        if (handedOn) return
+        when (state) {
+            // Only before the title plays: nothing is up to be stopped.
+            is SessionState.Busy -> _playingElsewhere.value = PlayingElsewhere(state.maxStreams, state.sessions)
+            is SessionState.Stopped -> {
+                _playingElsewhere.value = null
+                _state.value = PlayerUiState.StreamStopped(state.by, state.name)
+            }
+            // The account may not see the title: it isn't there.
+            SessionState.Missing -> {
+                _playingElsewhere.value = null
+                _state.value = if (mode is PlayMode.Extra) {
+                    PlayerUiState.NotAvailable(link)
+                } else {
+                    PlayerUiState.Error(StopCause.Removed)
+                }
+            }
+            SessionState.None -> {
+                _playingElsewhere.value = null
+                viewModelScope.launch {
+                    accountToken = withContext(Dispatchers.IO) { runCatching(streamTokens::valid).getOrNull() }
+                }
+            }
+            is SessionState.Open, SessionState.Closed -> _playingElsewhere.value = null
+            SessionState.Opening, SessionState.Parked -> Unit
+        }
+    }
+
+    /** A link of the player's was refused as its session's end: asks the
+     *  session, and prepares the player again where it may play. Asked from
+     *  the thread that loads it, and once for the links refused together. */
+    fun onLinkRefused() {
+        viewModelScope.launch {
+            if (refusal?.isActive != true) refusal = reloadAfter { it.check() }
+        }
+    }
+
+    /** A link waits, or no more, for the server to check the session. */
+    fun onLinkHeld(held: Boolean) {
+        heldLinks.addAndGet(if (held) 1 else -1)
+    }
+
+    /** Once [ask] has said where the session stands, the player is prepared
+     *  again where it may play: at once, and then no sooner than
+     *  [SESSION_RELOAD_GAP_MS] after that. */
+    private fun reloadAfter(ask: suspend (PlaySession) -> SessionState): kotlinx.coroutines.Job? {
+        val session = play ?: return null
+        return viewModelScope.launch {
+            val state = ask(session)
+            if (state !is SessionState.Open && state != SessionState.None) return@launch
+            reloadedAt?.let { kotlinx.coroutines.delay((SESSION_RELOAD_GAP_MS - (clock() - it)).coerceAtLeast(0L)) }
+            reloadedAt = clock()
+            _reloads.value += 1
+        }
     }
 
     /** What has been tried about trouble at the current spot of the title —
@@ -978,7 +1199,9 @@ class PlayerViewModel(
      */
     fun recoverFromError(positionMs: Long, httpStatus: Int? = null, playing: Boolean = true): Recovery {
         val cur = _state.value as? PlayerUiState.Ready ?: return Recovery.GiveUp
-        if (httpStatus == 401) return onTokenRefused(cur, positionMs, playing)
+        if (httpStatus == 401) {
+            return if (play?.pass() != null) onPassRefused(positionMs) else onTokenRefused(cur, positionMs, playing)
+        }
         val r = recovery.onError(streamMode(mode, cur.playInfo), cur.currentQuality, positionMs, shownQualities(cur.playInfo))
         carryOut(r, cur, positionMs, cause = "error", playing = playing)
         return r
@@ -994,6 +1217,10 @@ class PlayerViewModel(
      */
     fun recoverFromStall(positionMs: Long, loading: Boolean, bufferedAheadMs: Long, playing: Boolean = true): Recovery {
         val cur = _state.value as? PlayerUiState.Ready ?: return Recovery.Wait
+        // Its requests are held until the session is there to ask with, or
+        // until the server can check it: no quality answers that.
+        val held = play?.state?.value
+        if (held == SessionState.Opening || held == SessionState.Parked || heldLinks.get() > 0) return Recovery.Wait
         val r = recovery.onStall(
             streamMode(mode, cur.playInfo), cur.currentQuality, positionMs, loading, bufferedAheadMs, shownQualities(cur.playInfo),
         )
@@ -1011,6 +1238,12 @@ class PlayerViewModel(
      * prepares the same player again where it stands.
      */
     fun onPlayerError(error: androidx.media3.common.PlaybackException, positionMs: Long, playWhenReady: Boolean): Boolean {
+        // A session's end is none of the stream's troubles: no report is
+        // filed, and nothing steps down.
+        if (sessionRefusalOf(error) == SESSION_ENDED) {
+            onLinkRefused()
+            return false
+        }
         val reading = readPlayerError(error, playWhenReady)
         val before = _state.value as? PlayerUiState.Ready
         val recovery = if (reading.manifestMissing) {
@@ -1027,6 +1260,17 @@ class PlayerViewModel(
         }
         steps.stop?.let { reportPlaybackError(it.code, it.message, it.type, it.httpStatus, it.failedUrl, positionMs) }
         return steps.prepareInPlace
+    }
+
+    /** A 401 on a session's pass: another session is opened, and the player
+     *  is prepared where it stands - built anew for none of it. */
+    private fun onPassRefused(positionMs: Long): Recovery {
+        val now = clock()
+        if (!signsAnew(signedAnewAt?.let { now - it })) return Recovery.GiveUp
+        signedAnewAt = now
+        reportTelemetry("stream_token_renew", mapOf("position_sec" to (positionMs / 1000L).toString()))
+        reloadAfter { it.renew() }
+        return Recovery.SignAnew
     }
 
     private fun onTokenRefused(cur: PlayerUiState.Ready, positionMs: Long, playing: Boolean): Recovery {
@@ -1099,6 +1343,7 @@ class PlayerViewModel(
                     subtitleLanguages = container.subtitleLanguages::get,
                     takesReports = container.serverFeatures::feedback,
                     playsFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
+                    sessions = container.playSessions,
                 )
             }
         }

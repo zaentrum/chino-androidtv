@@ -90,6 +90,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultAllocator
@@ -155,18 +158,50 @@ fun PlayerScreen(
     isOnTop: () -> Boolean = { true },
 ) {
     val state by viewModel.state.collectAsState()
+    val elsewhere by viewModel.playingElsewhere.collectAsState()
     // A player that is up has the remote's keys to itself (ExoPlayback).
     if (state !is PlayerUiState.Ready) StopKey(onClose)
     val context = LocalContext.current
     // The control bar's focus, kept while a quality's pick rebuilds the
     // player: the focus comes back to the quality button there too.
     val barFocus = remember { ControlBarFocus() }
+    // The play session ends as the screen is left - the remote's Home too -
+    // and is taken again as the title plays.
+    val screen = LocalLifecycleOwner.current
+    DisposableEffect(screen, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.onLeft()
+            if (event == Lifecycle.Event.ON_START) viewModel.onShown()
+        }
+        screen.lifecycle.addObserver(observer)
+        onDispose {
+            screen.lifecycle.removeObserver(observer)
+            viewModel.onLeft()
+        }
+    }
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    // As many streams play as the account may: asked before anything plays.
+    elsewhere?.let { asking ->
+        PlayingElsewhereDialog(
+            elsewhere = asking,
+            onStop = viewModel::stopOther,
+            onCancel = {
+                viewModel.leaveSession()
+                onClose?.invoke() ?: dispatcher?.onBackPressed()
+            },
+        )
+        return
+    }
     when (val s = state) {
         PlayerUiState.Preparing -> Centered("Preparing…")
+        is PlayerUiState.StreamStopped -> StreamStoppedScreen(
+            by = s.by,
+            name = s.name,
+            onBack = { onClose?.invoke() ?: dispatcher?.onBackPressed() },
+        )
         is PlayerUiState.Error -> {
             val report by viewModel.errorReport.collectAsState()
             val reportsTaken by viewModel.reportsTaken.collectAsState()
-            val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
             PlayerStopScreen(
                 cause = s.cause,
                 details = s.details,
@@ -280,6 +315,15 @@ private fun ExoPlayback(
         // OkHttp over the AppContainer's stream client, shared with every
         // segment fetch (streamDataSourceFactory, StreamPlayer.kt).
         val httpFactory = streamDataSourceFactory(appContainer).apply { qoe?.let { setTransferListener(it) } }
+        // In a play session every address is asked with the pass that holds
+        // as it is asked, and the session's refusals are answered there
+        // (PlaySigning).
+        val signing = SessionDataSource.Factory(
+            httpFactory,
+            viewModel::signed,
+            ended = viewModel::onLinkRefused,
+            held = viewModel::onLinkHeld,
+        )
         // The subtitles, side-loaded (SubtitleChoices.kt): the sidecars of
         // /v1/items/{id}/subtitles, then the text streams of the original
         // file /play/info lists, each at the WebVTT chino-stream extracts of
@@ -354,7 +398,7 @@ private fun ExoPlayback(
         // is tens of megabytes.
         val supUris = sideSubs.filter { it.mimeType == MimeTypes.APPLICATION_PGS }.mapTo(HashSet()) { it.uri }
         val playDataSourceFactory = SupSidecarDataSource.Factory(
-            MasterRewritingDataSource.Factory(httpFactory) { master ->
+            MasterRewritingDataSource.Factory(signing) { master ->
                 withoutDuplicateSubtitles(master, sidecars).let { if (surround) it else withStereoDefault(it) }
             },
             sidecarFiles,
@@ -534,6 +578,19 @@ private fun ExoPlayback(
         save = { pos, dur -> viewModel.reportProgress(pos, dur) },
     )
 
+    // What the play session's beats say of the player; and a play session
+    // that refused a link loads the player again where it stands.
+    LaunchedEffect(player) {
+        while (true) {
+            viewModel.reportPlayOf(player)
+            delay(1_000)
+        }
+    }
+    val reloadsAtStart = remember(player) { viewModel.reloads.value }
+    LaunchedEffect(player) {
+        viewModel.reloads.collect { if (it > reloadsAtStart) player.prepare() }
+    }
+
     // Track the player's tracks list so the side panel always has the latest set.
     DisposableEffect(player) {
         // Held while this player is up and until its last save is answered:
@@ -551,6 +608,10 @@ private fun ExoPlayback(
                 if (isPlaying) viewModel.reportStarted()
                 // What auto-advance waits for: the title has played.
                 viewModel.advanceGuard.playing(isPlaying)
+            }
+            // Pressed to play: a session that was let go is taken again.
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                viewModel.reportPlayOf(player)
             }
             override fun onRenderedFirstFrame() {
                 viewModel.advanceGuard.firstFrame()
@@ -1253,7 +1314,8 @@ private fun ExoPlayback(
                     segments = ready.segments,
                     trickplayCues = ready.trickplayCues,
                     trickplayBaseUrl = ready.trickplayBaseUrl,
-                    streamToken = ready.streamToken,
+                    streamToken = viewModel.passNow(ready.streamToken),
+                    onPreviewRefused = viewModel::onLinkRefused,
                     muted = choices.muted,
                     volume = choices.volume,
                     onPlayPause = {
@@ -2235,6 +2297,14 @@ private fun SubtitleBanner(label: String, durationMs: Long = 2_000, onDismiss: (
     }
 }
 
+/** What the play session's next beat says of [player]: paused or playing,
+ *  where it is, and the height it plays at. */
+private fun PlayerViewModel.reportPlayOf(player: ExoPlayer) = reportPlay(
+    paused = !player.playWhenReady,
+    positionSec = (player.currentPosition / 1000L).toInt(),
+    height = player.videoFormat?.height?.takeIf { it > 0 },
+)
+
 @Composable
 private fun Centered(text: String, isError: Boolean = false) {
     Box(
@@ -2271,7 +2341,7 @@ internal fun BufferingIndicator() {
 }
 
 @Composable
-private fun PreparingSpinner() {
+internal fun PreparingSpinner(diameter: Dp = 56.dp, thickness: Dp = 5.dp) {
     val infinite = rememberInfiniteTransition(label = "spinner")
     val rotation by infinite.animateFloat(
         initialValue = 0f,
@@ -2281,8 +2351,8 @@ private fun PreparingSpinner() {
         ),
         label = "spinner_rotation",
     )
-    Canvas(modifier = Modifier.size(56.dp)) {
-        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    Canvas(modifier = Modifier.size(diameter)) {
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = thickness.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
         // Background track — full circle at low opacity.
         drawArc(
             color = Color(0x33FFFFFF),

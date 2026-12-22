@@ -40,6 +40,8 @@ import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.api.Episode
 import cloud.nalet.chino.tv.data.api.LoadFailure
+import cloud.nalet.chino.tv.data.play.OtherPlayDevice
+import cloud.nalet.chino.tv.data.play.OtherPlaySession
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.ui.browse.PosterGridCard
 import cloud.nalet.chino.tv.ui.detail.DetailActions
@@ -301,6 +303,41 @@ class FocusScreenshotTest {
     // back is the one way on.
     @Test fun playerStopFocused() = shot("player_stop_focused") { PlayerStop(StopCause.SignInRefused, "HTTP 401") }
     @Test fun playerStopRemovedFocused() = shot("player_stop_removed_focused") { PlayerStop(StopCause.Removed, "HTTP 404") }
+
+    // As many streams play as the account may: a row for each with its stop,
+    // and cancel, focused. The times are the TV's clock, here set to UTC.
+    @Test fun playElsewhereFocused() {
+        val zone = java.util.TimeZone.getDefault()
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+        try {
+            shot("play_elsewhere_focused") {
+                cloud.nalet.chino.tv.ui.player.PlayingElsewhereDialog(
+                    elsewhere = cloud.nalet.chino.tv.ui.player.PlayingElsewhere(
+                        maxStreams = 2,
+                        sessions = listOf(
+                            OtherPlaySession(
+                                "o1", OtherPlayDevice("Kitchen tablet", "tablet"), "Harbour Light",
+                                state = "playing", startedAt = "2026-01-10T18:42:00Z",
+                            ),
+                            OtherPlaySession(
+                                "o2", OtherPlayDevice("Phone", "phone"), "Paper Station",
+                                state = "paused", startedAt = "2026-01-10T19:05:00Z",
+                            ),
+                        ),
+                    ),
+                    onStop = {},
+                    onCancel = {},
+                )
+            }
+        } finally {
+            java.util.TimeZone.setDefault(zone)
+        }
+    }
+
+    // The stream an admin stopped: who did, and back, focused.
+    @Test fun playStoppedFocused() = shot("play_stopped_focused") {
+        cloud.nalet.chino.tv.ui.player.StreamStoppedScreen(by = "admin", name = "Ada", onBack = {})
+    }
 
     /**
      * Renders [content] in the theme on the page background, moves the
