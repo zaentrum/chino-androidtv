@@ -945,6 +945,130 @@ class AddonPagesScreenTest {
         assertFocusOn("nothing safe left: the menu closed, on its row", "Monkaa")
     }
 
+    private fun cancel(item: String, key: String = "cancel", label: String = key) = menuAction(key, label, item = item)
+
+    private fun episode(title: String, open: ContentOpen?, vararg actions: ContentAction, status: String = "on its way") =
+        ListItem(title, "", "", "", Status(status, StatusState.Information), "", open, actions.toList(), progress = FETCHING)
+
+    private fun hold(title: String) {
+        compose.onNodeWithContentDescription(title, substring = true).performSemanticsAction(SemanticsActions.OnLongClick)
+        compose.waitForIdle()
+    }
+
+    private fun read(vararg rows: ListItem) {
+        onTheirWay = rows.toList()
+        advance(5_000)
+    }
+
+    @Test
+    fun `19_C21 a menu never acts on another row that opens the same page`() {
+        val page = ContentOpen.Item("show")
+        onTheirWay = listOf(episode("Episode one", page, cancel("ep-1")), episode("Episode two", page, cancel("ep-2")))
+        val reads = progressReads()
+        show(reads, page(asked))
+        hold("Episode one")
+        assertFocusOn("the menu", "cancel")
+        read(episode("Episode two", page, cancel("ep-2")))
+        compose.onNodeWithText("cancel").assertDoesNotExist()
+        assertFocusOn("the row that took its place", "Episode two")
+        assertTrue(reads.acted.isEmpty())
+    }
+
+    @Test
+    fun `19_C21 a row without an open stays itself when its actions change, its menu open and its failure told`() {
+        val sintel = episode("Sintel", null, cancel("s"))
+        onTheirWay = listOf(episode("Monkaa", null, cancel("m")), sintel, episode("Spring", null, cancel("p")))
+        show(progressReads(), page(asked))
+        press(Key.DirectionDown)
+        hold("Sintel")
+        read(
+            episode("Sintel", null, cancel("s", "retry", "try again"), status = "failed").copy(progress = null),
+            episode("Spring", null, cancel("p")),
+        )
+        assertFocusOn("the menu, still its row's", "try again")
+        val told = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion) and hasContentDescription("Sintel, failed")
+        compose.onNode(told).assertExists()
+    }
+
+    @Test
+    fun `19_C21 a row without an open keeps the focus when its actions change and a row above leaves`() {
+        onTheirWay = listOf("Monkaa", "Sintel", "Spring").map { episode(it, null, cancel(it)) }
+        show(progressReads(), page(asked))
+        press(Key.DirectionDown)
+        read(episode("Sintel", null, cancel("Sintel", "retry", "try again"), status = "failed"), onTheirWay[2])
+        assertFocusOn("its own row", "Sintel")
+    }
+
+    private fun oneThing(vararg actions: ContentAction) =
+        ContentRead.Answered(ContributionContent.OneThing(onItsWay(FETCHING).copy(actions = actions.toList())))
+
+    @Test
+    fun `19_C21 on a page for one thing the focus is never moved onto a destructive button that does not ask`() {
+        var now = oneThing(menuAction("pause", "pause"))
+        val reads = ListedReads(all) { _, _ -> now }
+        show(reads, page(title, mapOf("id" to "7")))
+        assertFocusOn("the page", "pause")
+        now = oneThing(menuAction("remove", "remove", danger = true))
+        advance(5_000)
+        compose.onNodeWithText("remove").assertExists()
+        press(Key.DirectionCenter)
+        assertEquals(emptyList<String>(), reads.acted.toList())
+    }
+
+    /** The row of [title] is whole on the screen; where it stands. */
+    private fun placeOf(title: String): Float {
+        val node = compose.onNodeWithContentDescription(title, substring = true).fetchSemanticsNode()
+        val top = node.positionInRoot.y
+        val height = compose.onRoot().fetchSemanticsNode().size.height
+        assertTrue("$title is at $top to ${top + node.size.height} of $height", top >= 0f && top + node.size.height <= height)
+        return top
+    }
+
+    @Test
+    fun `19_C21 rows coming above the focused one leave it in view, and nothing moves while it is`() {
+        val rows = listOf("Monkaa", "Sintel").map { episode(it, ContentOpen.Item(it), cancel(it)) }
+        onTheirWay = rows
+        show(progressReads(), page(asked))
+        press(Key.DirectionDown)
+        val before = placeOf("Sintel")
+        read(*rows.toTypedArray(), episode("Spring", ContentOpen.Item("spring")))
+        assertEquals("a row below came", before, placeOf("Sintel"), 1f)
+        val above = (1..6).map { episode("Episode $it", ContentOpen.Item("e$it")) }
+        read(*above.toTypedArray(), *rows.toTypedArray())
+        assertFocusOn("the same row", "Sintel")
+        placeOf("Sintel")
+    }
+
+    /** Six rows, the last alone on its way, and the focus [down] rows below the first. */
+    private fun sixRows(down: Int): List<ListItem> {
+        val rows = (1..6).map { episode("Episode $it", ContentOpen.Item("e$it")).copy(progress = null) }
+        onTheirWay = rows.dropLast(1) + rows.last().copy(progress = FETCHING)
+        show(progressReads(), page(asked))
+        repeat(down) { press(Key.DirectionDown) }
+        assertFocusOn("DOWN", "Episode ${down + 1}")
+        placeOf("Episode ${down + 1}")
+        return rows
+    }
+
+    @Test
+    fun `19_C21 rows growing above the focused one leave it in view`() {
+        val rows = sixRows(down = 4)
+        val grown = FETCHING.copy(failed = 1, lastReport = "2026-11-02T11:00:00Z")
+        onTheirWay = rows.take(4).map { it.copy(note = "asked by Anna", progress = grown) } + onTheirWay.drop(4)
+        advance(5_000)
+        assertFocusOn("the same row", "Episode 5")
+        placeOf("Episode 5")
+    }
+
+    @Test
+    fun `19_C21 two rows coming above the focused one leave it in view`() {
+        sixRows(down = 3)
+        onTheirWay = listOf("New one", "New two").map { episode(it, ContentOpen.Item(it)) } + onTheirWay
+        advance(5_000)
+        assertFocusOn("the same row", "Episode 4")
+        placeOf("Episode 4")
+    }
+
     @Test
     fun `19_C21 a screen reader is told a changed status, never a number`() {
         val reads = progressReads()

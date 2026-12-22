@@ -171,17 +171,94 @@ fun actionFailed(refused: Boolean, addonTitle: String): String =
 fun actionId(action: ContentAction): String =
     "${action.key} ${action.with.keys.sorted().joinToString(",") { "$it=${action.with.getValue(it)}" }}"
 
-/** Each row of a list, as a key of its own that stays with it while rows
- *  before it come and go: where it leads, else its title and its actions'
- *  values; one the same as an earlier row's is told apart by its count. */
-fun rowKeys(items: List<ListItem>): List<String> {
-    val seen = HashMap<String, Int>()
-    return items.map { item ->
-        val base = item.open?.let { "open $it" } ?: "row ${item.title} ${item.actions.joinToString(" ") { actionId(it) }}"
-        val n = (seen[base] ?: 0) + 1
-        seen[base] = n
-        if (n == 1) base else "$base #$n"
+// ─── one row, from one read to the next ──────────────────────────────────────
+
+/** A list as one read showed it, its rows followed from the read before. */
+data class FollowedRows(
+    val items: List<ListItem>,
+    /** Each row's own key, no two alike: the same as long as it is the same row. */
+    val keys: List<String>,
+    /** Each row's count of the reads its open menu had to close at. */
+    val closes: List<Int>,
+    /** The number of the next key told apart by one. */
+    val next: Int,
+)
+
+private fun canonical(values: Map<String, Any>): String = values.toSortedMap().toString()
+
+/** What a row is known by: where it leads and the values its actions carry,
+ *  not their names; its title where it has neither. */
+private fun knownBy(row: ListItem): String {
+    val values = row.actions.filter { it.with.isNotEmpty() }.map { canonical(it.with) }.distinct().sorted()
+    val open = when (val o = row.open) {
+        is ContentOpen.Item -> "item ${o.item}"
+        is ContentOpen.Page -> "page ${o.key} ${canonical(o.with)}"
+        null -> null
     }
+    if (open == null && values.isEmpty()) return "title ${row.title}"
+    return "row $open ${values.joinToString(" ")}"
+}
+
+/** The places of each of [names], by name. */
+private fun placesBy(names: List<String>): Map<String, List<Int>> = names.indices.groupBy { names[it] }
+
+/**
+ * The rows of a list just read, followed from the read [before] (null for the
+ * first), as chino-web's followRows. A row is the one known by the same
+ * ([knownBy]). Rows known by the same are told apart by their titles; where
+ * one of them left, no menu of theirs stays open. A row that can't be matched
+ * so is the one of its title, where that title stands once in both reads. Any
+ * other row is a new one. A new row's key is made of what it is known by and
+ * its title, so a page drawn anew knows its rows again.
+ */
+fun followRows(before: FollowedRows?, items: List<ListItem>): FollowedRows {
+    val was = before?.items.orEmpty()
+    val ids = items.map(::knownBy)
+    val oldIds = was.map(::knownBy)
+    val now = placesBy(ids)
+    val from = arrayOfNulls<Int>(items.size)
+    val taken = HashSet<Int>()
+    fun match(j: Int, i: Int) {
+        from[j] = i
+        taken += i
+    }
+    // What rows were known by, where one of several so known left.
+    val parted = HashSet<String>()
+    for ((id, olds) in placesBy(oldIds)) {
+        val news = now[id].orEmpty()
+        if (olds.size == 1 && news.size == 1) {
+            match(news[0], olds[0])
+            continue
+        }
+        val free = news.toMutableList()
+        val pairs = mutableListOf<Pair<Int, Int>>()
+        for (i in olds) {
+            val at = free.indexOfFirst { items[it].title == was[i].title }
+            if (at >= 0) pairs += free.removeAt(at) to i
+        }
+        if (pairs.size == olds.size) {
+            pairs.forEach { (j, i) -> match(j, i) }
+        } else if (olds.size > 1) {
+            parted += id
+        }
+    }
+    val titles = placesBy(items.map { it.title })
+    for ((title, olds) in placesBy(was.map { it.title })) {
+        val news = titles[title].orEmpty()
+        if (olds.size == 1 && news.size == 1 && olds[0] !in taken && from[news[0]] == null) match(news[0], olds[0])
+    }
+    var next = before?.next ?: 2
+    // No new row takes the key of a row of the read before.
+    val used = HashSet(before?.keys.orEmpty())
+    val keys = items.indices.map { j ->
+        from[j]?.let { return@map before!!.keys[it] }
+        val base = "${ids[j]} ${items[j].title}"
+        var key = base
+        while (!used.add(key)) key = "$base #${next++}"
+        key
+    }
+    val closes = from.map { i -> if (i == null) 0 else before!!.closes[i] + (if (oldIds[i] in parted) 1 else 0) }
+    return FollowedRows(items, keys, closes, next)
 }
 
 /**

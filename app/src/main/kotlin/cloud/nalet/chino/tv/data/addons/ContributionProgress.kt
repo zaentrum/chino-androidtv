@@ -319,8 +319,7 @@ data class ProgressThing(val key: String, val title: String, val status: Status?
 /** A content's rows, or its page; none for any other template. */
 fun thingsOf(content: ContributionContent): List<ProgressThing> = when (content) {
     is ContributionContent.ListOf -> {
-        val keys = rowKeys(content.items)
-        content.items.mapIndexed { i, item -> ProgressThing(keys[i], item.title, item.status, item.progress) }
+        content.items.mapIndexed { i, item -> ProgressThing(content.followed.keys[i], item.title, item.status, item.progress) }
     }
     is ContributionContent.OneThing -> content.detail.let { listOf(ProgressThing("page", it.title, it.status, it.progress)) }
     else -> emptyList()

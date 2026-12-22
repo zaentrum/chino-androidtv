@@ -1,6 +1,13 @@
 package cloud.nalet.chino.tv.ui.addons
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.onFocusedBoundsChanged
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,7 +63,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import cloud.nalet.chino.tv.data.addons.rowKeys
+import cloud.nalet.chino.tv.data.addons.FollowedRows
 import kotlinx.coroutines.awaitCancellation
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
@@ -384,6 +391,7 @@ private fun listFailedSentence(status: Int?): String =
  * focus only where the person hasn't moved it ([held]). [onGone] hears that
  * the contribution is gone.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PageShown(
     c: Contribution,
@@ -419,13 +427,15 @@ private fun PageShown(
     // A row with an action sent opens none, as its actions rest.
     val onHold: OnHold = { item, row ->
         if (item.actions.none(actions::busy)) {
-            val items = listItems(shown)
-            val at = items.indexOfFirst { it === item }
-            if (at >= 0) {
+            val rows = followedRows(shown)
+            // Its row by its requester: the one drawn may be a copy of the
+            // item, its open left out.
+            val at = rows?.keys?.indexOfFirst { back.requester(listBackKey(it)) === row } ?: -1
+            if (rows != null && at >= 0) {
                 giveBack.to = row
                 giveBack.at = at
-                giveBack.onItsWay = items.any { row -> row.progress != null }
-                heldRow = HeldRow(rowKeys(items)[at], item)
+                giveBack.onItsWay = rows.items.any { it.progress != null }
+                heldRow = HeldRow(rows.keys[at], rows.closes[at])
             }
         }
     }
@@ -445,6 +455,21 @@ private fun PageShown(
     }
     val told by reads.told.collectAsState()
     val over = heldRow != null || actions.asking != null
+    // Where the page's content goes when what had the focus is gone: its
+    // first - on a page for one thing only a button that is not destructive or
+    // asks first, else the rail, so that OK never does what nobody chose.
+    suspend fun putFirst() {
+        val detail = ((shown as? Shown.Drawn)?.content as? ContributionContent.OneThing)?.detail
+        val to = if (detail == null || detail.actions.isEmpty()) {
+            first
+        } else {
+            detail.actions.firstOrNull { !it.danger || it.confirm.isNotEmpty() }?.let(focusOf)
+        }
+        if (to == null || !held.put(to)) held.put(railFocus)
+    }
+    val scroll = rememberScrollState()
+    val inView = remember { KeptInView() }
+    inView.margin = with(LocalDensity.current) { Shell.Gutter.toPx() }
     LaunchedEffect(over) {
         if (over) return@LaunchedEffect
         val to = giveBack.to ?: return@LaunchedEffect
@@ -454,10 +479,10 @@ private fun PageShown(
         if (held.put(to)) return@LaunchedEffect
         // Its row left the list meanwhile, or is another by its key now: the
         // row in its place.
-        val keys = rowKeys(listItems(shown))
+        val keys = followedRows(shown)?.keys.orEmpty()
         val there = giveBack.at?.let { at -> rowInItsPlace(keys, at, giveBack.onItsWay) }
         if (there != null && held.put(back.requester(listBackKey(there)))) return@LaunchedEffect
-        if (!held.put(first)) held.put(railFocus)
+        putFirst()
     }
     // A row's menu stays open while the list is read again, with the row's
     // actions as they are now; it goes where its row, or its actions, went.
@@ -477,7 +502,8 @@ private fun PageShown(
                 },
             )
             heldRow?.let { h ->
-                val item = rowNow(shown, h) ?: h.item
+                // Never another row's, nor one that can't be told from others.
+                val item = rowNow(shown, h) ?: return@let
                 CardActionsMenu(
                     title = item.title,
                     name = actionsFor(item.title),
@@ -507,20 +533,26 @@ private fun PageShown(
     LaunchedEffect(shown) {
         val before = rowsBefore.keys
         val onItsWay = rowsBefore.onItsWay
-        val items = listItems(shown)
-        val after = rowKeys(items).map(::listBackKey)
+        val rows = followedRows(shown)
+        val after = rows?.keys.orEmpty().map(::listBackKey)
         rowsBefore.keys = after
-        rowsBefore.onItsWay = items.any { it.progress != null }
+        rowsBefore.onItsWay = rows?.items.orEmpty().any { it.progress != null }
         if (shown !is Shown.Drawn || !hadIt) return@LaunchedEffect
         withFrameNanos { }
         if (heldRow != null || actions.asking != null) return@LaunchedEffect
         // The focus stays on its row, or goes to the row that took its place.
         val at = before.indexOf(hadRow)
         val left = at >= 0 && hadRow !in after
-        if (content.has && !left) return@LaunchedEffect
         val row = if (left) rowInItsPlace(after, at, onItsWay) else hadRow?.takeIf { it in after }
-        if (row != null && held.put(back.requester(row))) return@LaunchedEffect
-        if (!held.put(first)) held.put(railFocus)
+        // The read may leave the focus on the page, yet on another row.
+        val there = content.has && !left && (row == null || back.lastFocused == row)
+        if (!there && (row == null || !held.put(back.requester(row)))) {
+            putFirst()
+            return@LaunchedEffect
+        }
+        // Rows may have come, or grown, above it: it is brought into view.
+        withFrameNanos { }
+        inView.show(scroll)
     }
     LaunchedEffect(shown::class) {
         when (shown) {
@@ -550,7 +582,9 @@ private fun PageShown(
         modifier = Modifier
             .fillMaxSize()
             .onFocusChanged { content.has = it.hasFocus }
-            .verticalScroll(rememberScrollState())
+            .onGloballyPositioned { inView.page = it }
+            .onFocusedBoundsChanged { inView.focused = it }
+            .verticalScroll(scroll)
             .padding(start = Shell.Gutter, top = Shell.Gutter, end = Shell.Gutter, bottom = Shell.Gutter),
     ) {
         // A page for one thing is named by what it shows: its template puts
@@ -577,18 +611,45 @@ private fun PageShown(
     }
 }
 
-/** A list's row whose actions show: its key, and the row as it was held. */
-private class HeldRow(val key: String, val item: ListItem)
+/** A list's row whose actions show: its key, and its count of the reads its
+ *  menu had to close at, as it was held. */
+private class HeldRow(val key: String, val closes: Int)
 
-/** The rows of a list that shows; none for anything else. */
-private fun listItems(shown: Shown): List<ListItem> =
-    ((shown as? Shown.Drawn)?.content as? ContributionContent.ListOf)?.items.orEmpty()
+/** The rows of a list that shows; null for anything else. */
+private fun followedRows(shown: Shown): FollowedRows? =
+    ((shown as? Shown.Drawn)?.content as? ContributionContent.ListOf)?.followed
 
-/** The row held, as the list holds it now; null where it left, or has no
- *  actions any more. */
+/** Where the page and what has the focus on it are drawn, for the focused
+ *  item to be brought back into view after a read. Not a state. */
+private class KeptInView {
+    var page: LayoutCoordinates? = null
+    var focused: LayoutCoordinates? = null
+
+    /** The room kept between the item and the page's edge. */
+    var margin = 0f
+
+    /** Scrolls only as far as the focused item is off the page. */
+    suspend fun show(scroll: ScrollState) {
+        val page = page?.takeIf { it.isAttached } ?: return
+        val item = focused?.takeIf { it.isAttached } ?: return
+        val at = page.localBoundingBoxOf(item, clipBounds = false)
+        val height = page.size.height
+        val by = when {
+            at.top < 0f -> at.top - margin
+            at.bottom > height -> minOf(at.bottom - height + margin, at.top - margin)
+            else -> return
+        }
+        scroll.scrollBy(by)
+    }
+}
+
+/** The row held, as the list holds it now; null where it left, can no longer
+ *  be told from another, or has no actions any more. */
 private fun rowNow(shown: Shown, held: HeldRow): ListItem? {
-    val items = listItems(shown)
-    return items.getOrNull(rowKeys(items).indexOf(held.key))?.takeIf { it.actions.isNotEmpty() }
+    val rows = followedRows(shown) ?: return null
+    val at = rows.keys.indexOf(held.key)
+    if (at < 0 || rows.closes[at] != held.closes) return null
+    return rows.items[at].takeIf { it.actions.isNotEmpty() }
 }
 
 /** The row that takes the place [at] of one that left: the one there now.
