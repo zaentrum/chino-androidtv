@@ -60,11 +60,12 @@ class PlaySessions(
      *  title's player takes it. */
     private var handed: PlaySession? = null
 
-    fun play(itemId: String, extraId: String?, account: suspend () -> RequestAccount?): PlaySession =
-        session("play", itemId, extraId, account)
+    /** [hidden]: the player asking is not shown; it opens as it is. */
+    fun play(itemId: String, extraId: String?, hidden: Boolean = false, account: suspend () -> RequestAccount?): PlaySession =
+        session("play", itemId, extraId, account, hidden)
 
-    fun zap(itemId: String, account: suspend () -> RequestAccount?): PlaySession =
-        session("zap", itemId, null, account)
+    fun zap(itemId: String, hidden: Boolean = false, account: suspend () -> RequestAccount?): PlaySession =
+        session("zap", itemId, null, account, hidden)
 
     /** Whether the server has kept sessions before: then nothing is asked of
      *  a play route ahead of a session. */
@@ -84,6 +85,7 @@ class PlaySessions(
         itemId: String,
         extraId: String?,
         account: suspend () -> RequestAccount?,
+        hidden: Boolean,
     ) = PlaySession(
         port = AccountSessions(api, account),
         kind = kind,
@@ -96,6 +98,7 @@ class PlaySessions(
         known = ::serverKeepsSessions,
         itemId = itemId,
         extraId = extraId,
+        startParked = hidden,
     )
 
     private fun keeps(yes: Boolean) {

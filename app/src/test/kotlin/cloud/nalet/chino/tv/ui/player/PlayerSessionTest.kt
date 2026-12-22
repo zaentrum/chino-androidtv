@@ -317,6 +317,21 @@ class PlayerSessionTest {
     }
 
     @Test
+    fun `a title loaded anew while the app is hidden opens nothing until it is back`() {
+        val vm = player()
+        ready(vm)
+        vm.onLeft()
+        waitFor("the end") { server.ends == listOf("s1") }
+        // A reload the hidden player asks for.
+        vm.prepare(quality = null)
+        settle()
+        assertEquals(1, server.opens.size)
+
+        vm.onShown()
+        assertEquals("pass-2", ready(vm).masterPass)
+    }
+
+    @Test
     fun `while the session is lost, what the screen builds itself carries the account's token`() {
         val vm = player()
         ready(vm)

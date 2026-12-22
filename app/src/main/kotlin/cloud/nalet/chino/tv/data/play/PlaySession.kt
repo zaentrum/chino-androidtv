@@ -125,6 +125,8 @@ class PlaySession internal constructor(
     private val known: () -> Boolean,
     itemId: String,
     extraId: String? = null,
+    /** Made for a player that is not shown: opened only as it is. */
+    startParked: Boolean = false,
 ) {
     private data class Title(val itemId: String, val extraId: String?)
 
@@ -146,8 +148,9 @@ class PlaySession internal constructor(
     @Volatile
     private var reported = PlayReport()
 
+    /** The player is left, the app in the background too: nothing is opened. */
     @Volatile
-    private var parked = false
+    private var parked = startParked
 
     @Volatile
     private var closed = false
@@ -235,7 +238,8 @@ class PlaySession internal constructor(
     fun park() {
         if (closed) return
         val held = _state.value
-        if (held !is SessionState.Open && held != SessionState.Opening && held != SessionState.None) return
+        if (held is SessionState.Stopped || held == SessionState.Missing) return
+        // At the limit too: a stop under way must open nothing.
         parked = true
         if (held is SessionState.Open && _state.compareAndSet(held, SessionState.Parked)) {
             scope.launch { end(held.id) }
@@ -302,6 +306,11 @@ class PlaySession internal constructor(
     /** Under [openLock]. */
     private suspend fun openNow(quietly: Boolean = false) {
         if (closed || _state.value is SessionState.Stopped) return
+        // Whoever asks: nothing is opened while the player is left.
+        if (parked) {
+            settle(SessionState.Parked)
+            return
+        }
         if (!quietly) _state.update { if (closed) SessionState.Closed else SessionState.Opening }
         val wanted = title
         // Read before the answer, which may say otherwise.

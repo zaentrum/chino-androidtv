@@ -363,8 +363,9 @@ class PlayerViewModel(
                 // Nothing is asked of a stream before its play session is open,
                 // or known not to be: it waits while streams are in the way.
                 if (session != null) {
-                    // A new stream is asked for: it takes its place again.
-                    session.resume()
+                    // A new stream is asked for: it takes its place again -
+                    // not while the app is hidden, but as it is back.
+                    if (!away) session.resume()
                     when (val settled = session.settled()) {
                         is SessionState.Stopped, SessionState.Missing -> {
                             onSession(settled)
@@ -1104,7 +1105,7 @@ class PlayerViewModel(
         val taken = handed?.takeIf { it.state.value is SessionState.Open || it.state.value == SessionState.Parked }
         if (taken == null) handed?.close()
         val session = taken?.also { it.show(itemId, extraId, atOnce = true) }
-            ?: sessions.play(itemId, extraId) { playsForAccount.account() }
+            ?: sessions.play(itemId, extraId, hidden = away) { playsForAccount.account() }
         play = session
         playWatch?.cancel()
         playWatch = viewModelScope.launch { session.state.collect(::onSession) }

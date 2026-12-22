@@ -217,7 +217,7 @@ class ZapViewModel(
             it.show(itemId)
             return it
         }
-        val session = sessions.zap(itemId, account)
+        val session = sessions.zap(itemId, hidden = away, account)
         play = session
         playWatch?.cancel()
         playWatch = viewModelScope.launch { session.state.collect(::onSession) }
@@ -295,9 +295,11 @@ class ZapViewModel(
 
     /** Whether [error] is the play session's to answer, and no dead card. */
     fun refused(error: PlaybackException): Boolean {
-        if (sessionRefusalOf(error) != SESSION_ENDED) return false
-        onLinkRefused()
-        return true
+        if (sessionRefusalOf(error) == SESSION_ENDED) {
+            onLinkRefused()
+            return true
+        }
+        return false
     }
 
     /** A link of the player's was refused as its session's end: asks the

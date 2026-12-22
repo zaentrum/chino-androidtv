@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.data.play
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -171,6 +172,26 @@ class PlaySessionTest {
         runCurrent()
         assertEquals(SessionState.None, session.state.value)
         advanceTimeBy(20_000)
+        runCurrent()
+        assertEquals("pass-1", session.pass())
+    }
+
+    @Test
+    fun `left at the limit, a stop's answer opens nothing until the player is back`() = runTest {
+        server.openAnswers += Answer.Refused(
+            refusal(409, """{"error":"too_many_streams","maxStreams":1,"sessions":[{"id":"o1","device":{"name":"Phone"}}]}"""),
+        )
+        val session = playSession(server)
+        runCurrent()
+        // "stop" is pressed, and the remote's Home right after it.
+        backgroundScope.launch { session.stopOther("o1") }
+        session.park()
+        advanceTimeBy(120_000)
+        runCurrent()
+        assertEquals(listOf("o1"), server.ends)
+        assertEquals(1, server.opens.size)
+
+        session.resume()
         runCurrent()
         assertEquals("pass-1", session.pass())
     }

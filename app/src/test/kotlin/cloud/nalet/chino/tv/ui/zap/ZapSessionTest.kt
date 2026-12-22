@@ -167,6 +167,19 @@ class ZapSessionTest {
     }
 
     @Test
+    fun `Zap left while it loads opens nothing until it is shown again`() {
+        val zap = zap()
+        zap.onLeft()
+        settle()
+        assertEquals(0, server.opens.size)
+
+        zap.onShown()
+        zap.card()
+        assertEquals(1, server.opens.size)
+        assertEquals(SEGMENT.replace("account-token", "pass-1"), zap.signed(SEGMENT))
+    }
+
+    @Test
     fun `the session ends as Zap is closed`() {
         zap().card()
         store.clear()
