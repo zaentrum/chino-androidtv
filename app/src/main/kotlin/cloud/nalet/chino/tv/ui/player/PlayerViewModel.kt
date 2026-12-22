@@ -535,9 +535,9 @@ class PlayerViewModel(
     }
 
     /** What "try again" on the stop prepares: the q and the second the play
-     *  stopped at - null, as in [prepare], where it had not begun - and the
-     *  token the server refused, where that stopped it. */
-    private data class Again(val quality: String? = null, val atSec: Int? = null, val refusedToken: String? = null)
+     *  stopped at - null, as in [prepare], where it had not begun. A token
+     *  the server refused is forgotten by then ([recoverFromError]). */
+    private data class Again(val quality: String? = null, val atSec: Int? = null)
 
     private var again = Again()
 
@@ -554,7 +554,7 @@ class PlayerViewModel(
         recovery = PlaybackRecovery()
         lastTechnicalError = null
         _errorReport.value = BugReportState.Idle
-        prepare(quality = again.quality, atSec = again.atSec, refusedToken = again.refusedToken)
+        prepare(quality = again.quality, atSec = again.atSec)
     }
 
     /**
@@ -744,7 +744,6 @@ class PlayerViewModel(
                 again = Again(
                     quality = cur.currentQuality,
                     atSec = positionMs?.let { (it / 1000L).toInt() } ?: cur.resumePositionSec,
-                    refusedToken = cur.streamToken.takeIf { httpStatus == 401 && it.isNotEmpty() },
                 )
             }
             _state.value = PlayerUiState.Error(

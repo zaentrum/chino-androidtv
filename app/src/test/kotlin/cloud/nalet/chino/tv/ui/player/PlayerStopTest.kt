@@ -54,11 +54,15 @@ class PlayerStopTest {
         return screen.player()
     }
 
+    /** The token of the stream that stopped. */
+    private var failedToken = ""
+
     /** The player fails with [status] at [atMs] until the play stops. */
     private fun stopsWith(status: Int, atMs: Long, url: String = SEGMENT) {
         var tries = 0
         while (vm.state.value !is PlayerUiState.Error) {
             check(tries++ < 12) { "still going: ${vm.state.value}" }
+            failedToken = ready.streamToken
             compose.runOnIdle { vm.onPlayerError(playerError(status, url), positionMs = atMs, playWhenReady = true) }
             screen.waitFor("the next player, or the stop") { vm.state.value !is PlayerUiState.Preparing }
         }
@@ -77,9 +81,11 @@ class PlayerStopTest {
 
     @Test
     fun `a sign-in refused again stops with its sentence, and try again starts where it stopped, on another token`() {
-        val first = playing()
+        val opened = playing()
+        // The first refusal is signed anew, and the title plays on to the next.
+        compose.runOnIdle { vm.onPlayerError(playerError(401, SEGMENT), positionMs = 3_000_000, playWhenReady = true) }
+        val first = screen.player(after = opened)
         stopsWith(401, atMs = 3_331_000)
-        val refused = "token-2"
 
         assertShown("couldn't play this title")
         assertShown("The server didn't accept your sign-in.")
@@ -93,7 +99,7 @@ class PlayerStopTest {
         assertEquals(3_331, ready.resumePositionSec)
         assertEquals(3_331_000L, compose.runOnIdle { again.currentPosition })
         assertTrue(compose.runOnIdle { again.playWhenReady })
-        assertNotEquals(refused, ready.streamToken)
+        assertNotEquals(failedToken, ready.streamToken)
         assertEquals("high", ready.currentQuality)
     }
 
