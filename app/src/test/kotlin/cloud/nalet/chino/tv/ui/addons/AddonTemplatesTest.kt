@@ -43,6 +43,7 @@ import cloud.nalet.chino.tv.data.addons.Status
 import cloud.nalet.chino.tv.data.addons.StatusState
 import cloud.nalet.chino.tv.data.addons.TRY_AGAIN
 import cloud.nalet.chino.tv.data.addons.Template
+import cloud.nalet.chino.tv.data.api.ReadableRetryAfter
 import cloud.nalet.chino.tv.ui.theme.ChinoSignalAmber
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import coil.request.CachePolicy
@@ -50,9 +51,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import okhttp3.Authenticator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -455,6 +458,10 @@ class AddonTemplatesTest {
         assertNull("no HTTP cache", client.cache)
         assertFalse("no redirect followed", client.followRedirects)
         assertFalse(client.followSslRedirects)
-        assertTrue("nothing signs it", client.interceptors.isEmpty() && client.networkInterceptors.isEmpty())
+        // No bearer: nothing adds one to a request or answers a 401. The one
+        // interceptor reads a response's Retry-After.
+        assertTrue("nothing signs it", client.interceptors.isEmpty())
+        assertEquals("only the reader of Retry-After", listOf(ReadableRetryAfter), client.networkInterceptors)
+        assertSame("no 401 is answered", Authenticator.NONE, client.authenticator)
     }
 }

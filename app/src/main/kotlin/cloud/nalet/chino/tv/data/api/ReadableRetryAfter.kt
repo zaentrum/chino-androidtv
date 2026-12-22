@@ -13,7 +13,7 @@ import okhttp3.Response
  * after. Every client has it whose caller does not catch the exception: all
  * but the two of the first setup, which catch whatever a call throws.
  */
-private object ReadableRetryAfter : Interceptor {
+internal object ReadableRetryAfter : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val response = chain.proceed(chain.request())
         val named = response.header("Retry-After") ?: return response
