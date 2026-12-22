@@ -71,6 +71,17 @@ class PlayingElsewhereDialogTest {
     }
 
     @Test
+    fun `the remote's BACK is cancel`() {
+        var cancelled = 0
+        show { PlayingElsewhereDialog(elsewhere = elsewhere.value, onStop = { stopped += it }, onCancel = { cancelled++ }) }
+        compose.waitForIdle()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(1, cancelled)
+        assertEquals(emptyList<String>(), stopped)
+    }
+
+    @Test
     fun `a stopped stream says who, and back has the focus`() {
         show { StreamStoppedScreen(by = "admin", name = "Ada", onBack = {}) }
         compose.onNode(hasText("this stream was stopped")).assertExists()

@@ -1,11 +1,16 @@
 package cloud.nalet.chino.tv.ui.player
 
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
@@ -26,9 +31,11 @@ import cloud.nalet.chino.tv.feedback.FilePendingReportStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -36,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import java.io.File
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
@@ -74,10 +82,13 @@ class PlayerSessionTest {
                     defaultQuality = "high",
                 )
             }
-            "postTelemetry" -> Unit
+            "postTelemetry" -> sent.add(args[0].toString()).let { }
             else -> throw IllegalStateException("not answered: $method")
         }
     }
+
+    /** The telemetry sent, where a player has somewhere to send it. */
+    private val sent = CopyOnWriteArrayList<String>()
 
     private var playInfoPass: String? = null
     private val sessions = server.sessions(appScope)
@@ -99,6 +110,7 @@ class PlayerSessionTest {
         mode: PlayMode = PlayMode.Title(itemId),
         key: String = "one",
         sessions: PlaySessions = this.sessions,
+        telemetry: Telemetry = Telemetry(ctx) { null },
     ): PlayerViewModel = ViewModelProvider(
         store,
         viewModelFactory {
@@ -107,8 +119,8 @@ class PlayerSessionTest {
                     api = server.api,
                     streamTokens = tokens,
                     settingsStore = SettingsStore(ctx),
-                    telemetry = Telemetry(ctx) { null },
-                    bugReporter = BugReporter(server.api, emptyMap(), FilePendingReportStore(ctx.cacheDir)),
+                    telemetry = telemetry,
+                    bugReporter = BugReporter(server.api, emptyMap(), reports),
                     mode = mode,
                     appScope = appScope,
                     progressSaves = ProgressSaves(),
@@ -233,6 +245,75 @@ class PlayerSessionTest {
         assertEquals(2, server.opens.size)
         // What it asks from here is asked with the new session's pass.
         assertEquals("http://s/seg.m4s?stream=pass-2&q=high", vm.signed("http://s/seg.m4s?stream=pass-1&q=high"))
+    }
+
+    private val reports by lazy { FilePendingReportStore(File(ctx.cacheDir, "session-reports")) }
+
+    /** The error reports opened: one is kept on disk from its first error. */
+    private fun openReports() = runBlocking { reports.list() }
+
+    private fun sessionEnded() = ExoPlaybackException.createForSource(
+        HttpDataSource.InvalidResponseCodeException(
+            410, "gone", null, emptyMap(), DataSpec(Uri.parse("http://s/seg.m4s")),
+            """{"error":"session_ended","by":"admin","name":"Ada"}""".toByteArray(),
+        ),
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+    )
+
+    @Test
+    fun `a stream stopped by an admin opens no error report`() {
+        val vm = player()
+        ready(vm)
+        server.beatRefusals += refusal(410, """{"error":"session_ended","by":"admin","name":"Ada"}""")
+        vm.onPlayerError(sessionEnded(), positionMs = 600_000, playWhenReady = true)
+        waitFor("stopped, not ${vm.state.value}") { vm.state.value is PlayerUiState.StreamStopped }
+        store.clear()
+        settle()
+        assertEquals(emptyList<Any>(), openReports())
+    }
+
+    @Test
+    fun `the limit and a wait for a new session open no error report`() {
+        server.openRefusals += refusal(
+            409,
+            """{"error":"too_many_streams","maxStreams":1,"sessions":[{"id":"o1","device":{"name":"Phone"}}]}""",
+        )
+        val vm = player()
+        waitFor("the streams in the way") { vm.playingElsewhere.value != null }
+        assertEquals(Recovery.Wait, vm.recoverFromStall(positionMs = 0, loading = true, bufferedAheadMs = 0))
+        vm.stopOther("o1")
+        ready(vm)
+
+        // The pass is refused: another session is opened, and the player waits
+        // for it - at the limit too, while the title plays.
+        server.openRefusals += refusal(409, """{"error":"too_many_streams","maxStreams":1,"sessions":[]}""")
+        vm.onPlayerError(playerError(401), positionMs = 600_000, playWhenReady = true)
+        waitFor("the reload") { vm.reloads.value == 1 }
+        // A request held while the server cannot check the session.
+        vm.onLinkHeld(true)
+        assertEquals(Recovery.Wait, vm.recoverFromStall(positionMs = 600_000, loading = true, bufferedAheadMs = 0))
+        vm.onLinkHeld(false)
+        settle()
+        assertEquals(emptyList<Any>(), openReports())
+
+        // What is an error of the stream's own still opens one.
+        vm.onPlayerError(playerError(500), positionMs = 600_000, playWhenReady = true)
+        assertEquals(1, openReports().size)
+    }
+
+    @Test
+    fun `what telemetry says of a failed play carries no pass and no session id`() {
+        val vm = player(telemetry = Telemetry(ctx) { server.api })
+        ready(vm)
+        vm.reportPlaybackError(
+            code = "ERROR_CODE_IO_BAD_HTTP_STATUS",
+            message = "asked /api/v1/play/sessions/5e55/beat and /seg.m4s?stream=the-pass",
+            failedUrl = "http://media.example.org/api/v1/items/t1/play/seg.m4s?stream=the-pass",
+        )
+        waitFor("the event") { sent.any { "playback_error" in it } }
+        val event = sent.single { "playback_error" in it }
+        assertTrue(event, "stream=…" in event && "sessions/…/beat" in event)
+        assertFalse(event, "the-pass" in event || "5e55" in event)
     }
 
     @Test
