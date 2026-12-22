@@ -275,8 +275,11 @@ class AccountChangeTest {
 
     @Test
     fun `a sign-in that no longer holds leaves sign-in alone on the stack`() {
-        host("parent")
+        // Without a refresh token from the start: the store keeps one it has.
+        runBlocking { store.addOrUpdate(account("parent").copy(refreshToken = null), setActive = true) }
+        hostAt(Routes.LIBRARY)
         compose.runOnIdle { nav.navigate(Routes.SETTINGS) }
+        // Then its access token runs out.
         runBlocking { store.addOrUpdate(account("parent", expired = true)) }
         assertAloneAt(Routes.AUTH)
     }
