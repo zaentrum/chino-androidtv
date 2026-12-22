@@ -149,6 +149,10 @@ fun PlayerScreen(
     // mode closes at its end (an extra, back to its title —
     // PlayMode.closesAtEnd).
     onClose: (() -> Unit)? = null,
+    // Whether this is still the screen on top. One that was left stays
+    // composed while it fades: it looks for no next title then, and builds no
+    // player for a title that is prepared only now.
+    isOnTop: () -> Boolean = { true },
 ) {
     val state by viewModel.state.collectAsState()
     // A player that is up has the remote's keys to itself (ExoPlayback).
@@ -182,7 +186,11 @@ fun PlayerScreen(
         // Another load starts anew, also where it is done before "Preparing…"
         // was drawn.
         is PlayerUiState.Ready -> key(s.reloadKey) {
-            ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, barFocus)
+            if (remember { isOnTop() }) {
+                ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, isOnTop, barFocus)
+            } else {
+                Centered("Preparing…")
+            }
         }
     }
 }
@@ -248,6 +256,7 @@ private fun ExoPlayback(
     onPlayNext: ((String) -> Unit)?,
     onHome: (() -> Unit)?,
     onClose: (() -> Unit)?,
+    isOnTop: () -> Boolean,
     barFocus: ControlBarFocus,
 ) {
     val context = LocalContext.current
@@ -456,8 +465,11 @@ private fun ExoPlayback(
     LaunchedEffect(player, tracks, audioTracks) {
         if (tracks.isEmpty() && audioTracks.isEmpty()) return@LaunchedEffect
         // The audio track the viewer picked, on a player built anew: switched
-        // on first, and the subtitle decided once it plays - not for the
-        // language the new player started on.
+        // on first, and the subtitle decided once it plays. The order changes
+        // nothing in the end - the subtitle is decided again when the audio's
+        // language changes, and a pick in the menu holds either way - it only
+        // spares a subtitle for the language the new player started on, shown
+        // for a moment.
         if (restoreAudio(player, audioTracks, choices.audio)) return@LaunchedEffect
         val session = viewModel.subtitleSession
         val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
@@ -498,8 +510,10 @@ private fun ExoPlayback(
     var autoAdvanced by remember(player) { mutableStateOf(false) }
     // Auto-advance leaves a title only once it has played (AdvanceGuard): one
     // that ends, or reaches its credits, right after it starts stays where it
-    // is, and says so (auto_play_next_held).
+    // is, and says so (auto_play_next_held). And never one that was left: its
+    // countdown runs on while it fades.
     fun mayAutoAdvance(): Boolean {
+        if (!isOnTop()) return false
         val guard = viewModel.advanceGuard
         if (guard.mayAdvance()) return true
         viewModel.reportTelemetry("auto_play_next_held", mapOf("played_ms" to guard.playedMs().toString()))

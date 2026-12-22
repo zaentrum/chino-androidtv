@@ -58,7 +58,6 @@ import cloud.nalet.chino.tv.ui.notices.NoticesViewModel
 import cloud.nalet.chino.tv.ui.person.PersonScreen
 import cloud.nalet.chino.tv.ui.person.PersonViewModel
 import cloud.nalet.chino.tv.ui.player.PlayMode
-import cloud.nalet.chino.tv.ui.player.PlayerScreen
 import cloud.nalet.chino.tv.ui.player.PlayerViewModel
 import cloud.nalet.chino.tv.ui.search.SearchScreen
 import cloud.nalet.chino.tv.ui.search.SearchViewModel
@@ -804,23 +803,7 @@ fun ChinoTvNavHost(container: AppContainer) {
                     factory = PlayerViewModel.factory(container, PlayMode.Extra(itemId, extraId)),
                     key = "trailer/$itemId/$extraId",
                 )
-                PlayerScreen(
-                    viewModel = vm,
-                    // The chrome's Home, as for a title.
-                    onHome = {
-                        navController.navigate(Routes.LIBRARY) {
-                            popUpTo(Routes.LIBRARY) { inclusive = true }
-                        }
-                    },
-                    // At the trailer's end, and the remote's Stop. Only while it
-                    // is still the screen on top: a BACK that came first has
-                    // popped it already.
-                    onClose = {
-                        if (navController.currentBackStackEntry?.id == backStackEntry.id) {
-                            navController.popBackStack()
-                        }
-                    },
-                )
+                PlayerRoute(navController, backStackEntry, vm)
             }
             screen(
                 route = Routes.PERSON,
@@ -874,37 +857,7 @@ fun ChinoTvNavHost(container: AppContainer) {
                     // reusing the cached Ready state.
                     key = "player/$itemId/fromStart=$fromStart/fromBinge=$fromBinge/resume=$resume",
                 )
-                PlayerScreen(
-                    viewModel = vm,
-                    // Explicit Home affordance in the full-screen player chrome
-                    // (no persistent rail there). Pops the whole player/detail
-                    // stack and lands on the library root, matching the home-nav
-                    // used by the other screens' rail buttons.
-                    onHome = {
-                        navController.navigate(Routes.LIBRARY) {
-                            popUpTo(Routes.LIBRARY) { inclusive = true }
-                        }
-                    },
-                    onPlayNext = { nextId ->
-                        // Auto-chain into the next episode in binge mode so the
-                        // VM pre-skips its intro. Manual prev/next buttons in the
-                        // chrome route through the same callback but we can't
-                        // distinguish here — both feel like "user wants the next
-                        // episode now", so both get the pre-skip. If we want a
-                        // different behavior for the chrome buttons later we'd
-                        // need to thread a separate callback through.
-                        navController.navigate(Routes.player(nextId, fromBinge = true)) {
-                            popUpTo(Routes.PLAYER) { inclusive = true }
-                        }
-                    },
-                    // The remote's Stop, as BACK; only while the player is
-                    // still the screen on top, as for a trailer.
-                    onClose = {
-                        if (navController.currentBackStackEntry?.id == backStackEntry.id) {
-                            navController.popBackStack()
-                        }
-                    },
-                )
+                PlayerRoute(navController, backStackEntry, vm)
             }
         }
     }

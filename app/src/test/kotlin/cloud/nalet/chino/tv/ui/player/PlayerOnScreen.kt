@@ -34,10 +34,13 @@ import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.ProgressBody
 import cloud.nalet.chino.tv.data.api.ProgressResponse
 import cloud.nalet.chino.tv.data.api.QualityRung
+import cloud.nalet.chino.tv.data.api.Segment
+import cloud.nalet.chino.tv.data.api.SegmentsResponse
 import cloud.nalet.chino.tv.data.api.StreamTokenResponse
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.model.ItemsPage
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
 import cloud.nalet.chino.tv.feedback.FilePendingReportStore
@@ -91,6 +94,15 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** Where the viewer left off. */
     @Volatile var savedSec = 2_400
 
+    /** The title's segments. */
+    @Volatile var segments = emptyList<Segment>()
+
+    /** How often the title after this one was asked for. */
+    @Volatile var nextAsked = 0
+
+    /** What happens before that is answered. */
+    @Volatile var whenNextAsked: () -> Unit = {}
+
     /** The places saved, in seconds. */
     val saved = CopyOnWriteArrayList<Int>()
 
@@ -130,6 +142,12 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                 ),
                 defaultQuality = "high",
             )
+            "itemSegments" -> SegmentsResponse(segments)
+            "similar" -> {
+                nextAsked += 1
+                whenNextAsked()
+                ItemsPage(listOf(Item(id = "t2", title = "Another title", kind = "movie")))
+            }
             "postTelemetry" -> Unit
             "submitFeedbackParts" -> FeedbackResponse(id = 12)
             "hashCode" -> 0
