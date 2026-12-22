@@ -76,8 +76,9 @@ sealed interface PlayerUiState {
         /** The bare `?stream=` token, appended to each sprite URL so Coil can
          *  fetch the sheet without OIDC headers (same auth the master uses). */
         val streamToken: String = "",
-        /** Reload bump — PlayerScreen keys ExoPlayer factory on it so changing
-         *  quality tears down + rebuilds with the new ?q= URL. */
+        /** Which load of the title this is, another for each [prepare]:
+         *  PlayerScreen keys the playback on it, so a load builds a player of
+         *  its own, at the same address too. */
         val reloadKey: Int,
         /** The TV's audio output takes 5.1 as this prepare found it
          *  ([PlayCaps.surround]): a language's 5.1 track starts where the
@@ -257,6 +258,9 @@ class PlayerViewModel(
     /** The speed, the volume, the mute and the audio track the viewer set:
      *  kept across the players this screen builds, as the subtitles are. */
     val choices = PlayChoices()
+
+    /** The loads of the title so far ([PlayerUiState.Ready.reloadKey]). */
+    private var loads = 0
 
     /** A step down the player made by itself, said once the stream it moved
      *  to has loaded: what it says ([stepDownNotice]), null when nothing. */
@@ -489,7 +493,6 @@ class PlayerViewModel(
                     report.mode = playMode(info?.mode)
                     report.quality = resolvedQuality
                 }
-                val prev = _state.value as? PlayerUiState.Ready
                 // A step down is said once its stream is at hand, by the name
                 // the quality menu gives it ("Medium (720p)"); any other load -
                 // a pick in the menu, a reload - says nothing, and takes a
@@ -520,7 +523,7 @@ class PlayerViewModel(
                     trickplayCues = trickplayCues,
                     trickplayBaseUrl = trickplayBase,
                     streamToken = token,
-                    reloadKey = (prev?.reloadKey ?: 0) + if (prev != null) 1 else 0,
+                    reloadKey = loads++,
                     surroundAudio = caps.surround,
                     startPaused = paused,
                 )

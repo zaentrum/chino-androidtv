@@ -45,6 +45,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -178,7 +179,11 @@ fun PlayerScreen(
                 launchTrailerLink(context, link)
             },
         )
-        is PlayerUiState.Ready -> ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, barFocus)
+        // Another load starts anew, also where it is done before "Preparing…"
+        // was drawn.
+        is PlayerUiState.Ready -> key(s.reloadKey) {
+            ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, barFocus)
+        }
     }
 }
 

@@ -217,6 +217,17 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         compose.waitForIdle()
     }
 
+    /** As [waitFor], with no frame drawn meanwhile: the screen sees what is
+     *  there at the end. For a clock that doesn't advance by itself. */
+    fun waitWithoutFrames(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < end) { "not in 20 s: $what" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+    }
+
     private fun playerView(): PlayerView? {
         fun find(view: View): PlayerView? = view as? PlayerView
             ?: (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { find(group.getChildAt(it)) } }

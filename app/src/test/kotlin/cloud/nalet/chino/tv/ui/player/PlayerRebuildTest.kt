@@ -141,6 +141,18 @@ class PlayerRebuildTest {
     }
 
     @Test
+    fun `a reload done before the next frame builds another player too, and all of them hold`() {
+        screen.servedMode = "packaged"
+        val first = playing(::setAll)
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread { repeat(IN_PLACE_TRIES + 1) { vm.recoverFromError(2_400_000, httpStatus = 502) } }
+        assertEquals(PlayerUiState.Preparing, vm.state.value)
+        screen.waitWithoutFrames("the title prepared again") { vm.state.value is PlayerUiState.Ready }
+        compose.mainClock.autoAdvance = true
+        assertAllHeld(screen.player(after = first))
+    }
+
+    @Test
     fun `all of them hold across a quality picked in the menu`() {
         val first = playing(::setAll)
         screen.ok("Quality")
