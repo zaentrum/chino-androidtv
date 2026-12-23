@@ -23,6 +23,7 @@ import cloud.nalet.chino.tv.ui.browse.BrowseViewModel
 import cloud.nalet.chino.tv.ui.detail.DetailUiState
 import cloud.nalet.chino.tv.ui.detail.DetailViewModel
 import cloud.nalet.chino.tv.ui.detail.Day
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
@@ -34,6 +35,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import retrofit2.HttpException
 import retrofit2.Response
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 
 /**
  * A show's mark is its episodes' too (change 6.C28): after mark, mark again
@@ -54,6 +57,43 @@ class MarkShow6C28Test {
 
     private var writes = 0
 
+    /** While set, the writes are answered only once it completes. */
+    private var holdWrites: CompletableDeferred<Unit>? = null
+
+    /** While set, a saved position of an episode is answered only once it completes. */
+    private var holdPositions: CompletableDeferred<Unit>? = null
+
+    /** What next-episode names as the last one touched. */
+    private var anchor: String? = null
+
+    /** The reads of continue watching asked for, and the one held. */
+    private var feedReads = 0
+    private var holdFeedRead = 0
+    private val heldFeed = CompletableDeferred<Unit>()
+
+    /** A continue-watching card that is marked, for Home. */
+    private var markedCard = false
+
+    /** [answer] once [gate] is open, as a suspending call answers. */
+    @Suppress("UNCHECKED_CAST")
+    private fun later(gate: CompletableDeferred<Unit>, args: Array<Any?>, answer: () -> Any): Any? {
+        val call: suspend () -> Any = {
+            gate.await()
+            answer()
+        }
+        return call.startCoroutineUninterceptedOrReturn(args.last() as Continuation<Any>)
+    }
+
+    private fun feed(isMarked: Boolean) = ContinueWatchingResponse(
+        if (isMarked && !markedCard) emptyList() else listOf(
+            ContinueWatchingItem(
+                id = "e2", title = "Part 2", type = "episode", parentId = "s1",
+                seasonNumber = 1, episodeNumber = 2, positionSec = 600, durationSec = 1500,
+                watchedAt = at(markedCard),
+            ),
+        ),
+    )
+
     private fun at(on: Boolean) = if (on) "2026-10-01T20:00:00Z" else null
 
     private fun show() = Item(id = "s1", title = "Paper Station", kind = "series", watchedAt = at(marked))
@@ -70,7 +110,11 @@ class MarkShow6C28Test {
     ) { _, method, args ->
         when (method.name) {
             "getItem" -> show()
-            "getProgress" -> ProgressResponse(positionSec = 0)
+            "getProgress" -> {
+                val gate = holdPositions
+                if (gate != null && args[0] != "s1") later(gate, args) { ProgressResponse(positionSec = 0) }
+                else ProgressResponse(positionSec = 0)
+            }
             "similar" -> ItemsPage()
             "listItems" -> ItemsPage(items = listOf(show()))
             "listGenres" -> GenresResponse(emptyList())
@@ -88,18 +132,17 @@ class MarkShow6C28Test {
                 ),
             )
             // The second episode stopped part way, until the show is marked.
-            "continueWatching" -> ContinueWatchingResponse(
-                if (marked) emptyList() else listOf(
-                    ContinueWatchingItem(
-                        id = "e2", title = "Part 2", type = "episode", parentId = "s1",
-                        seasonNumber = 1, episodeNumber = 2, positionSec = 600, durationSec = 1500,
-                    ),
-                ),
-            )
-            "nextEpisode" -> NextEpisodeResponse()
+            "continueWatching" -> {
+                val answer = feed(marked)
+                if (++feedReads == holdFeedRead) later(heldFeed, args) { answer } else answer
+            }
+            "nextEpisode" -> NextEpisodeResponse(anchor = anchor)
             "mintStreamToken" -> StreamTokenResponse(token = "t")
-            "postWatched", "postWatchedOn" -> write(true)
-            "deleteWatched" -> write(false)
+            "postWatched", "postWatchedOn", "deleteWatched" -> {
+                val to = method.name != "deleteWatched"
+                val gate = holdWrites
+                if (gate != null) later(gate, args) { write(to) } else write(to)
+            }
             "hashCode" -> 0
             "equals" -> false
             "toString" -> "the server"
@@ -225,5 +268,87 @@ class MarkShow6C28Test {
         eventually { vm.state.value is BrowseUiState.Ready }
         vm.toggleWatched("s1", markWatched = true)
         eventually { writes == 1 && (vm.state.value as BrowseUiState.Ready).items.single().watchedAt == null }
+    }
+
+    private fun release(gate: CompletableDeferred<Unit>) {
+        holdWrites = null
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun `6C28 two quick presses with the catalog down leave the show as it was`() {
+        catalogDown = true
+        val vm = titlePage()
+        val gate = CompletableDeferred<Unit>().also { holdWrites = it }
+        vm.toggleWatched()
+        vm.toggleWatched()
+        release(gate)
+        eventually { writes == 2 }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull(vm.ready().item.watchedAt)
+        assertEquals(true, vm.showsUnmarked())
+    }
+
+    @Test
+    fun `6C28 a read a second press replaced publishes nothing`() {
+        anchor = "e1"
+        val vm = titlePage()
+        val positions = CompletableDeferred<Unit>().also { holdPositions = it }
+        // Marked: its read stops at the position of the last episode touched.
+        vm.toggleWatched()
+        eventually { writes == 1 && vm.checks() == listOf(true, true) }
+        // Unmarked at once, and the newer read's feed is not answered yet.
+        holdFeedRead = feedReads + 1
+        vm.toggleWatched()
+        eventually { writes == 2 && feedReads == holdFeedRead }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(false, false), vm.checks())
+        positions.complete(Unit)
+    }
+
+    @Test
+    fun `6C28 an older read of continue watching does not replace a newer one on Home`() {
+        val vm = home()
+        holdFeedRead = feedReads + 1
+        vm.refreshContinueWatching()
+        eventually { feedReads == holdFeedRead }
+        marked = true
+        vm.refreshContinueWatching()
+        eventually { vm.ready().continueWatching.isEmpty() }
+        heldFeed.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(emptyList<String>(), vm.ready().continueWatching.map { it.id })
+    }
+
+    @Test
+    fun `6C28 two quick presses on a Home card with the catalog down keep its mark`() {
+        marked = true
+        markedCard = true
+        catalogDown = true
+        val vm = home()
+        val gate = CompletableDeferred<Unit>().also { holdWrites = it }
+        vm.toggleWatched("e2", markWatched = false)
+        vm.toggleWatched("e2", markWatched = true)
+        release(gate)
+        eventually { writes == 2 }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNotNull(vm.ready().continueWatching.single().watchedAt)
+    }
+
+    @Test
+    fun `6C28 two quick presses on a card on Shows with the catalog down leave it unmarked`() {
+        catalogDown = true
+        val vm = BrowseViewModel(
+            api = api, streamTokens = tokens(), telemetry = telemetry(), userFlags = flags(),
+            baseUrl = "https://media.test/api", type = "series", openedFor = { "viewer" },
+        )
+        eventually { vm.state.value is BrowseUiState.Ready }
+        val gate = CompletableDeferred<Unit>().also { holdWrites = it }
+        vm.toggleWatched("s1", markWatched = true)
+        vm.toggleWatched("s1", markWatched = false)
+        release(gate)
+        eventually { writes == 2 }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertNull((vm.state.value as BrowseUiState.Ready).items.single().watchedAt)
     }
 }

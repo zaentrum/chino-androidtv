@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.loadFailureOf
@@ -317,6 +319,10 @@ class LibraryViewModel(
         refreshContinueWatching()
     }
 
+    /** The newest read of continue watching asked for: an older one's late
+     *  answer is left out. */
+    private var continueWatchingRead = 0
+
     /** Re-fetch just the continue-watching shelf. Called on ON_RESUME so
      *  finishing a movie / closing the player updates the row without a full
      *  grid reload (which would flicker the hero and reset scroll position).
@@ -328,9 +334,11 @@ class LibraryViewModel(
      *  Best-effort: on failure we keep whatever's already on screen. */
     fun refreshContinueWatching() {
         if (_state.value !is LibraryUiState.Ready) return
+        val read = ++continueWatchingRead
         viewModelScope.launch {
             progressSaves.settled()
             val cw = runCatching { api.continueWatching().items }.getOrNull() ?: return@launch
+            if (read != continueWatchingRead) return@launch
             val current = _state.value as? LibraryUiState.Ready ?: return@launch
             _state.value = current.copy(continueWatching = cw)
         }
@@ -363,11 +371,22 @@ class LibraryViewModel(
             }
             // Reconcile from server truth — chino-api may surface a substituted
             // "Next Up" episode once the in-progress row leaves.
+            val read = ++continueWatchingRead
             val cw = runCatching { api.continueWatching().items }.getOrNull() ?: return@launch
+            if (read != continueWatchingRead) return@launch
             val current = _state.value as? LibraryUiState.Ready ?: return@launch
             _state.value = current.copy(continueWatching = cw)
         }
     }
+
+    /** A card's mark writes not yet answered, and the shelves as the server
+     *  last had that card: what a write that fails goes back to. */
+    private class CardWrites(var confirmed: LibraryUiState.Ready, var pending: Int = 0)
+
+    private val cardWrites = mutableMapOf<String, CardWrites>()
+
+    /** The cards' mark writes go one at a time, in the order pressed. */
+    private val writeOrder = Mutex()
 
     /** Card-action watched toggle (web parity: useWatchedToggle on the card
      *  overflow menu). `markWatched` is the NEXT desired state — true POSTs to
@@ -388,6 +407,8 @@ class LibraryViewModel(
             extra = mapOf("watched" to markWatched.toString(), "surface" to "home_rail"),
         )
         val ready = _state.value as? LibraryUiState.Ready ?: return
+        val writes = cardWrites.getOrPut(itemId) { CardWrites(ready) }
+        writes.pending++
         if (markWatched) {
             // Optimistically drop the card from every Home rail + CW shelf — the
             // rails request unwatched=true so a finished title no longer belongs.
@@ -406,33 +427,45 @@ class LibraryViewModel(
                 },
             )
         }
+        val pressed = _state.value as LibraryUiState.Ready
         viewModelScope.launch {
-            try {
-                val account = writesUnder.account()
-                    ?: throw IllegalStateException("no account to write under")
-                if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
-                refreshContinueWatching()
+            val written = try {
+                writeOrder.withLock {
+                    val account = writesUnder.account()
+                        ?: throw IllegalStateException("no account to write under")
+                    if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+                }
+                true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val now = _state.value as? LibraryUiState.Ready ?: return@launch
-                _state.value = now.copy(
-                    movies = now.movies.putBack(ready.movies) { it.id == itemId },
-                    series = now.series.putBack(ready.series) { it.id == itemId },
-                    topRated = now.topRated.putBack(ready.topRated) { it.id == itemId },
-                    continueWatching = now.continueWatching.putBack(ready.continueWatching) { it.id == itemId },
-                )
+                false
             }
+            if (written) {
+                writes.confirmed = pressed
+                refreshContinueWatching()
+            }
+            if (--writes.pending > 0) return@launch
+            cardWrites.remove(itemId)
+            if (written) return@launch
+            val now = _state.value as? LibraryUiState.Ready ?: return@launch
+            val had = writes.confirmed
+            _state.value = now.copy(
+                movies = now.movies.asHad(had.movies) { it.id == itemId },
+                series = now.series.asHad(had.series) { it.id == itemId },
+                topRated = now.topRated.asHad(had.topRated) { it.id == itemId },
+                continueWatching = now.continueWatching.asHad(had.continueWatching) { it.id == itemId },
+            )
         }
     }
 
-    /** This shelf with the card [isCard] picks as [before] had it: back in
-     *  its place where it was dropped, its mark back where that was taken. */
-    private fun <T> List<T>.putBack(before: List<T>, isCard: (T) -> Boolean): List<T> {
-        val at = before.indexOfFirst(isCard)
-        if (at < 0) return this
+    /** This shelf with the card [isCard] picks as [had] has it: back in its
+     *  place with its mark, or gone where [had] is without it. */
+    private fun <T> List<T>.asHad(had: List<T>, isCard: (T) -> Boolean): List<T> {
         val shown = filterNot(isCard)
-        return shown.take(at) + before[at] + shown.drop(at)
+        val at = had.indexOfFirst(isCard)
+        if (at < 0) return shown
+        return shown.take(at) + had[at] + shown.drop(at)
     }
 
     /** Replace the current filter and re-query. Drops pagination state. */

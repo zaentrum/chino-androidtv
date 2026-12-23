@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.loadFailureOf
@@ -188,6 +190,15 @@ class BrowseViewModel(
         ).items
     }
 
+    /** A card's mark writes not yet answered, and the mark the server last
+     *  had: what a write that fails goes back to. */
+    private class CardWrites(var confirmed: String?, var pending: Int = 0)
+
+    private val cardWrites = mutableMapOf<String, CardWrites>()
+
+    /** The cards' mark writes go one at a time, in the order pressed. */
+    private val writeOrder = Mutex()
+
     /** Card-action watched toggle (web parity: useWatchedToggle on the card
      *  overflow menu). `markWatched` is the NEXT desired state — true POSTs to
      *  mark, false DELETEs to un-mark — the SAME endpoints the detail eye uses.
@@ -201,23 +212,33 @@ class BrowseViewModel(
             extra = mapOf("watched" to markWatched.toString(), "surface" to "browse"),
         )
         val current = _state.value as? BrowseUiState.Ready ?: return
-        val before = current.items.firstOrNull { it.id == itemId }?.watchedAt
+        val writes = cardWrites.getOrPut(itemId) { CardWrites(current.items.firstOrNull { it.id == itemId }?.watchedAt) }
+        writes.pending++
+        val to = if (markWatched) "now" else null
         _state.value = current.copy(
             items = current.items.map {
-                if (it.id == itemId) it.copy(watchedAt = if (markWatched) "now" else null) else it
+                if (it.id == itemId) it.copy(watchedAt = to) else it
             },
         )
         viewModelScope.launch {
-            try {
-                val account = writesUnder.account()
-                    ?: throw IllegalStateException("no account to write under")
-                if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+            val written = try {
+                writeOrder.withLock {
+                    val account = writesUnder.account()
+                        ?: throw IllegalStateException("no account to write under")
+                    if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+                }
+                true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val now = _state.value as? BrowseUiState.Ready ?: return@launch
-                _state.value = now.copy(items = now.items.map { if (it.id == itemId) it.copy(watchedAt = before) else it })
+                false
             }
+            if (written) writes.confirmed = to
+            if (--writes.pending > 0) return@launch
+            cardWrites.remove(itemId)
+            if (written) return@launch
+            val now = _state.value as? BrowseUiState.Ready ?: return@launch
+            _state.value = now.copy(items = now.items.map { if (it.id == itemId) it.copy(watchedAt = writes.confirmed) else it })
         }
     }
 
