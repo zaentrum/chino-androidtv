@@ -1,0 +1,288 @@
+package cloud.nalet.chino.tv.ui.detail
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
+import androidx.test.core.app.ApplicationProvider
+import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import cloud.nalet.chino.tv.data.UserFlagsRepository
+import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.ContinueWatchingResponse
+import cloud.nalet.chino.tv.data.api.Episode
+import cloud.nalet.chino.tv.data.api.NextEpisodeResponse
+import cloud.nalet.chino.tv.data.api.ProgressResponse
+import cloud.nalet.chino.tv.data.api.RetrofitFactory
+import cloud.nalet.chino.tv.data.api.Season
+import cloud.nalet.chino.tv.data.api.SeriesEpisodes
+import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.auth.ActiveChoice
+import cloud.nalet.chino.tv.data.auth.StreamTokenManager
+import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
+import cloud.nalet.chino.tv.ui.theme.ShellScreen
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Change 6.C27: a title's page says how many times this account watched it
+ * and on which days, a show's its full run-throughs, an episode's row its
+ * own. The numbers and days are the server's (GET
+ * /api/v1/me/items/{id}/viewings), shown as they come.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w960dp-h540dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@OptIn(ExperimentalTestApi::class)
+class WatchCount6C27Test {
+    @get:Rule val compose = createComposeRule()
+
+    private val movie = Item(id = "m1", title = "Paper Harbour", kind = "movie", overview = "A town waits for its ferry.")
+    private val series = Item(id = "s1", title = "Paper Station", kind = "series")
+    private val episodes = (1..4).map { n ->
+        Episode(id = "e$n", title = "Part $n", seasonNumber = 1, episodeNumber = n, parentId = "s1", durationMs = 1_500_000L)
+    }
+
+    /** What the server answers for the viewings, as it writes it; null is a
+     *  server without the route. */
+    private var viewings: String? = null
+
+    /** The viewings requests: id and zone. */
+    private val asked = mutableListOf<String>()
+
+    /** The server over HTTP for the viewings, so their JSON is read as the
+     *  app reads it. */
+    private val http: ChinoApi by lazy {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url
+            synchronized(asked) { asked += "${url.encodedPath} ${url.queryParameter("tz")}" }
+            val body = viewings
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(if (body == null) 404 else 200).message("")
+                .body((body ?: "404 page not found").toResponseBody("application/json".toMediaType()))
+                .build()
+        }.build()
+        retrofit2.Retrofit.Builder().baseUrl("https://media.test/api/").client(client)
+            .addConverterFactory(RetrofitFactory.json.asConverterFactory("application/json".toMediaType()))
+            .build().create(ChinoApi::class.java)
+    }
+
+    private fun api(item: Item): ChinoApi = java.lang.reflect.Proxy.newProxyInstance(
+        ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "getItem" -> if (args[0] == item.id) item else episodes.first { it.id == args[0] }
+                .let { Item(id = it.id, title = it.title, kind = "episode", parentId = "s1") }
+            "getProgress" -> ProgressResponse(positionSec = 0)
+            "similar" -> ItemsPage()
+            "seriesEpisodes" -> SeriesEpisodes(listOf(Season(1, episodes)))
+            "continueWatching" -> ContinueWatchingResponse(emptyList())
+            "nextEpisode" -> NextEpisodeResponse()
+            "mintStreamToken" -> StreamTokenResponse(token = "t")
+            "postWatched", "deleteWatched" -> Unit
+            "hashCode" -> 0
+            "equals" -> false
+            "toString" -> "the server"
+            else -> if (method.name == "itemViewings") {
+                method.invoke(http, *args)
+            } else {
+                throw java.io.IOException("not asked here")
+            }
+        }
+    } as ChinoApi
+
+    private fun show(item: Item, id: String = item.id): DetailViewModel {
+        val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val api = api(item)
+        val vm = DetailViewModel(
+            api = api,
+            streamTokens = StreamTokenManager(api) { ActiveChoice("viewer", 0) },
+            userFlags = UserFlagsRepository(api, activeChanges = { 0 }) { ActiveChoice("viewer", 0) },
+            openedFor = { "viewer" },
+            telemetry = Telemetry(ctx) { null },
+            baseUrl = "https://media.test/api",
+            itemId = id,
+            playCaps = { throw IllegalStateException("no caps here") },
+            zone = "Europe/Zurich",
+        )
+        compose.setContent {
+            ChinoTvTheme {
+                Remote()
+                ShellScreen { DetailScreen(viewModel = vm, onPlay = { _, _ -> }) }
+            }
+        }
+        compose.waitUntil(10_000) { compose.waitForIdle(); vm.state.value is DetailUiState.Ready }
+        settle()
+        return vm
+    }
+
+    private fun settle() {
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+    }
+
+    private fun press(key: Key) {
+        compose.onRoot().performKeyInput { pressKey(key) }
+        settle()
+    }
+
+    private fun ok(matcher: androidx.compose.ui.test.SemanticsMatcher) {
+        compose.onNode(matcher).performSemanticsAction(SemanticsActions.RequestFocus)
+        settle()
+        press(Key.DirectionCenter)
+    }
+
+    private fun count(text: String): Int =
+        compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().size
+
+    private fun top(text: String): Float = compose.onNode(hasText(text)).fetchSemanticsNode().boundsInRoot.top
+
+    private fun until(what: () -> Boolean) {
+        compose.waitUntil(10_000) { compose.waitForIdle(); what() }
+        settle()
+    }
+
+    @Test
+    fun `6C27 a movie says how many times and every day, under the title row and above the description`() {
+        viewings = """{"count":3,"days":["2026-11-05","2026-03-21","2025-12-01"]}"""
+        show(movie)
+        assertTrue(top("play") < top("watched 3 times"))
+        assertTrue(top("watched 3 times") < top("5 nov 2026"))
+        assertTrue(top("1 dec 2025") < top(movie.overview!!))
+        // Newest first, as the server lists them: side by side.
+        fun left(text: String) = compose.onNode(hasText(text)).fetchSemanticsNode().boundsInRoot.left
+        assertTrue(left("5 nov 2026") < left("21 mar 2026"))
+        assertTrue(left("21 mar 2026") < left("1 dec 2025"))
+        assertEquals(listOf("/api/v1/me/items/m1/viewings Europe/Zurich"), asked)
+    }
+
+    @Test
+    fun `6C27 never watched says nothing`() {
+        viewings = """{"count":0,"days":[]}"""
+        show(movie)
+        assertEquals(1, asked.size)
+        assertEquals(0, count("watched once"))
+        assertEquals(0, count("times"))
+    }
+
+    @Test
+    fun `6C27 a server without the route shows the page, with nothing and no error`() {
+        show(movie)
+        assertEquals(1, asked.size)
+        compose.onNode(hasText(movie.overview!!)).assertExists()
+        assertEquals(0, count("watched once"))
+        assertEquals(0, count("times"))
+        assertEquals(0, count("couldn't"))
+        assertEquals(0, count("404"))
+    }
+
+    @Test
+    fun `6C27 a mark, mark again and taking it off each read the count anew`() {
+        viewings = """{"count":0,"days":[]}"""
+        show(movie)
+        viewings = """{"count":1,"days":["2026-11-05"]}"""
+        ok(hasContentDescription("mark as watched"))
+        ok(hasText("Today"))
+        until { count("watched once") == 1 }
+        viewings = """{"count":2,"days":["2026-11-05","2026-11-05"]}"""
+        ok(hasContentDescription("mark again"))
+        ok(hasText("Today"))
+        until { count("watched 2 times") == 1 }
+        assertEquals(2, count("5 nov 2026"))
+        viewings = """{"count":0,"days":[]}"""
+        ok(hasContentDescription("watched"))
+        until { count("watched 2 times") == 0 }
+        assertEquals(0, count("5 nov 2026"))
+        assertEquals(4, asked.size)
+    }
+
+    @Test
+    fun `6C27 back from the player the count is read anew`() {
+        viewings = """{"count":0,"days":[]}"""
+        val vm = show(movie)
+        viewings = """{"count":1,"days":["2026-11-05"]}"""
+        compose.runOnUiThread { vm.onScreenResumed() }
+        until { count("watched once") == 1 }
+    }
+
+    @Test
+    fun `6C27 a show says its run-throughs and each episode its own, from one request`() {
+        viewings = """{"count":2,"days":["2026-11-05","2026-02-09"],"episodes":{
+            "e1":{"count":3,"days":["2026-11-05","2026-02-09","2025-01-31"]},
+            "e2":{"count":1,"days":["2026-10-02"]}}}"""
+        show(series)
+        compose.onNode(hasText("watched through 2 times")).assertExists()
+        // The rows are one focus stop each: their words are the row's.
+        fun row(code: String) = compose.onNode(hasText(code)).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].map { it.text }
+        val first = row("S01E01")
+        assertEquals(
+            listOf("watched 3 times", "5 nov 2026", "9 feb 2026", "31 jan 2025"),
+            first.subList(first.indexOf("25m") + 1, first.size),
+        )
+        assertTrue(row("S01E02").containsAll(listOf("watched once", "2 oct 2026")))
+        assertTrue(row("S01E03").none { "watched" in it })
+        assertEquals(listOf("/api/v1/me/items/s1/viewings Europe/Zurich"), asked)
+    }
+
+    @Test
+    fun `6C27 opened on an episode the focus is on its row, on screen, and the remote moves on`() {
+        val days = (1..12).joinToString(",") { "\"2026-%02d-15\"".format(13 - it) }
+        val each = """{"count":12,"days":[$days]}"""
+        viewings = """{"count":12,"days":[$days],"episodes":{"e1":$each,"e2":$each,"e3":$each,"e4":$each}}"""
+        show(series, id = "e3")
+        fun focused() = compose.onNode(isFocused()).fetchSemanticsNode()
+        fun onRow(code: String) {
+            val node = focused()
+            assertTrue(node.config[SemanticsProperties.Text].any { it.text == code })
+            val b = node.boundsInRoot
+            assertTrue("on screen: $b", b.top >= 0f && b.bottom <= 1080f)
+            // Not cut by an edge (a focused row is grown a little).
+            assertTrue("whole: $b", b.height >= node.size.height - 1f)
+        }
+        onRow("S01E03")
+        // The row with the lines on it, taller for them.
+        assertTrue(focused().config[SemanticsProperties.Text].any { it.text == "watched 12 times" })
+        press(Key.DirectionDown)
+        onRow("S01E04")
+        press(Key.DirectionUp)
+        onRow("S01E03")
+        press(Key.DirectionUp)
+        onRow("S01E02")
+    }
+
+    /** The remote's input: a TV is in keyboard mode. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Composable
+    private fun Remote() {
+        val inputMode = LocalInputModeManager.current
+        LaunchedEffect(Unit) { inputMode.requestInputMode(InputMode.Keyboard) }
+    }
+}

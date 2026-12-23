@@ -68,7 +68,9 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.data.api.Episode
+import cloud.nalet.chino.tv.data.api.EpisodeViewings
 import cloud.nalet.chino.tv.data.api.Season
+import cloud.nalet.chino.tv.data.api.TitleViewings
 import cloud.nalet.chino.tv.data.model.CastMember
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.episodeCode
@@ -176,6 +178,7 @@ fun DetailScreen(
     val lists by viewModel.lists.collectAsState()
     val memberships by viewModel.memberships.collectAsState()
     val likes by viewModel.likes.collectAsState()
+    val viewings by viewModel.viewings.collectAsState()
     // Refresh the per-episode resume map whenever this screen comes back to
     // the foreground — covers "user played an episode and pressed BACK"
     // (LocalLifecycleOwner here is the NavBackStackEntry, which returns to
@@ -223,6 +226,7 @@ fun DetailScreen(
             )
             is DetailUiState.Ready -> DetailContent(
                 s = s,
+                viewings = viewings,
                 inWatchlist = viewModel.displayItemId in watchlist,
                 watchlist = watchlist,
                 liked = viewModel.displayItemId in likes,
@@ -284,6 +288,8 @@ fun DetailScreen(
 @Composable
 private fun DetailContent(
     s: DetailUiState.Ready,
+    /** How often it was watched, and its episodes (6.C27). */
+    viewings: TitleViewings?,
     inWatchlist: Boolean,
     /** The ids in the Watchlist: the episode rows' and the cards' bookmarks. */
     watchlist: Set<String>,
@@ -489,6 +495,18 @@ private fun DetailContent(
                     playFocus = playFocus,
                 )
                 }
+                // How often this account watched it; for a show, its
+                // full run-throughs.
+                viewings?.let {
+                    WatchCount(
+                        count = it.count,
+                        days = it.days,
+                        wordsColor = ChinoText,
+                        daysColor = ChinoMuted,
+                        style = MaterialTheme.typography.bodyMedium,
+                        runThrough = s.item.kind == "series",
+                    )
+                }
                 // Four lines at most, ending in "…" where it is cut: never
                 // stopped mid-sentence as if that were its end.
                 s.item.overview?.let { o ->
@@ -531,6 +549,7 @@ private fun DetailContent(
                     // Back from a card's page the focus goes back to the card.
                     landOnEpisode = !returning,
                     episodeResume = s.episodeResume,
+                    episodeViewings = viewings?.episodes.orEmpty(),
                     onPlayEpisode = onPlayEpisode,
                     onToggleEpisodeWatched = onToggleEpisodeWatched,
                     onMarkEpisodeAgain = onMarkEpisodeAgain,
@@ -929,6 +948,7 @@ private fun EpisodesBlock(
     streamToken: String,
     focusEpisodeId: String?,
     episodeResume: Map<String, EpisodeResume>,
+    episodeViewings: Map<String, EpisodeViewings>,
     onPlayEpisode: (String) -> Unit,
     onToggleEpisodeWatched: (List<String>, Boolean) -> Unit,
     onMarkEpisodeAgain: (List<String>) -> Unit,
@@ -972,6 +992,7 @@ private fun EpisodesBlock(
                 focusEpisodeId = focusEpisodeId?.takeIf { index == focusSeasonIndex },
                 landOnEpisode = landOnEpisode,
                 episodeResume = episodeResume,
+                episodeViewings = episodeViewings,
                 onPlayEpisode = onPlayEpisode,
                 onToggleEpisodeWatched = onToggleEpisodeWatched,
                 onMarkEpisodeAgain = onMarkEpisodeAgain,
@@ -992,6 +1013,7 @@ private fun SeasonSection(
     focusEpisodeId: String?,
     landOnEpisode: Boolean = true,
     episodeResume: Map<String, EpisodeResume>,
+    episodeViewings: Map<String, EpisodeViewings>,
     onPlayEpisode: (String) -> Unit,
     onToggleEpisodeWatched: (List<String>, Boolean) -> Unit,
     onMarkEpisodeAgain: (List<String>) -> Unit,
@@ -1066,6 +1088,8 @@ private fun SeasonSection(
                     backdropUrl = "$baseUrl/v1/items/${ep.id}/backdrop?stream=$streamToken",
                     // Resume is the file's: chino-api keeps one position for it.
                     resume = entry.ids.firstNotNullOfOrNull { episodeResume[it] },
+                    // The file's too: its episodes are marked together.
+                    viewings = entry.ids.firstNotNullOfOrNull { episodeViewings[it]?.takeIf { v -> v.count > 0 } },
                     selected = isTarget,
                     focusRequester = targetRowFocus.takeIf { isTarget },
                     onClick = { onPlayEpisode(ep.id) },
@@ -1106,6 +1130,8 @@ internal fun EpisodeRow(
     // Xm left" hint. Click behaviour is unchanged — the player already
     // fetches the saved position and auto-resumes.
     resume: EpisodeResume?,
+    /** How often it was watched, and when (6.C27); null for never. */
+    viewings: EpisodeViewings? = null,
     onClick: () -> Unit,
     onToggleWatched: () -> Unit,
     /** Another viewing of a marked episode (16.C30). */
@@ -1249,6 +1275,16 @@ internal fun EpisodeRow(
                             fontWeight = FontWeight.Medium,
                         )
                     }
+                }
+                // Under the length.
+                viewings?.let {
+                    WatchCount(
+                        count = it.count,
+                        days = it.days,
+                        wordsColor = ChinoFocus.text(ChinoMuted, focused),
+                        daysColor = ChinoFocus.text(ChinoMuted, focused),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 if (several) {
                     // The episodes the file holds, each by number and title:

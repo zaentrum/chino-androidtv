@@ -11,6 +11,7 @@ import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ContinueWatchingItem
 import cloud.nalet.chino.tv.data.api.NextEpisodeResponse
 import cloud.nalet.chino.tv.data.api.Season
+import cloud.nalet.chino.tv.data.api.TitleViewings
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.data.model.Item
@@ -109,6 +110,29 @@ class DetailViewModel(
     val lists: StateFlow<List<cloud.nalet.chino.tv.data.api.Watchlist>> = userFlags.lists
     val likes: StateFlow<Set<String>> = userFlags.likes
 
+    /** How often the rendered title and its episodes were watched, as the
+     *  server counts it (6.C27); null while nothing says so. */
+    private val _viewings = MutableStateFlow<TitleViewings?>(null)
+    val viewings: StateFlow<TitleViewings?> = _viewings.asStateFlow()
+
+    /** The newest [readViewings]: an older one's late answer is left out. */
+    private var viewingsRead = 0
+
+    /** One request for the page of title [id]. Where it fails - a server
+     *  without it answers 404 - the page keeps what it shows: at first,
+     *  nothing, and no error. */
+    private suspend fun readViewings(id: String) {
+        val read = ++viewingsRead
+        val answer = try {
+            api.itemViewings(id, zone)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        if (read == viewingsRead) _viewings.value = answer
+    }
+
     /** The id of the item currently RENDERED — the parent SERIES after an
      *  episode→series redirect (see [load]), otherwise the entry [itemId].
      *  Item-level controls (watchlist / like / watched / add-to-list) must
@@ -187,6 +211,9 @@ class DetailViewModel(
                 val nextEpisodeDef = async {
                     if (wantsSeriesPlay) runCatching { api.nextEpisode(seasonsId) }.getOrNull() else null
                 }
+                // Read before the page shows: lines arriving above an
+                // episode the focus landed on would push it down.
+                val viewingsDef = async { readViewings(item.id) }
                 val seasons = seasonsDef.await()
                 val continueWatching = continueWatchingDef.await()
                 val episodeResume = continueWatching?.let(::episodeResumeOf).orEmpty()
@@ -199,6 +226,7 @@ class DetailViewModel(
                     wantsSeriesPlay -> seriesPlayFor(seasonsId, seasons, continueWatching.orEmpty(), nextEpisodeDef.await())
                     else -> entryEpisode?.let { entryTarget(it, seasons, resumeSec) }
                 }
+                viewingsDef.await()
                 _state.value = DetailUiState.Ready(
                     item = item,
                     resumeSec = resumeSec,
@@ -294,6 +322,9 @@ class DetailViewModel(
         val seriesId = ready.item.id
         viewModelScope.launch {
             progressSaves.settled()
+            // A play since may have added a viewing, and the watch history
+            // may have moved or deleted one.
+            launch { readViewings(seriesId) }
             val entry = entryEpisode
             val wantsSeriesPlay = isSeries && entry == null
             val fresh = coroutineScope {
@@ -472,6 +503,7 @@ class DetailViewModel(
                 val account = writesUnder.account() ?: return@runCatching
                 if (next) api.postWatched(id, account) else api.deleteWatched(id, account)
             }
+            readViewings(id)
         }
     }
 
@@ -491,6 +523,7 @@ class DetailViewModel(
                 val account = writesUnder.account() ?: return@runCatching
                 api.postWatched(holder, account)
             }
+            readViewings(ready.item.id)
         }
     }
 
@@ -525,7 +558,10 @@ class DetailViewModel(
         } catch (e: Exception) {
             MarkOutcome.Failed
         }
-        if (outcome == MarkOutcome.Done) showMarked(ids)
+        if (outcome == MarkOutcome.Done) {
+            showMarked(ids)
+            viewModelScope.launch { readViewings(ready.item.id) }
+        }
         return outcome
     }
 
@@ -572,6 +608,7 @@ class DetailViewModel(
                 val account = writesUnder.account() ?: return@runCatching
                 if (watched) api.postWatched(holder, account) else api.deleteWatched(holder, account)
             }
+            readViewings(ready.item.id)
         }
     }
 
