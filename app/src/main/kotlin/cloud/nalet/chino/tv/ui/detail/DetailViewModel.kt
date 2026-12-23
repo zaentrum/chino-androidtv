@@ -19,6 +19,7 @@ import cloud.nalet.chino.tv.data.model.Item
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
@@ -526,6 +527,13 @@ class DetailViewModel(
     }
     fun reportTrailerLaunch() = telemetry.event("trailer_launch", itemId = itemId)
 
+    /** [write] after the mark writes pressed before it, then [answered] with
+     *  what it came to. Both go on where the page is left or the day's
+     *  question closed meanwhile: what was pressed is sent, though it waits
+     *  behind another write. */
+    private suspend fun <T> inPressOrder(write: suspend () -> T, answered: (T) -> Unit): T =
+        withContext(NonCancellable) { markWriteOrder.withLock { write() }.also(answered) }
+
     /** Writes the rendered title's mark as [watched] by [write], after the
      *  writes pressed before it. Once none is left to answer, the control
      *  shows what the server has. */
@@ -533,10 +541,10 @@ class DetailViewModel(
         titleWrites++
         var written = false
         try {
-            val result = markWriteOrder.withLock { write() }
-            written = done(result)
-            if (written) confirmedWatched = if (watched) "now" else null
-            return result
+            return inPressOrder(write) { result ->
+                written = done(result)
+                if (written) confirmedWatched = if (watched) "now" else null
+            }
         } finally {
             titleWrites--
             val current = _state.value as? DetailUiState.Ready
@@ -677,10 +685,10 @@ class DetailViewModel(
         if (atOnce) showRows(ids.associateWith { at })
         var written = false
         try {
-            val result = markWriteOrder.withLock { write() }
-            written = done(result)
-            if (written) rows.values.forEach { it.confirmed = at }
-            return result
+            return inPressOrder(write) { result ->
+                written = done(result)
+                if (written) rows.values.forEach { it.confirmed = at }
+            }
         } finally {
             val answered = rows.filterValues { --it.pending == 0 }
             answered.keys.forEach(rowWrites::remove)
