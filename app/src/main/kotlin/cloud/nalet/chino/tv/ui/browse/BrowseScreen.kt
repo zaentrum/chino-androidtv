@@ -109,6 +109,8 @@ fun BrowseScreen(
     val firstChip = remember { FocusRequester() }
     val back = rememberReturnFocus()
     var retried by remember { mutableStateOf(false) }
+    // Back on the page, the server is asked again for what it didn't offer.
+    LaunchedEffect(Unit) { viewModel.lookForMostWatched() }
     LaunchedEffect(Unit) {
         if (!back.restore()) requestSoon(railFocus)
     }

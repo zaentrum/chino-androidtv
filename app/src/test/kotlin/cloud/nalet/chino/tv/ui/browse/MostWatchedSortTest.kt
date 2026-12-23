@@ -46,12 +46,22 @@ class MostWatchedSortTest {
     /** The sort of every list asked for. */
     private val sorts = CopyOnWriteArrayList<String>()
 
-    private fun api(offers: Boolean, kind: String): ChinoApi = java.lang.reflect.Proxy.newProxyInstance(
+    @Volatile
+    private var offered = true
+
+    /** /api/config never answers. */
+    private var configSilent = false
+
+    private fun api(kind: String): ChinoApi = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
     ) { _, method, args ->
         when (method.name) {
-            "serverConfig" -> Json { ignoreUnknownKeys = true }
-                .decodeFromString<ServerConfigResponse>("""{"features":{"most_watched":$offers}}""")
+            "serverConfig" -> if (configSilent) {
+                kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+            } else {
+                Json { ignoreUnknownKeys = true }
+                    .decodeFromString<ServerConfigResponse>("""{"features":{"most_watched":$offered}}""")
+            }
             "listItems" -> {
                 val sort = args!!.filterIsInstance<String>().last()
                 sorts += sort
@@ -78,7 +88,8 @@ class MostWatchedSortTest {
     } as ChinoApi
 
     private fun show(offers: Boolean, kind: String = "movie"): BrowseViewModel {
-        val api = api(offers, kind)
+        offered = offers
+        val api = api(kind)
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
         val vm = BrowseViewModel(
             api = api,
@@ -148,6 +159,26 @@ class MostWatchedSortTest {
         waitFor { shown("12.0 times") }
         compose.onNode(hasText("1.5 times")).assertExists()
         compose.onNode(hasText("0.0 times")).assertExists()
+    }
+
+    @Test
+    fun `5_C23 the titles don't wait for what the server offers`() {
+        configSilent = true
+        val vm = show(offers = true)
+        compose.runOnIdle { vm.setFilters(BrowseFilters(sort = "rating")) }
+        waitFor { sorts.size == 2 && shown("Lantern Field") }
+        assertEquals("rating", sorts.last())
+    }
+
+    @Test
+    fun `5_C23 a server that didn't offer them is asked again`() {
+        val vm = show(offers = false)
+        compose.onNode(hasText("most watched by me")).assertDoesNotExist()
+        offered = true
+        compose.runOnIdle { vm.setFilters(BrowseFilters(sort = "rating")) }
+        waitFor { (vm.state.value as? BrowseUiState.Ready)?.mostWatched == true }
+        choose("most watched by me")
+        waitFor { shown("3 times") }
     }
 
     @Test

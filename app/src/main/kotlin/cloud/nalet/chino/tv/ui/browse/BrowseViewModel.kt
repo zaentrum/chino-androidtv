@@ -134,6 +134,8 @@ class BrowseViewModel(
     val savedItems: StateFlow<Set<String>> = userFlags.watchlist
 
     private var filters = BrowseFilters()
+    /** The server offers the sorts by how often watched, as far as known. */
+    private var mostWatched = false
     private var genres: List<String> = emptyList()
     private var pager: OffsetPager<Item>? = null
     /** The first-page or next-page load in flight, if any. */
@@ -174,8 +176,9 @@ class BrowseViewModel(
             ?: BrowseUiState.Loading
         loadJob = viewModelScope.launch {
             // A sort by how often watched is "title" on a server that doesn't
-            // offer it (5.C23).
-            val mostWatched = features.mostWatched()
+            // offer it (5.C23). Only such a sort waits for the server's word;
+            // any other list is asked for at once.
+            if (isMostWatched(f.sort)) mostWatched = features.mostWatched() else lookForMostWatched()
             val asked = if (!mostWatched && isMostWatched(f.sort)) f.copy(sort = "title") else f
             filters = asked
             val p = pagerFor(asked)
@@ -203,6 +206,19 @@ class BrowseViewModel(
             } catch (e: Exception) {
                 _state.value = BrowseUiState.Error(loadFailureOf(e))
             }
+        }
+    }
+
+    /** Asks beside the list whether the two sorts are offered, and adds
+     *  their chips to the page once the server says so (5.C23): on every
+     *  load and each time the page shows, until it does. */
+    fun lookForMostWatched() {
+        if (mostWatched) return
+        viewModelScope.launch {
+            if (!features.mostWatched()) return@launch
+            mostWatched = true
+            val now = _state.value as? BrowseUiState.Ready ?: return@launch
+            _state.value = now.copy(mostWatched = true)
         }
     }
 
