@@ -160,7 +160,10 @@ class MostWatchedHistoryTest {
             waitFor { asked().last().endsWith(" 60 60") }
             waitFor { runCatching { scrollTo("ranked-m60") }.isSuccess }
             scrollTo("title")
+            val left = asked().size
             press(away)
+            // The other list's request may still be on its way: it is not counted below.
+            if (away != "by date") waitFor { asked().size > left }
             val before = asked().size
             press(back)
             waitFor { asked().size > before && exists("Reel 0.") }
