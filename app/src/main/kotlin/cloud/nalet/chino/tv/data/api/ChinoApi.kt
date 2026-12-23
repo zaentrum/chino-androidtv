@@ -497,6 +497,12 @@ interface ChinoApi {
     @DELETE("v1/me/viewings/{viewingId}")
     suspend fun deleteViewing(@Path("viewingId") viewingId: Long)
 
+    /** How many times this account watched a title and on which days, the
+     *  days those of the zone [tz] (the TV's), for its page (6.C27). The
+     *  server counts; a chino-api without it answers 404. */
+    @GET("v1/me/items/{id}/viewings")
+    suspend fun itemViewings(@Path("id") id: String, @Query("tz") tz: String): TitleViewings
+
     /** Raw multipart POST behind [submitFeedback] — Retrofit needs the parts
      *  pre-built (the "report" model is a multipart part, not a request body,
      *  so the converter factory doesn't apply). Call the extension, not this. */
@@ -957,6 +963,20 @@ data class ViewingMonth(val month: String, val count: Int)
 
 @Serializable
 data class ViewingMonths(val months: List<ViewingMonth> = emptyList())
+
+/** A title's viewings (6.C27): a movie's or an episode's [count] and [days],
+ *  `YYYY-MM-DD` newest first; a series' count of full run-throughs with the
+ *  day each was completed, and its [episodes]' own by episode id. */
+@Serializable
+data class TitleViewings(
+    val count: Int = 0,
+    val days: List<String> = emptyList(),
+    val episodes: Map<String, EpisodeViewings> = emptyMap(),
+)
+
+/** One episode's of a series' [TitleViewings]. */
+@Serializable
+data class EpisodeViewings(val count: Int = 0, val days: List<String> = emptyList())
 
 /** The body of [ChinoApi.postWatchedOn]: the day, `YYYY-MM-DD`. */
 @Serializable
