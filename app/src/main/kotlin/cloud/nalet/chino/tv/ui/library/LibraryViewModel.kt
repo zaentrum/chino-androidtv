@@ -11,6 +11,7 @@ import cloud.nalet.chino.tv.data.api.ProgressBody
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -377,8 +378,9 @@ class LibraryViewModel(
      *  Continue-Watching dismiss. Un-marking can't re-add a card to a capped
      *  rail (the server decides membership), so it's a no-op on screen until
      *  the next refresh; the network call still clears the watched flag.
-     *  Best-effort: a failed call leaves the optimistic state; the next refresh
-     *  reconciles from server truth. */
+     *  Once written, continue watching is read again: a show's mark is its
+     *  episodes' too (6.C28). A call that fails puts the cards back as they
+     *  were. */
     fun toggleWatched(itemId: String, markWatched: Boolean) {
         telemetry.event(
             "watched_toggle",
@@ -405,11 +407,32 @@ class LibraryViewModel(
             )
         }
         viewModelScope.launch {
-            runCatching {
-                val account = writesUnder.account() ?: return@runCatching
+            try {
+                val account = writesUnder.account()
+                    ?: throw IllegalStateException("no account to write under")
                 if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+                refreshContinueWatching()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val now = _state.value as? LibraryUiState.Ready ?: return@launch
+                _state.value = now.copy(
+                    movies = now.movies.putBack(ready.movies) { it.id == itemId },
+                    series = now.series.putBack(ready.series) { it.id == itemId },
+                    topRated = now.topRated.putBack(ready.topRated) { it.id == itemId },
+                    continueWatching = now.continueWatching.putBack(ready.continueWatching) { it.id == itemId },
+                )
             }
         }
+    }
+
+    /** This shelf with the card [isCard] picks as [before] had it: back in
+     *  its place where it was dropped, its mark back where that was taken. */
+    private fun <T> List<T>.putBack(before: List<T>, isCard: (T) -> Boolean): List<T> {
+        val at = before.indexOfFirst(isCard)
+        if (at < 0) return this
+        val shown = filterNot(isCard)
+        return shown.take(at) + before[at] + shown.drop(at)
     }
 
     /** Replace the current filter and re-query. Drops pagination state. */

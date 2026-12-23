@@ -193,8 +193,7 @@ class BrowseViewModel(
      *  mark, false DELETEs to un-mark — the SAME endpoints the detail eye uses.
      *  Browse is NOT an unwatched-only surface, so the card stays put and just
      *  flips its green ✓ badge: optimistically stamp/clear watched_at on the
-     *  matching grid item. Best-effort; a failed call leaves the optimistic
-     *  state and the next reload reconciles. */
+     *  matching grid item. A call that fails puts the card's mark back. */
     fun toggleWatched(itemId: String, markWatched: Boolean) {
         telemetry.event(
             "watched_toggle",
@@ -202,15 +201,22 @@ class BrowseViewModel(
             extra = mapOf("watched" to markWatched.toString(), "surface" to "browse"),
         )
         val current = _state.value as? BrowseUiState.Ready ?: return
+        val before = current.items.firstOrNull { it.id == itemId }?.watchedAt
         _state.value = current.copy(
             items = current.items.map {
                 if (it.id == itemId) it.copy(watchedAt = if (markWatched) "now" else null) else it
             },
         )
         viewModelScope.launch {
-            runCatching {
-                val account = writesUnder.account() ?: return@runCatching
+            try {
+                val account = writesUnder.account()
+                    ?: throw IllegalStateException("no account to write under")
                 if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val now = _state.value as? BrowseUiState.Ready ?: return@launch
+                _state.value = now.copy(items = now.items.map { if (it.id == itemId) it.copy(watchedAt = before) else it })
             }
         }
     }
