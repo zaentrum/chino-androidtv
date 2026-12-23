@@ -480,6 +480,20 @@ interface ChinoApi {
         @Query("offset") offset: Int,
     ): ItemsPage
 
+    /** The titles the account watched in [period] (this_year, last_year or
+     *  all_time, in the zone [tz]) under [kind], each once, the most watched
+     *  first (change 16.C32), a page of [limit] (1..200) from [offset]; each
+     *  carries times_watched and last_watched_at. Only where the server says
+     *  features.history_most_watched. */
+    @GET("v1/me/viewings/most-watched")
+    suspend fun mostWatchedHistory(
+        @Query("period") period: String,
+        @Query("kind") kind: String,
+        @Query("tz") tz: String,
+        @Query("limit") limit: Int,
+        @Query("offset") offset: Int,
+    ): ItemsPage
+
     /** Moves one viewing of the watch history to the day [body] names (16.C31),
      *  read in the zone [tz] (the TV's). The viewing is named by the
      *  `viewing_id` of its row, not by the title's id. 204; 400 with
@@ -660,6 +674,10 @@ data class ServerConfigResponse(val features: Features = Features()) {
          *  and says the number (change 5.C23): without it the two sorts
          *  aren't offered. */
         @SerialName("most_watched") val mostWatched: Boolean = false,
+        /** The server ranks an account's watch history by how often each
+         *  title was watched (change 16.C32): without it the watch history
+         *  offers no "most watched". */
+        @SerialName("history_most_watched") val historyMostWatched: Boolean = false,
     )
 }
 

@@ -11,6 +11,41 @@ enum class HistoryKind(val query: String, val label: String) {
     Shows("shows", "shows"),
 }
 
+/** How the history is listed (change 16.C32): each viewing by its date, as
+ *  the page opens, or each title once by how often it was watched. */
+enum class HistoryView(val label: String) {
+    ByDate("by date"),
+    MostWatched("most watched"),
+}
+
+/** The period "most watched" counts in, in the viewer's zone. */
+enum class HistoryPeriod(val query: String, val label: String) {
+    ThisYear("this_year", "this year"),
+    LastYear("last_year", "last year"),
+    AllTime("all_time", "all time"),
+}
+
+/** The view above the history and, under "most watched", the list of the
+ *  chosen period and choice as far as it is read. */
+data class Ranking(
+    /** The server ranks a history: the two views are offered. */
+    val offered: Boolean = false,
+    val view: HistoryView = HistoryView.ByDate,
+    val period: HistoryPeriod = HistoryPeriod.AllTime,
+    /** The titles, in chino-api's order. */
+    val items: List<Item> = emptyList(),
+    /** Where the next page starts. */
+    val read: Int = 0,
+    /** The first page is in. */
+    val loaded: Boolean = false,
+    /** A page is being read. */
+    val loading: Boolean = false,
+    /** A page of more may follow. */
+    val more: Boolean = true,
+    /** Why the last page couldn't be read; the titles read stay. */
+    val failure: LoadFailure? = null,
+)
+
 /** One month of the history: its count under the choice, and the viewings read
  *  of it so far. */
 data class MonthState(

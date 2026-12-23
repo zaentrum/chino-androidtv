@@ -4,6 +4,8 @@ import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.ServerConfigResponse
+import kotlinx.serialization.json.Json
 import cloud.nalet.chino.tv.data.api.StreamTokenResponse
 import cloud.nalet.chino.tv.data.api.WatchedOnBody
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -22,7 +24,9 @@ import java.util.concurrent.CountDownLatch
 /**
  * chino-api's two answers of change 16.C29, faked in the shape of the
  * contract: `GET /me/viewings/months?kind=&tz=` and
- * `GET /me/viewings?month=&kind=&tz=&limit=&offset=`. Made-up titles only.
+ * `GET /me/viewings?month=&kind=&tz=&limit=&offset=`; and 16.C32's
+ * `GET /me/viewings/most-watched` with its /api/config feature, both as the
+ * JSON chino-api writes. Made-up titles only.
  */
 class FakeHistoryServer {
     /** kind -> the months, newest first. */
@@ -54,6 +58,26 @@ class FakeHistoryServer {
 
     /** Every request as made: "months all Europe/Zurich", "viewings all 2026-11 Europe/Zurich 60 0". */
     val asked = CopyOnWriteArrayList<String>()
+
+    /** features.history_most_watched of /api/config (16.C32). */
+    @Volatile var ranks = false
+
+    /** /api/config is answered once this is counted down. */
+    @Volatile var configHold: CountDownLatch? = null
+
+    /** The titles of "most watched", as JSON, in the server's order. */
+    @Volatile var ranking = emptyList<String>()
+
+    /** A period with nothing in it. */
+    @Volatile var emptyPeriod: String? = null
+
+    /** The pages of "most watched" from this offset on fail, while set. */
+    @Volatile var failRankedFrom: Int? = null
+
+    fun ranked(id: String, type: String, title: String, times: String, last: String) =
+        """{"id":"$id","type":"$type","title":"$title","year":2019,"times_watched":$times,"last_watched_at":"$last"}"""
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     /** Months whose viewings fail once. */
     @Volatile var failMonth: String? = null
@@ -148,6 +172,18 @@ class FakeHistoryServer {
                 Unit
             }
             "getItem" -> if (itemFailures-- > 0) throw java.io.IOException("no show") else row("show", "series", "2026-01-01T00:00:00+01:00").copy(title = "Show")
+            "serverConfig" -> {
+                configHold?.await()
+                json.decodeFromString<ServerConfigResponse>("""{"features":{"history_most_watched":$ranks}}""")
+            }
+            "mostWatchedHistory" -> {
+                // mostWatchedHistory(period, kind, tz, limit, offset)
+                val offset = args!![4] as Int
+                asked += "ranked ${args[0]} ${args[1]} ${args[2]} ${args[3]} $offset"
+                if (failRankedFrom.let { it != null && offset >= it }) throw java.io.IOException("the server can't be reached")
+                val all = if (args[0] == emptyPeriod) emptyList() else ranking
+                ItemsPage(all.drop(offset).take(args[3] as Int).map { json.decodeFromString<Item>(it) })
+            }
             "mintStreamToken" -> StreamTokenResponse(token = "t")
             "hashCode" -> 0
             "equals" -> false
