@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.ui.detail
 
 import android.os.Looper
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.UserFlagsRepository
 import cloud.nalet.chino.tv.data.api.ChinoApi
@@ -17,6 +18,10 @@ import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -46,6 +51,13 @@ class RefusedRowMark6C28Test {
     /** While set, a write is answered only once it completes. */
     private var holdWrites: CompletableDeferred<Unit>? = null
 
+    /** Writes held one by one, by the order they were asked in, from 1. */
+    private val holdWrite = mutableMapOf<Int, CompletableDeferred<Unit>>()
+    private var asked = 0
+
+    /** What was written, in the order the server took it. */
+    private val written = mutableListOf<String>()
+
     /** The reads of the episode list asked for, and the one held. */
     private var episodeReads = 0
     private var holdEpisodeRead = 0
@@ -64,6 +76,7 @@ class RefusedRowMark6C28Test {
     /** A show's write marks its episodes, an episode's that one. */
     private fun write(id: String, on: Boolean) {
         if (++writes in refused) throw HttpException(Response.error<Unit>(502, "".toResponseBody(null)))
+        written += if (on) "mark $id" else "unmark $id"
         for (e in if (id == "s1") listOf("e1", "e2") else listOf(id)) {
             if (on) marks[e] = WRITTEN else marks.remove(e)
         }
@@ -97,7 +110,7 @@ class RefusedRowMark6C28Test {
             "postWatched", "postWatchedOn", "deleteWatched" -> {
                 val id = args[0] as String
                 val on = method.name != "deleteWatched"
-                val gate = holdWrites
+                val gate = holdWrite[++asked] ?: holdWrites
                 if (gate != null) later(gate, args) { write(id, on) } else write(id, on)
             }
             "hashCode" -> 0
@@ -216,11 +229,78 @@ class RefusedRowMark6C28Test {
         marks["e1"] = BEFORE
         refused = setOf(2)
         val vm = titlePage()
-        val gate = hold()
+        val show = CompletableDeferred<Unit>().also { holdWrite[1] = it }
+        val row = CompletableDeferred<Unit>().also { holdWrite[2] = it }
+        // The read the show's mark asks for is not answered: what the rows
+        // show is what the writes came to.
+        holdEpisodeRead = episodeReads + 1
         vm.toggleWatched()
         vm.toggleEpisodeWatched(listOf("e1"), false)
-        answer(gate, 2)
-        eventually { vm.rows().all { it != null } }
+        show.complete(Unit)
+        eventually { vm.rows()[1] != null }
+        assertEquals(listOf(null, "now"), vm.rows())
+        row.complete(Unit)
+        eventually { writes == 2 }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("now", "now"), vm.rows())
+        heldEpisodes.complete(Unit)
+    }
+
+    @Test
+    fun `6C28 a read answered while a row's write is on its way leaves the row pressed`() {
+        refused = setOf(1)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        // Marked from another device meanwhile; the second row shows the read.
+        marks["e1"] = BEFORE
+        marks["e2"] = BEFORE
+        vm.onScreenResumed()
+        vm.onScreenResumed()
+        eventually { vm.rows()[1] == BEFORE }
+        assertEquals(listOf("now", BEFORE), vm.rows())
+        marks.remove("e1")
+        answer(gate, 1)
+        assertEquals(listOf(BEFORE, BEFORE), vm.rows())
+    }
+
+    @Test
+    fun `6C28 a row pressed behind a slow write is sent though the page is left`() {
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        vm.toggleEpisodeWatched(listOf("e2"), true)
+        vm.viewModelScope.cancel()
+        gate.complete(Unit)
+        eventually { written.size == 2 }
+        assertEquals(listOf("mark e1", "mark e2"), written)
+    }
+
+    @Test
+    fun `6C28 the show's mark pressed behind a slow row write is sent though the page is left`() {
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        vm.toggleWatched()
+        vm.viewModelScope.cancel()
+        gate.complete(Unit)
+        eventually { written.size == 2 }
+        assertEquals(listOf("mark e1", "mark s1"), written)
+    }
+
+    @Test
+    fun `6C28 a row's chosen day behind a slow write is sent though the question is closed`() {
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        val question = MainScope()
+        question.launch(Dispatchers.Main.immediate) { vm.markWatchedOn(listOf("e2"), Day(2026, 10, 1)) }
+        question.cancel()
+        gate.complete(Unit)
+        eventually { written.size == 2 }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf("mark e1", "mark e2"), written)
+        assertEquals(listOf("now", "now"), vm.rows().map { it?.let { "now" } })
     }
 
     @Test
