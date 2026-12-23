@@ -42,6 +42,9 @@ data class Item(
     /** On a row of the watch history only: the viewing's own id (16.C31),
      *  beside the title's [id]; what moves or deletes that one viewing. */
     @SerialName("viewing_id") val viewingId: Long? = null,
+    /** The last viewing in the period, in the viewer's zone: on the rows of
+     *  the history's "most watched" only (16.C32), beside [timesWatched]. */
+    @SerialName("last_watched_at") val lastWatchedAt: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
     val cast: List<CastMember> = emptyList(),
     /** The title's links to online videos (detail only). A trailer this

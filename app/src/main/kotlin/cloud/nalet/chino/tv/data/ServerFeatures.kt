@@ -15,7 +15,8 @@ import kotlinx.coroutines.sync.withLock
  * that offers to send one promises a recipient - and lists by kind, which
  * the account's Separate movies and shows asks for. Asked once a session:
  * the first answer holds until the app restarts, which a change of server
- * does (but for [mostWatched]'s no). A server that does not say (older than the field) offers none; a
+ * does (but for the no of [mostWatched] and
+ * [historyMostWatched]). A server that does not say (older than the field) offers none; a
  * request that fails is none for now, and is asked again next time.
  *
  * Lists by kind are known from the start: [kept] is what the server said of
@@ -114,18 +115,33 @@ class ServerFeatures(
      *  no doesn't - the server is asked again the next time, as it may offer
      *  them since. Off where the ask fails. Nothing is kept of it on this
      *  device. */
-    suspend fun mostWatched(): Boolean {
-        val held = features ?: return features()?.mostWatched ?: false
-        if (held.mostWatched) return true
+    suspend fun mostWatched(): Boolean =
+        yesHolds({ it.mostWatched }) { it.copy(mostWatched = true) }
+
+    /** Whether the server ranks the watch history by how often each title was
+     *  watched (features.history_most_watched, change 16.C32), held and asked
+     *  again as [mostWatched] is. */
+    suspend fun historyMostWatched(): Boolean =
+        yesHolds({ it.historyMostWatched }) { it.copy(historyMostWatched = true) }
+
+    /** A feature whose yes holds for the session and whose no is asked again:
+     *  [said] reads it from an answer, [keepYes] adds a later yes to the
+     *  session's first answer. */
+    private suspend fun yesHolds(
+        said: (ServerConfigResponse.Features) -> Boolean,
+        keepYes: (ServerConfigResponse.Features) -> ServerConfigResponse.Features,
+    ): Boolean {
+        val held = features ?: return features()?.let(said) ?: false
+        if (said(held)) return true
         val on = try {
-            fetch().mostWatched
+            said(fetch())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             false
         }
         // The rest of the session's first answer stays as it was.
-        if (on) mutex.withLock { features = features?.copy(mostWatched = true) }
+        if (on) mutex.withLock { features = features?.let(keepYes) }
         return on
     }
 

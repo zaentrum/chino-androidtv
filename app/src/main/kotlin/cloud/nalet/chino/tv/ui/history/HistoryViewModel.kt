@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AppContainer
+import cloud.nalet.chino.tv.data.ServerFeatures
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.WatchedOnBody
@@ -33,6 +34,9 @@ internal const val DELETE_FAILED = "Couldn't delete the viewing."
 
 /** Viewings asked for at a time within one month (chino-api's default). */
 internal const val MONTH_PAGE = 60
+
+/** Titles of "most watched" asked for at a time. */
+internal const val RANKED_PAGE = 60
 
 sealed interface HistoryUiState {
     data object Loading : HistoryUiState
@@ -73,6 +77,10 @@ sealed interface HistoryUiState {
  * expanded, under the choice of all, movies or shows. Both requests carry the
  * device's time zone [zone], so a month's boundary and the day of a viewing
  * are the viewer's.
+ *
+ * Where the server ranks a history ([features], change 16.C32) "most watched"
+ * lists each title once for a period, in the server's order and pages
+ * (`GET /v1/me/viewings/most-watched`).
  */
 class HistoryViewModel(
     private val api: ChinoApi,
@@ -84,9 +92,15 @@ class HistoryViewModel(
     /** The current month in that zone, "2026-11". */
     private val currentMonth: () -> String = { monthNow(zone) },
     private val now: () -> Long = System::currentTimeMillis,
+    /** What the server offers: whether it ranks a history (16.C32). */
+    private val features: ServerFeatures = ServerFeatures(kept = null, keep = {}) { api.serverConfig().features },
 ) : ViewModel() {
     private val _state = MutableStateFlow<HistoryUiState>(HistoryUiState.Loading)
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
+
+    private val _ranking = MutableStateFlow(Ranking())
+    val ranking: StateFlow<Ranking> = _ranking.asStateFlow()
+    private var rankingJob: Job? = null
 
     private var token = ""
     private var readJob: Job? = null
@@ -101,6 +115,70 @@ class HistoryViewModel(
     init {
         telemetry.event("screen_view", extra = mapOf("screen" to "history"))
         load()
+        // The history by date doesn't wait for this: the two views appear
+        // once the server says it ranks one.
+        viewModelScope.launch {
+            val offered = withContext(Dispatchers.IO) { features.historyMostWatched() }
+            _ranking.value = _ranking.value.copy(offered = offered)
+        }
+    }
+
+    /** By date or most watched (16.C32). */
+    fun setView(view: HistoryView) {
+        val kind = (_state.value as? HistoryUiState.Ready)?.kind ?: return
+        if (_ranking.value.view == view) return
+        _ranking.value = _ranking.value.copy(view = view)
+        rankFromTop(kind)
+    }
+
+    /** The period of "most watched". */
+    fun setPeriod(period: HistoryPeriod) {
+        val kind = (_state.value as? HistoryUiState.Ready)?.kind ?: return
+        if (_ranking.value.period == period) return
+        _ranking.value = _ranking.value.copy(period = period)
+        rankFromTop(kind)
+    }
+
+    /** The focus is near the end of the titles read: the next page. */
+    fun loadMoreRanked() {
+        if (_ranking.value.failure == null) rankNextPage()
+    }
+
+    /** A page of "most watched" couldn't load: ask again. */
+    fun retryRanked() = rankNextPage()
+
+    /** "most watched" for the period and [kind] from the top; nothing under
+     *  "by date". What was being read, or was read, is of another list. */
+    private fun rankFromTop(kind: HistoryKind) {
+        rankingJob?.cancel()
+        val cur = _ranking.value
+        _ranking.value = Ranking(offered = cur.offered, view = cur.view, period = cur.period)
+        if (cur.view == HistoryView.MostWatched) rankNextPage(kind)
+    }
+
+    private fun rankNextPage(kind: HistoryKind? = (_state.value as? HistoryUiState.Ready)?.kind) {
+        val cur = _ranking.value
+        if (kind == null || cur.view != HistoryView.MostWatched || cur.loading || !cur.more) return
+        _ranking.value = cur.copy(loading = true)
+        rankingJob = viewModelScope.launch {
+            val page = withContext(Dispatchers.IO) {
+                runCatching { api.mostWatchedHistory(cur.period.query, kind.query, zone, RANKED_PAGE, cur.read).items }
+                    .onFailure { if (it is CancellationException) throw it }
+            }
+            val now = _ranking.value
+            _ranking.value = page.fold(
+                onSuccess = { rows ->
+                    now.copy(
+                        // A title the ranking moved onto a later page is listed once.
+                        items = (now.items + rows).distinctBy { it.id },
+                        read = now.read + rows.size,
+                        loaded = true, loading = false, failure = null,
+                        more = rows.size >= RANKED_PAGE,
+                    )
+                },
+                onFailure = { now.copy(loading = false, failure = loadFailureOf(it)) },
+            )
+        }
     }
 
     fun load() {
@@ -112,6 +190,7 @@ class HistoryViewModel(
     fun setKind(kind: HistoryKind) {
         val cur = _state.value as? HistoryUiState.Ready ?: return
         if (cur.kind == kind && cur.monthsFailure == null) return
+        if (cur.kind != kind) rankFromTop(kind)
         read(kind, first = false)
     }
 
@@ -361,6 +440,7 @@ class HistoryViewModel(
                     streamTokens = container.streamTokenManager,
                     telemetry = container.telemetry,
                     baseUrl = container.baseUrl,
+                    features = container.serverFeatures,
                 ) as T
         }
     }

@@ -45,6 +45,8 @@ import cloud.nalet.chino.tv.data.auth.Account
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.episodeCode
 import cloud.nalet.chino.tv.ui.addons.EmptyState
+import cloud.nalet.chino.tv.ui.browse.timesWatchedLabel
+import cloud.nalet.chino.tv.ui.detail.viewingDay
 import cloud.nalet.chino.tv.ui.library.FilterChip
 import cloud.nalet.chino.tv.ui.library.TvSideRail
 import cloud.nalet.chino.tv.ui.library.TvTopBar
@@ -98,6 +100,8 @@ internal const val DELETE_LINE = "It is taken off your watch history."
  * for each month with its count, under the choice of all, movies or shows. OK
  * on a heading opens or closes it and the focus stays on it; a month's
  * viewings load in pages once it is open. OK on a viewing opens the title.
+ * Where the server ranks a history (16.C32), a choice above switches to "most
+ * watched": each title once, for a period.
  */
 @Composable
 fun HistoryScreen(
@@ -115,6 +119,7 @@ fun HistoryScreen(
     activeAccount: Account? = null,
 ) {
     val state by viewModel.state.collectAsState()
+    val ranking by viewModel.ranking.collectAsState()
     val scope = rememberCoroutineScope()
     // The month headings' focus targets: a retry that succeeds takes its item
     // away, and so does a viewing that moves or goes: the focus goes to its
@@ -156,7 +161,7 @@ fun HistoryScreen(
                         onRetry = viewModel::load,
                     )
                     is HistoryUiState.Ready -> ReadyContent(
-                        s, viewModel, onItemSelected, headings,
+                        s, ranking, viewModel, onItemSelected, headings,
                         onAsk = { asking = it },
                     )
                 }
@@ -254,29 +259,50 @@ private fun Heading() {
 @Composable
 private fun ReadyContent(
     state: HistoryUiState.Ready,
+    ranking: Ranking,
     viewModel: HistoryViewModel,
     onItemSelected: (String) -> Unit,
     headings: MutableMap<String, FocusRequester>,
     onAsk: (RowAsk) -> Unit,
 ) {
+    // Where the focus goes before "try again" takes itself away (16.C32).
+    val mostChip = remember { FocusRequester() }
+    val lastRanked = remember { FocusRequester() }
+    val ranked = ranking.offered && ranking.view == HistoryView.MostWatched
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(Shell.Gutter),
     ) {
         item(key = "title") { Heading() }
+        if (ranking.offered) item(key = "views") {
+            ChoiceRow {
+                HistoryView.entries.forEach { view ->
+                    FilterChip(
+                        view.label,
+                        active = ranking.view == view,
+                        modifier = if (view == HistoryView.MostWatched) Modifier.focusRequester(mostChip) else Modifier,
+                    ) { viewModel.setView(view) }
+                }
+            }
+        }
         item(key = "kinds") {
             // The choice above the years: its counts and rows follow it, and
             // it stays while they are read again.
-            Row(
-                modifier = Modifier.padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            ChoiceRow {
                 HistoryKind.entries.forEach { kind ->
                     FilterChip(kind.label, active = state.kind == kind) { viewModel.setKind(kind) }
                 }
             }
         }
+        if (ranked) item(key = "periods") {
+            ChoiceRow {
+                HistoryPeriod.entries.forEach { period ->
+                    FilterChip(period.label, active = ranking.period == period) { viewModel.setPeriod(period) }
+                }
+            }
+        }
         when {
+            ranked -> rankedItems(ranking, state, viewModel, onItemSelected, lastRanked, mostChip)
             state.monthsFailure != null -> item(key = "failed") {
                 FailedLine(HISTORY_FAILED, state.monthsFailure, viewModel::retryMonths)
             }
@@ -291,6 +317,115 @@ private fun ReadyContent(
                 }
             }
             else -> state.years.forEach { year -> yearItems(year, state, viewModel, onItemSelected, headings, onAsk) }
+        }
+    }
+}
+
+/** One row of chips above the history. */
+@Composable
+private fun ChoiceRow(chips: @Composable () -> Unit) {
+    Row(
+        modifier = Modifier.padding(bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) { chips() }
+}
+
+/** "most watched" (16.C32): the titles, a page that couldn't load under what
+ *  is there, grey rows until the first one, or that nothing matches. */
+private fun LazyListScope.rankedItems(
+    ranking: Ranking,
+    state: HistoryUiState.Ready,
+    viewModel: HistoryViewModel,
+    onItemSelected: (String) -> Unit,
+    lastRow: FocusRequester,
+    chip: FocusRequester,
+) {
+    ranking.items.forEachIndexed { index, title ->
+        item(key = "ranked-${title.id}") {
+            RankedRow(
+                item = title,
+                baseUrl = state.baseUrl,
+                token = state.streamToken,
+                modifier = if (index == ranking.items.lastIndex) Modifier.focusRequester(lastRow) else Modifier,
+                onClick = { onItemSelected(title.id) },
+                onFocused = { if (nearEnd(index, ranking.items.size)) viewModel.loadMoreRanked() },
+            )
+        }
+    }
+    when {
+        ranking.failure != null -> item(key = "ranked-failed") {
+            FailedLine(HISTORY_FAILED, ranking.failure) {
+                runCatching { (if (ranking.items.isEmpty()) chip else lastRow).requestFocus() }
+                viewModel.retryRanked()
+            }
+        }
+        !ranking.loaded -> item(key = "ranked-reading") { GreyRows(5) }
+        ranking.items.isEmpty() -> item(key = "ranked-empty") { EmptyState(title = HISTORY_NO_MATCH) }
+    }
+}
+
+/** One title of "most watched": its poster, its title with its year, how often
+ *  it was watched in the period - a show's per episode, to one decimal - and
+ *  the day of the last viewing in it, "last 5 nov 2026". OK opens the title. */
+@Composable
+private fun RankedRow(
+    item: Item,
+    baseUrl: String,
+    token: String,
+    modifier: Modifier,
+    onClick: () -> Unit,
+    onFocused: () -> Unit,
+) {
+    val focus = rememberItemFocus()
+    val focused = focus.focused
+    LaunchedEffect(focused) { if (focused) onFocused() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth(0.85f)
+            .padding(vertical = 4.dp)
+            .focusStyle(focus, FocusKind.Row, surface = ChinoSurface)
+            .semantics(mergeDescendants = true) {}
+            .then(modifier)
+            .focusable()
+            .onOk(onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier = Modifier.height(72.dp).aspectRatio(2f / 3f).clip(RectangleShape).background(ChinoBg),
+        ) {
+            AsyncImage(
+                model = "$baseUrl/v1/items/${item.id}/poster?stream=$token",
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = item.title,
+                    color = ChinoFg,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                item.year?.let {
+                    Text(it.toString(), color = ChinoFocus.text(ChinoMuted, focused), fontSize = 14.sp)
+                }
+            }
+            item.timesWatched?.let {
+                Text(timesWatchedLabel(it, show = item.kind == "series"), color = ChinoFg, fontSize = 14.sp)
+            }
+            viewingDay(item.lastWatchedAt?.take(10).orEmpty())?.let {
+                Text("last $it", color = ChinoFocus.text(ChinoMuted, focused), fontSize = 13.sp)
+            }
         }
     }
 }
