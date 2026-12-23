@@ -147,8 +147,19 @@ class DetailViewModel(
      *  mark once the last one is. */
     private var titleWrites = 0
 
-    /** The title's mark writes go one at a time, in the order pressed. */
-    private val titleWriteOrder = Mutex()
+    /** An episode row with mark writes not yet answered: its mark as the
+     *  server last had it, which the row goes back to once they are. */
+    private class RowWrites(var confirmed: String?) {
+        var pending = 0
+    }
+
+    /** By episode id; a row without a write on its way is not in here, what
+     *  it shows is what the server last had. */
+    private val rowWrites = mutableMapOf<String, RowWrites>()
+
+    /** The page's mark writes, the title's and its episode rows', go one at a
+     *  time, in the order pressed. */
+    private val markWriteOrder = Mutex()
 
     /** The id of the item currently RENDERED — the parent SERIES after an
      *  episode→series redirect (see [load]), otherwise the entry [itemId].
@@ -381,12 +392,13 @@ class DetailViewModel(
             // caught their own failures caught its cancellation too.
             ensureActive()
             val current = _state.value as? DetailUiState.Ready ?: return@launch
+            val freshRows = freshSeasons?.let { keepingRowsPressed(it, current.seasons) }
             val read = fresh.item?.takeIf { it.id == current.item.id && titleWrites == 0 }
             if (read != null) confirmedWatched = read.watchedAt
             _state.value = current.copy(
                 item = read ?: current.item,
                 resumeSec = resumeSec,
-                seasons = freshSeasons ?: current.seasons,
+                seasons = freshRows ?: current.seasons,
                 episodeResume = fresh.continueWatching?.let(::episodeResumeOf) ?: current.episodeResume,
                 seriesPlay = seriesPlay ?: current.seriesPlay,
             )
@@ -521,7 +533,7 @@ class DetailViewModel(
         titleWrites++
         var written = false
         try {
-            val result = titleWriteOrder.withLock { write() }
+            val result = markWriteOrder.withLock { write() }
             written = done(result)
             if (written) confirmedWatched = if (watched) "now" else null
             return result
@@ -585,7 +597,7 @@ class DetailViewModel(
         )
         viewModelScope.launch {
             val write = suspend { written { account -> api.postWatched(holder, account) } }
-            if (ids == null) titleWrite(true, { it }, write) else write()
+            if (ids == null) titleWrite(true, { it }, write) else rowWrite(ids, true, { it }, write = write)
             readViewings(ready.item.id)
         }
     }
@@ -627,9 +639,9 @@ class DetailViewModel(
                 MarkOutcome.Failed
             }
         }
-        val outcome = if (ids == null) titleWrite(true, { it == MarkOutcome.Done }, send) else send()
+        val done = { answer: MarkOutcome -> answer == MarkOutcome.Done }
+        val outcome = if (ids == null) titleWrite(true, done, send) else rowWrite(ids, true, done, write = send)
         if (outcome == MarkOutcome.Done) {
-            if (ids != null) showMarked(ids)
             viewModelScope.launch { readViewings(ready.item.id) }
         }
         return outcome
@@ -647,29 +659,85 @@ class DetailViewModel(
         false
     }
 
-    /** The file's episodes' rows as marked. */
-    private fun showMarked(ids: List<String>) {
+    /** Writes the mark of the episode rows [ids], one file's, as [watched]
+     *  by [write], after the writes pressed before it. With [atOnce] the rows
+     *  show it from the press. Once a row has none left to answer, it shows
+     *  what the server has: a write that failed is taken back. */
+    private suspend fun <T> rowWrite(
+        ids: List<String>,
+        watched: Boolean,
+        done: (T) -> Boolean,
+        atOnce: Boolean = false,
+        write: suspend () -> T,
+    ): T {
+        val at = if (watched) "now" else null
+        val rows = ids.associateWith { id ->
+            rowWrites.getOrPut(id) { RowWrites(rowMark(id)) }.also { it.pending++ }
+        }
+        if (atOnce) showRows(ids.associateWith { at })
+        var written = false
+        try {
+            val result = markWriteOrder.withLock { write() }
+            written = done(result)
+            if (written) rows.values.forEach { it.confirmed = at }
+            return result
+        } finally {
+            val answered = rows.filterValues { --it.pending == 0 }
+            answered.keys.forEach(rowWrites::remove)
+            showRows(answered.mapValues { it.value.confirmed })
+            // A read under way may be older than this write: read again.
+            if (written && rereadJob?.isActive == true) reread()
+        }
+    }
+
+    /** The mark episode [id]'s row shows. */
+    private fun rowMark(id: String): String? =
+        (_state.value as? DetailUiState.Ready)?.seasons.orEmpty()
+            .firstNotNullOfOrNull { season -> season.episodes.firstOrNull { it.id == id } }?.watchedAt
+
+    /** The rows of the episodes in [marks], each with its mark there. */
+    private fun showRows(marks: Map<String, String?>) {
         val ready = _state.value as? DetailUiState.Ready ?: return
         _state.value = ready.copy(
             seasons = ready.seasons.map { season ->
-                season.copy(episodes = season.episodes.map { ep -> if (ep.id in ids) ep.copy(watchedAt = "now") else ep })
+                season.copy(episodes = season.episodes.map { ep -> if (ep.id in marks) ep.copy(watchedAt = marks[ep.id]) else ep })
             },
         )
     }
 
-    /** Every episode row as [watched]. */
+    /** The seasons [read], where a row with a write on its way stays as it is
+     *  [shown]: what was read of it is what that write goes back to. */
+    private fun keepingRowsPressed(read: List<Season>, shown: List<Season>): List<Season> {
+        val marks = shown.flatMap { it.episodes }.associate { it.id to it.watchedAt }
+        return read.map { season ->
+            season.copy(
+                episodes = season.episodes.map { ep ->
+                    val row = rowWrites[ep.id] ?: return@map ep
+                    row.confirmed = ep.watchedAt
+                    ep.copy(watchedAt = marks[ep.id])
+                },
+            )
+        }
+    }
+
+    /** Every episode row as [watched]; one pressed since goes back to that
+     *  should its write fail, and shows its own until it is answered. */
     private fun showEpisodesMarked(watched: Boolean) {
         val ready = _state.value as? DetailUiState.Ready ?: return
         val at = if (watched) "now" else null
+        rowWrites.values.forEach { it.confirmed = at }
         _state.value = ready.copy(
-            seasons = ready.seasons.map { season -> season.copy(episodes = season.episodes.map { it.copy(watchedAt = at) }) },
+            seasons = ready.seasons.map { season ->
+                season.copy(episodes = season.episodes.map { if (it.id in rowWrites) it else it.copy(watchedAt = at) })
+            },
         )
     }
 
     /** Per-episode watched toggle in the series episode list (web parity:
-     *  EpisodesList row): the file's episodes [ids], its holder first. Flips
-     *  their watchedAt optimistically inside the Ready.seasons list so the
-     *  green check updates instantly, then POSTs/DELETEs the holder's.
+     *  EpisodesList row): the file's episodes [ids], its holder first. Their
+     *  rows show the new mark at once, then the holder's is POSTed/DELETEd -
+     *  chino-api marks and un-marks every episode of a file together. A write
+     *  that fails puts the rows back, as for the title's mark.
      *  `watched` is the NEXT desired state (true = mark). */
     fun toggleEpisodeWatched(ids: List<String>, watched: Boolean) {
         val ready = _state.value as? DetailUiState.Ready ?: return
@@ -679,21 +747,11 @@ class DetailViewModel(
             itemId = holder,
             extra = mapOf("watched" to watched.toString()),
         )
-        // chino-api marks and un-marks every episode of a file together:
-        // the row shows them all as they will be.
-        val newSeasons = ready.seasons.map { season ->
-            if (season.episodes.none { it.id in ids }) season
-            else season.copy(
-                episodes = season.episodes.map { ep ->
-                    if (ep.id in ids) ep.copy(watchedAt = if (watched) "now" else null) else ep
-                },
-            )
-        }
-        _state.value = ready.copy(seasons = newSeasons)
         viewModelScope.launch {
-            runCatching {
-                val account = writesUnder.account() ?: return@runCatching
-                if (watched) api.postWatched(holder, account) else api.deleteWatched(holder, account)
+            rowWrite(ids, watched, { it }, atOnce = true) {
+                written { account ->
+                    if (watched) api.postWatched(holder, account) else api.deleteWatched(holder, account)
+                }
             }
             readViewings(ready.item.id)
         }

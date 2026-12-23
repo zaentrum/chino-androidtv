@@ -1,0 +1,255 @@
+package cloud.nalet.chino.tv.ui.detail
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.UserFlagsRepository
+import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.ContinueWatchingResponse
+import cloud.nalet.chino.tv.data.api.Episode
+import cloud.nalet.chino.tv.data.api.NextEpisodeResponse
+import cloud.nalet.chino.tv.data.api.ProgressResponse
+import cloud.nalet.chino.tv.data.api.Season
+import cloud.nalet.chino.tv.data.api.SeriesEpisodes
+import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.auth.ActiveChoice
+import cloud.nalet.chino.tv.data.auth.StreamTokenManager
+import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import kotlinx.coroutines.CompletableDeferred
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import retrofit2.HttpException
+import retrofit2.Response
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
+
+/**
+ * A mark on an episode row that chino-api refuses is taken back, as the
+ * show's own is (change 6.C28): the row shows what the server has. The
+ * titles are invented.
+ */
+@RunWith(RobolectricTestRunner::class)
+class RefusedRowMark6C28Test {
+    /** The episodes' marks as the server has them, by id. */
+    private val marks = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** The writes answered 502, counted from 1; nothing of them is written. */
+    private var refused = emptySet<Int>()
+
+    private var writes = 0
+
+    /** While set, a write is answered only once it completes. */
+    private var holdWrites: CompletableDeferred<Unit>? = null
+
+    /** The reads of the episode list asked for, and the one held. */
+    private var episodeReads = 0
+    private var holdEpisodeRead = 0
+    private val heldEpisodes = CompletableDeferred<Unit>()
+
+    /** [answer] once [gate] is open, as a suspending call answers. */
+    @Suppress("UNCHECKED_CAST")
+    private fun later(gate: CompletableDeferred<Unit>, args: Array<Any?>, answer: () -> Any): Any? {
+        val call: suspend () -> Any = {
+            gate.await()
+            answer()
+        }
+        return call.startCoroutineUninterceptedOrReturn(args.last() as Continuation<Any>)
+    }
+
+    /** A show's write marks its episodes, an episode's that one. */
+    private fun write(id: String, on: Boolean) {
+        if (++writes in refused) throw HttpException(Response.error<Unit>(502, "".toResponseBody(null)))
+        for (e in if (id == "s1") listOf("e1", "e2") else listOf(id)) {
+            if (on) marks[e] = WRITTEN else marks.remove(e)
+        }
+    }
+
+    private fun episodes() = SeriesEpisodes(
+        listOf(
+            Season(
+                1,
+                (1..2).map { n ->
+                    Episode(id = "e$n", title = "Part", seasonNumber = 1, episodeNumber = n, parentId = "s1", watchedAt = marks["e$n"])
+                },
+            ),
+        ),
+    )
+
+    private val api = java.lang.reflect.Proxy.newProxyInstance(
+        ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "getItem" -> Item(id = "s1", title = "Paper Station", kind = "series")
+            "getProgress" -> ProgressResponse(positionSec = 0)
+            "similar" -> ItemsPage()
+            "seriesEpisodes" -> {
+                val answer = episodes()
+                if (++episodeReads == holdEpisodeRead) later(heldEpisodes, args) { answer } else answer
+            }
+            "continueWatching" -> ContinueWatchingResponse(emptyList())
+            "nextEpisode" -> NextEpisodeResponse()
+            "mintStreamToken" -> StreamTokenResponse(token = "t")
+            "postWatched", "postWatchedOn", "deleteWatched" -> {
+                val id = args[0] as String
+                val on = method.name != "deleteWatched"
+                val gate = holdWrites
+                if (gate != null) later(gate, args) { write(id, on) } else write(id, on)
+            }
+            "hashCode" -> 0
+            "equals" -> false
+            "toString" -> "the server"
+            else -> throw java.io.IOException("not asked here")
+        }
+    } as ChinoApi
+
+    private fun eventually(check: () -> Boolean) {
+        val until = System.currentTimeMillis() + 5_000
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (check()) return
+            check(System.currentTimeMillis() < until) { "never got there" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun titlePage(): DetailViewModel {
+        val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val vm = DetailViewModel(
+            api = api,
+            streamTokens = StreamTokenManager(api) { ActiveChoice("viewer", 0) },
+            userFlags = UserFlagsRepository(api, activeChanges = { 0 }) { ActiveChoice("viewer", 0) },
+            openedFor = { "viewer" },
+            telemetry = Telemetry(ctx) { null },
+            baseUrl = "https://media.test/api",
+            itemId = "s1",
+            playCaps = { throw IllegalStateException("no caps here") },
+        )
+        eventually { vm.state.value is DetailUiState.Ready }
+        return vm
+    }
+
+    private fun DetailViewModel.ready() = state.value as DetailUiState.Ready
+    private fun DetailViewModel.rows() = ready().seasons.flatMap { it.episodes }.map { it.watchedAt }
+
+    private fun hold() = CompletableDeferred<Unit>().also { holdWrites = it }
+
+    /** Answers the held writes, [count] in all by then. */
+    private fun answer(gate: CompletableDeferred<Unit>, count: Int) {
+        holdWrites = null
+        gate.complete(Unit)
+        eventually { writes == count }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `6C28 a row's mark that gets a 502 is taken back`() {
+        refused = setOf(1)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        assertEquals(listOf("now", null), vm.rows())
+        answer(gate, 1)
+        assertEquals(listOf(null, null), vm.rows())
+    }
+
+    @Test
+    fun `6C28 a row's unmark that gets a 502 stays marked as it was`() {
+        marks["e1"] = BEFORE
+        refused = setOf(1)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), false)
+        assertEquals(listOf(null, null), vm.rows())
+        answer(gate, 1)
+        assertEquals(listOf(BEFORE, null), vm.rows())
+    }
+
+    @Test
+    fun `6C28 a file of several episodes is taken back whole`() {
+        marks["e2"] = BEFORE
+        refused = setOf(1)
+        val vm = titlePage()
+        vm.toggleEpisodeWatched(listOf("e1", "e2"), true)
+        eventually { writes == 1 && vm.rows() == listOf(null, BEFORE) }
+    }
+
+    @Test
+    fun `6C28 two quick presses on a row, both refused, leave it as it was`() {
+        refused = setOf(1, 2)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        vm.toggleEpisodeWatched(listOf("e1"), false)
+        answer(gate, 2)
+        assertEquals(listOf(null, null), vm.rows())
+    }
+
+    @Test
+    fun `6C28 a refused second press leaves what the first one wrote`() {
+        refused = setOf(2)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        vm.toggleEpisodeWatched(listOf("e1"), false)
+        answer(gate, 2)
+        assertEquals(listOf("now", null), vm.rows())
+    }
+
+    @Test
+    fun `6C28 a refused row does not take another row's mark back`() {
+        refused = setOf(1)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        vm.toggleEpisodeWatched(listOf("e2"), true)
+        answer(gate, 2)
+        assertEquals(listOf(null, "now"), vm.rows())
+    }
+
+    @Test
+    fun `6C28 a row refused while the show's mark is on its way goes back to the show's`() {
+        marks["e1"] = BEFORE
+        refused = setOf(2)
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleWatched()
+        vm.toggleEpisodeWatched(listOf("e1"), false)
+        answer(gate, 2)
+        eventually { vm.rows().all { it != null } }
+    }
+
+    @Test
+    fun `6C28 a row unmarked while the show's mark is on its way stays unmarked`() {
+        marks["e1"] = BEFORE
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleWatched()
+        vm.toggleEpisodeWatched(listOf("e1"), false)
+        answer(gate, 2)
+        eventually { vm.rows() == listOf(null, WRITTEN) }
+    }
+
+    @Test
+    fun `6C28 a read older than a row's mark does not take it off`() {
+        val vm = titlePage()
+        holdEpisodeRead = episodeReads + 1
+        vm.onScreenResumed()
+        vm.onScreenResumed()
+        eventually { episodeReads == holdEpisodeRead }
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        eventually { writes == 1 }
+        heldEpisodes.complete(Unit)
+        eventually { vm.rows() == listOf(WRITTEN, null) }
+        assertEquals(listOf(WRITTEN, null), vm.rows())
+    }
+
+    private companion object {
+        const val BEFORE = "2026-10-01T20:00:00Z"
+        const val WRITTEN = "2026-10-02T20:00:00Z"
+    }
+}
