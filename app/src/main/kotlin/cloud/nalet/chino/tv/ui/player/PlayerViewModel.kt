@@ -903,7 +903,8 @@ class PlayerViewModel(
      *  same session. Nothing where the mode marks nothing watched. */
     fun reportWatched() {
         if (!requests.watched) return
-        appScope.launch {
+        // Counted as the saves are: a page resuming reads after it.
+        progressSaves.send(appScope) {
             runCatching {
                 val account = playsForAccount.account() ?: return@runCatching
                 api.postWatched(itemId, account)
