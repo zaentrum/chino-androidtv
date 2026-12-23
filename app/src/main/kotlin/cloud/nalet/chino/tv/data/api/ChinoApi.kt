@@ -656,6 +656,10 @@ data class ServerConfigResponse(val features: Features = Features()) {
          *  (docs/chino, addons in the apps, 19.4.1): without it the app asks
          *  for no list of them. */
         val extensions: Boolean = false,
+        /** The server orders movies and shows by how often they were watched
+         *  and says the number (change 5.C23): without it the two sorts
+         *  aren't offered. */
+        @SerialName("most_watched") val mostWatched: Boolean = false,
     )
 }
 

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.OffsetPager
+import cloud.nalet.chino.tv.data.ServerFeatures
 import cloud.nalet.chino.tv.data.UserFlagsRepository
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
@@ -22,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.loadFailureOf
+import kotlin.math.roundToInt
 
 /** Decade buckets shown as filter chips (mirrors the library's DECADES). */
 data class Decade(val label: String, val min: Int, val max: Int)
@@ -46,6 +48,29 @@ val BROWSE_SORTS = listOf(
     "year (newest)" to "year",
 )
 
+/** The two sorts by how often a title was watched (5.C23), after
+ *  [BROWSE_SORTS] where the server offers them (features.most_watched). */
+val MOST_WATCHED_SORTS = listOf(
+    "most watched by me" to "watched_by_me",
+    "most watched here" to "watched_here",
+)
+
+/** [sort] is one of [MOST_WATCHED_SORTS]: each card shows its number then,
+ *  and a server without them gets "title". */
+internal fun isMostWatched(sort: String): Boolean = MOST_WATCHED_SORTS.any { it.second == sort }
+
+/** The number a card shows while such a sort is chosen: a movie's "1 time",
+ *  "3 times", "0 times"; a show's, the average per episode, always to one
+ *  decimal: "1.5 times", "1.0 times". */
+internal fun timesWatchedLabel(times: Double, show: Boolean): String {
+    if (!show) {
+        val whole = times.roundToInt()
+        return if (whole == 1) "1 time" else "$whole times"
+    }
+    val tenths = (times * 10).roundToInt()
+    return "${tenths / 10}.${tenths % 10} times"
+}
+
 data class BrowseFilters(
     val genre: String? = null,
     val decade: Decade? = null,
@@ -68,6 +93,8 @@ sealed interface BrowseUiState {
          *  now are, with the focus on the chip just pressed - and its grid
          *  says it is loading. */
         val reloading: Boolean = false,
+        /** The server offers the sorts by how often watched. */
+        val mostWatched: Boolean = false,
     ) : BrowseUiState
     /** What failed, for the error screen: what it says, and the reason. */
     data class Error(val failure: LoadFailure) : BrowseUiState
@@ -92,6 +119,8 @@ class BrowseViewModel(
      *  it goes out under ([RequestAccount]). Blocking, so it is read off the
      *  main thread. */
     openedFor: () -> String?,
+    /** What the server offers: the sorts by how often watched among it. */
+    private val features: ServerFeatures = ServerFeatures(kept = null, keep = {}) { api.serverConfig().features },
 ) : ViewModel() {
 
     /** The account the screen was opened for, read once off the main thread:
@@ -107,6 +136,8 @@ class BrowseViewModel(
     val savedItems: StateFlow<Set<String>> = userFlags.watchlist
 
     private var filters = BrowseFilters()
+    /** The server offers the sorts by how often watched, as far as known. */
+    private var mostWatched = false
     private var genres: List<String> = emptyList()
     private var pager: OffsetPager<Item>? = null
     /** The first-page or next-page load in flight, if any. */
@@ -145,9 +176,15 @@ class BrowseViewModel(
         _state.value = (_state.value as? BrowseUiState.Ready)
             ?.copy(items = emptyList(), filters = f, loadingMore = false, hasMore = false, reloading = true)
             ?: BrowseUiState.Loading
-        val p = pagerFor(f)
-        pager = p
         loadJob = viewModelScope.launch {
+            // A sort by how often watched is "title" on a server that doesn't
+            // offer it (5.C23). Only such a sort waits for the server's word;
+            // any other list is asked for at once.
+            if (isMostWatched(f.sort)) mostWatched = features.mostWatched() else lookForMostWatched()
+            val asked = if (!mostWatched && isMostWatched(f.sort)) f.copy(sort = "title") else f
+            filters = asked
+            val p = pagerFor(asked)
+            pager = p
             // No stream token yet (it could not be had): every load asks again
             // - the first, a chip's and a try again - until one has it, so the
             // posters don't go on being asked without one.
@@ -158,7 +195,8 @@ class BrowseViewModel(
                 val items = p.next()
                 _state.value = BrowseUiState.Ready(
                     items = items,
-                    filters = f,
+                    filters = asked,
+                    mostWatched = mostWatched,
                     genres = genres,
                     baseUrl = baseUrl,
                     streamToken = token,
@@ -170,6 +208,19 @@ class BrowseViewModel(
             } catch (e: Exception) {
                 _state.value = BrowseUiState.Error(loadFailureOf(e))
             }
+        }
+    }
+
+    /** Asks beside the list whether the two sorts are offered, and adds
+     *  their chips to the page once the server says so (5.C23): on every
+     *  load and each time the page shows, until it does. */
+    fun lookForMostWatched() {
+        if (mostWatched) return
+        viewModelScope.launch {
+            if (!features.mostWatched()) return@launch
+            mostWatched = true
+            val now = _state.value as? BrowseUiState.Ready ?: return@launch
+            _state.value = now.copy(mostWatched = true)
         }
     }
 
@@ -281,6 +332,7 @@ class BrowseViewModel(
                     baseUrl = container.baseUrl,
                     type = type,
                     openedFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
+                    features = container.serverFeatures,
                 ) as T
         }
     }

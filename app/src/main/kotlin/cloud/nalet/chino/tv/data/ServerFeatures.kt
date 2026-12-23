@@ -15,7 +15,7 @@ import kotlinx.coroutines.sync.withLock
  * that offers to send one promises a recipient - and lists by kind, which
  * the account's Separate movies and shows asks for. Asked once a session:
  * the first answer holds until the app restarts, which a change of server
- * does. A server that does not say (older than the field) offers none; a
+ * does (but for [mostWatched]'s no). A server that does not say (older than the field) offers none; a
  * request that fails is none for now, and is asked again next time.
  *
  * Lists by kind are known from the start: [kept] is what the server said of
@@ -108,6 +108,26 @@ class ServerFeatures(
 
     /** [homeRows] as far as is known now, asking nothing. */
     fun homeRowsNow(): Boolean = _homeRowsNow.value
+
+    /** Whether the server offers the sorts by how often a title was watched
+     *  (features.most_watched, change 5.C23). A yes holds for the session; a
+     *  no doesn't - the server is asked again the next time, as it may offer
+     *  them since. Off where the ask fails. Nothing is kept of it on this
+     *  device. */
+    suspend fun mostWatched(): Boolean {
+        val held = features ?: return features()?.mostWatched ?: false
+        if (held.mostWatched) return true
+        val on = try {
+            fetch().mostWatched
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+        // The rest of the session's first answer stays as it was.
+        if (on) mutex.withLock { features = features?.copy(mostWatched = true) }
+        return on
+    }
 
     /** Whether the server takes bug reports (features.feedback). */
     suspend fun feedback(): Boolean = features()?.feedback ?: false

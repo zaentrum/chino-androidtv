@@ -109,6 +109,8 @@ fun BrowseScreen(
     val firstChip = remember { FocusRequester() }
     val back = rememberReturnFocus()
     var retried by remember { mutableStateOf(false) }
+    // Back on the page, the server is asked again for what it didn't offer.
+    LaunchedEffect(Unit) { viewModel.lookForMostWatched() }
     LaunchedEffect(Unit) {
         if (!back.restore()) requestSoon(railFocus)
     }
@@ -221,7 +223,7 @@ private fun BrowseGrid(
         // The chips stay while what one of them asked for loads: the focus on
         // the chip pressed, its row where it was scrolled to.
         item(span = { GridItemSpan(maxLineSpan) }) {
-            FilterBar(filters = s.filters, genres = s.genres, onChange = onFilters, firstChip = firstChip)
+            FilterBar(filters = s.filters, genres = s.genres, onChange = onFilters, firstChip = firstChip, mostWatched = s.mostWatched)
         }
         val plural = if (type == "movie") "movies" else "shows"
         if (s.reloading) {
@@ -250,6 +252,8 @@ private fun BrowseGrid(
                 onClick = { returnFocus?.opens(item.id); onItemSelected(item.id) },
                 modifier = returnFocus?.let { Modifier.focusRequester(it.requester(item.id)) } ?: Modifier,
                 saved = item.id in savedItems,
+                // The number only while the grid is ordered by it.
+                timesWatched = item.timesWatched?.takeIf { isMostWatched(s.filters.sort) },
                 // Hold-OK opens the shared actions menu: a movie's play, the
                 // watched toggle. Browse is not unwatched-filtered, so marking
                 // watched flips the card's green ✓ badge in place (handled in
@@ -289,6 +293,8 @@ private fun FilterBar(
     onChange: (BrowseFilters) -> Unit,
     /** On "all genres", the page's first control. */
     firstChip: FocusRequester? = null,
+    /** The server offers the sorts by how often watched. */
+    mostWatched: Boolean = false,
 ) {
     // Chip rows: their chips far enough apart for a focused one's growth and
     // ring, and room at the rows' ends (shelfRoom); each runs on to the
@@ -335,16 +341,17 @@ private fun FilterBar(
         }
         // Sort row.
         val lastSort = remember { FocusRequester() }
+        val sorts = if (mostWatched) BROWSE_SORTS + MOST_WATCHED_SORTS else BROWSE_SORTS
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap),
             contentPadding = shelfPadding(end = Shell.Gutter),
             modifier = Modifier.runToScreenEnd(Shell.Gutter).shelfRoom().fillMaxWidth(),
         ) {
-            items(BROWSE_SORTS, key = { "s:${it.second}" }) { (label, value) ->
+            items(sorts, key = { "s:${it.second}" }) { (label, value) ->
                 FilterChip(
                     label,
                     filters.sort == value,
-                    modifier = if (value == BROWSE_SORTS.last().second) Modifier.focusRequester(lastSort) else Modifier,
+                    modifier = if (value == sorts.last().second) Modifier.focusRequester(lastSort) else Modifier,
                 ) { onChange(filters.copy(sort = value)) }
             }
             // "clear filters" — chino-web BrowseFilters parity: one action
@@ -394,6 +401,8 @@ internal fun PosterGridCard(
     // title ("Director · Writer") — the Person filmography (web MediaCard's
     // `credit`). Null hides it.
     credit: String? = null,
+    /** How often watched, under the year and rating; null: not shown. */
+    timesWatched: Double? = null,
     focus: ItemFocus = rememberItemFocus(),
 ) {
     val focused = focus.focused
@@ -460,6 +469,7 @@ internal fun PosterGridCard(
                         Text(it, color = ChinoAccent, fontSize = 14.sp)
                     }
                 }
+                timesWatched?.let { Text(timesWatchedLabel(it, show = item.kind == "series"), color = meta, fontSize = 14.sp, maxLines = 1) }
                 credit?.let {
                     Text(
                         text = it,
