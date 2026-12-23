@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 import java.util.TimeZone
 import cloud.nalet.chino.tv.data.api.LoadFailure
@@ -211,8 +212,9 @@ class DetailViewModel(
                 val nextEpisodeDef = async {
                     if (wantsSeriesPlay) runCatching { api.nextEpisode(seasonsId) }.getOrNull() else null
                 }
-                // Read before the page shows: lines arriving above an
-                // episode the focus landed on would push it down.
+                // Read before the page shows where it answers soon, so
+                // the lines are there at once; the page waits no longer
+                // ([VIEWINGS_WAIT_MS]) and they arrive late.
                 val viewingsDef = async { readViewings(item.id) }
                 val seasons = seasonsDef.await()
                 val continueWatching = continueWatchingDef.await()
@@ -226,7 +228,7 @@ class DetailViewModel(
                     wantsSeriesPlay -> seriesPlayFor(seasonsId, seasons, continueWatching.orEmpty(), nextEpisodeDef.await())
                     else -> entryEpisode?.let { entryTarget(it, seasons, resumeSec) }
                 }
-                viewingsDef.await()
+                withTimeoutOrNull(VIEWINGS_WAIT_MS) { viewingsDef.await() }
                 _state.value = DetailUiState.Ready(
                     item = item,
                     resumeSec = resumeSec,
@@ -616,6 +618,9 @@ class DetailViewModel(
     fun toggleEpisodeWatchlist(id: String) = setInWatchlist(id, id !in watchlist.value)
 
     companion object {
+        /** How long the page at most waits for the viewings before it shows. */
+        const val VIEWINGS_WAIT_MS = 2_000L
+
         fun factory(container: AppContainer, itemId: String) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =

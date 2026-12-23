@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.ui.detail
 
+import android.os.Looper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -19,7 +20,16 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
+import cloud.nalet.chino.tv.data.PlayCaps
+import cloud.nalet.chino.tv.data.ProgressSaves
+import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.UserFlagsRepository
+import cloud.nalet.chino.tv.data.api.EpisodeViewings
+import cloud.nalet.chino.tv.data.api.TitleViewings
+import cloud.nalet.chino.tv.feedback.BugReporter
+import cloud.nalet.chino.tv.feedback.FilePendingReportStore
+import cloud.nalet.chino.tv.ui.player.PlayMode
+import cloud.nalet.chino.tv.ui.player.PlayerViewModel
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ContinueWatchingResponse
 import cloud.nalet.chino.tv.data.api.Episode
@@ -36,6 +46,13 @@ import cloud.nalet.chino.tv.data.model.ItemsPage
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.time.Duration
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -47,6 +64,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -72,6 +90,10 @@ class WatchCount6C27Test {
     /** What the server answers for the viewings, as it writes it; null is a
      *  server without the route. */
     private var viewings: String? = null
+
+    /** Set, the viewings request is not answered until the test does. */
+    private var hold = false
+    private var held: Continuation<TitleViewings>? = null
 
     /** The viewings requests: id and zone. */
     private val asked = mutableListOf<String>()
@@ -109,7 +131,11 @@ class WatchCount6C27Test {
             "hashCode" -> 0
             "equals" -> false
             "toString" -> "the server"
-            else -> if (method.name == "itemViewings") {
+            else -> if (method.name == "itemViewings" && hold) {
+                @Suppress("UNCHECKED_CAST")
+                held = args.last() as Continuation<TitleViewings>
+                COROUTINE_SUSPENDED
+            } else if (method.name == "itemViewings") {
                 method.invoke(http, *args)
             } else {
                 throw java.io.IOException("not asked here")
@@ -117,7 +143,7 @@ class WatchCount6C27Test {
         }
     } as ChinoApi
 
-    private fun show(item: Item, id: String = item.id): DetailViewModel {
+    private fun viewModel(item: Item, id: String = item.id): DetailViewModel {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
         val api = api(item)
         val vm = DetailViewModel(
@@ -131,13 +157,25 @@ class WatchCount6C27Test {
             playCaps = { throw IllegalStateException("no caps here") },
             zone = "Europe/Zurich",
         )
+        return vm
+    }
+
+    /** Lets [ms] of the main thread's time pass. */
+    private fun pass(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    private fun show(item: Item, id: String = item.id): DetailViewModel {
+        val vm = viewModel(item, id)
         compose.setContent {
             ChinoTvTheme {
                 Remote()
                 ShellScreen { DetailScreen(viewModel = vm, onPlay = { _, _ -> }) }
             }
         }
-        compose.waitUntil(10_000) { compose.waitForIdle(); vm.state.value is DetailUiState.Ready }
+        compose.waitUntil(10_000) {
+            pass(100)
+            compose.waitForIdle()
+            vm.state.value is DetailUiState.Ready
+        }
         settle()
         return vm
     }
@@ -276,6 +314,96 @@ class WatchCount6C27Test {
         onRow("S01E03")
         press(Key.DirectionUp)
         onRow("S01E02")
+    }
+
+    @Test
+    fun `6C27 the page waits two seconds for the viewings at most, and they arrive late`() {
+        hold = true
+        val vm = viewModel(movie)
+        pass(1_900)
+        assertTrue(vm.state.value is DetailUiState.Loading)
+        pass(200)
+        val end = System.nanoTime() + 10_000_000_000
+        while (vm.state.value !is DetailUiState.Ready) {
+            check(System.nanoTime() < end) { "the page still waits" }
+            pass(0)
+            Thread.sleep(5)
+        }
+        assertEquals(null, vm.viewings.value)
+        held!!.resume(TitleViewings(count = 1, days = listOf("2026-11-05")))
+        pass(0)
+        assertEquals(1, vm.viewings.value?.count)
+    }
+
+    @Test
+    fun `6C27 lines arriving above the focused episode row leave it on screen`() {
+        hold = true
+        show(series, id = "e3")
+        fun onRow() {
+            val node = compose.onNode(isFocused()).fetchSemanticsNode()
+            assertTrue(node.config[SemanticsProperties.Text].any { it.text == "S01E03" })
+            val b = node.boundsInRoot
+            assertTrue("on screen: $b", b.bottom <= 1080f && b.height >= node.size.height - 1f)
+        }
+        onRow()
+        val days = listOf("2026-11-05")
+        compose.runOnUiThread {
+            held!!.resume(
+                TitleViewings(episodes = listOf("e1", "e2", "e3").associateWith { EpisodeViewings(1, days) }),
+            )
+        }
+        settle()
+        assertEquals(3, compose.onAllNodes(hasText("watched once")).fetchSemanticsNodes().size)
+        onRow()
+    }
+
+    @Test
+    fun `6C27 a page resuming as the player goes reads after its watched mark`() {
+        var mark: Continuation<Unit>? = null
+        val server = java.lang.reflect.Proxy.newProxyInstance(
+            ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "postWatched" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    mark = args.last() as Continuation<Unit>
+                    COROUTINE_SUSPENDED
+                }
+                "hashCode" -> 0
+                "equals" -> false
+                "toString" -> "the server"
+                else -> throw IllegalStateException("not answered: ${method.name}")
+            }
+        } as ChinoApi
+        val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val saves = ProgressSaves()
+        val player = PlayerViewModel(
+            api = server,
+            streamTokens = StreamTokenManager(server) { ActiveChoice("viewer", 0) },
+            settingsStore = SettingsStore(ctx),
+            telemetry = Telemetry(ctx) { null },
+            bugReporter = BugReporter(server, emptyMap(), FilePendingReportStore(ctx.cacheDir)),
+            mode = PlayMode.Title("m1"),
+            appScope = scope,
+            progressSaves = saves,
+            streamHttpClient = OkHttpClient(),
+            baseUrl = "http://127.0.0.1:9",
+            playCaps = { PlayCaps(query = "", surround = false) },
+            playsFor = { "viewer" },
+        )
+        player.reportWatched()
+        val end = System.nanoTime() + 10_000_000_000
+        while (mark == null) {
+            check(System.nanoTime() < end) { "no mark sent" }
+            pass(0)
+            Thread.sleep(5)
+        }
+        val read = scope.launch { saves.settled() }
+        assertTrue("the read waits for the mark", read.isActive)
+        mark!!.resume(Unit)
+        pass(0)
+        assertTrue(read.isCompleted)
     }
 
     /** The remote's input: a TV is in keyboard mode. */

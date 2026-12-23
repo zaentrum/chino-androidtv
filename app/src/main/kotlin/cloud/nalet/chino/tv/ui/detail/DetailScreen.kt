@@ -7,6 +7,10 @@ import cloud.nalet.chino.tv.ui.theme.ChinoPage
 import cloud.nalet.chino.tv.ui.theme.scrim
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.onFocusedBoundsChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,6 +47,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -417,10 +423,13 @@ private fun DetailContent(
         // running to the right edge; a focused item is brought into view a
         // gutter clear of the bottom edge.
         ScrollsClearOfEdges(trailing = Shell.Gutter) {
+        val scroll = rememberScrollState()
+        val inSight = rememberFocusedInSight(scroll, viewings)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .then(inSight)
+                .verticalScroll(scroll)
                 .pageTop(head)
                 // Where the shell's content starts, though the page has no
                 // rail and no top bar: the poster and the title where Home's
@@ -588,6 +597,34 @@ private fun DetailContent(
             }
         }
         }
+    }
+}
+
+/** Keeps what has the focus on the screen when [changed] changes the page's
+ *  height above it - viewings arriving late, or one more after playing
+ *  (6.C27): the scroll follows, a gutter clear of the bottom edge. Goes on
+ *  the page's column, before its scroll. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun rememberFocusedInSight(scroll: ScrollState, changed: Any?): Modifier {
+    var page by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var focused by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val gutter = with(LocalDensity.current) { Shell.Gutter.toPx() }
+    LaunchedEffect(changed) {
+        if (changed == null) return@LaunchedEffect
+        // Once the new lines are laid out.
+        repeat(2) { withFrameNanos {} }
+        val view = page?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        val target = focused?.takeIf { it.isAttached } ?: return@LaunchedEffect
+        val at = view.localBoundingBoxOf(target, clipBounds = false)
+        val below = at.bottom - (view.size.height - gutter)
+        val by = if (below > 0f) minOf(below, at.top) else minOf(at.top, 0f)
+        if (by != 0f) scroll.animateScrollBy(by)
+    }
+    return remember {
+        Modifier
+            .onGloballyPositioned { page = it }
+            .onFocusedBoundsChanged { focused = it }
     }
 }
 
