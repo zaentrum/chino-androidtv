@@ -328,6 +328,27 @@ class RefusedRowMark6C28Test {
         assertEquals(listOf(WRITTEN, null), vm.rows())
     }
 
+    @Test
+    fun `6C28 nothing goes on for a day question closed while its mark waits`() {
+        val vm = titlePage()
+        val gate = hold()
+        vm.toggleEpisodeWatched(listOf("e1"), true)
+        var wentOn = 0
+        val questions = MainScope()
+        // As the page does: what follows the answer closes the question.
+        val answers = listOf(listOf("e2"), null).map { ids ->
+            questions.launch(Dispatchers.Main.immediate) {
+                vm.markWatchedOn(ids, Day(2026, 10, 1))
+                wentOn++
+            }
+        }
+        questions.cancel()
+        gate.complete(Unit)
+        eventually { answers.all { it.isCompleted } }
+        assertEquals(listOf("mark e1", "mark e2", "mark s1"), written)
+        assertEquals(0, wentOn)
+    }
+
     private companion object {
         const val BEFORE = "2026-10-01T20:00:00Z"
         const val WRITTEN = "2026-10-02T20:00:00Z"

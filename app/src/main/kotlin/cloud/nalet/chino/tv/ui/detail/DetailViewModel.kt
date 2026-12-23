@@ -22,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -652,6 +653,9 @@ class DetailViewModel(
         if (outcome == MarkOutcome.Done) {
             viewModelScope.launch { readViewings(ready.item.id) }
         }
+        // The question this answers may be closed by now, with another one
+        // open: nothing of it goes on ([inPressOrder] returns all the same).
+        currentCoroutineContext().ensureActive()
         return outcome
     }
 
