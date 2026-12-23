@@ -109,6 +109,12 @@ class ServerFeatures(
     /** [homeRows] as far as is known now, asking nothing. */
     fun homeRowsNow(): Boolean = _homeRowsNow.value
 
+    /** Whether the server offers the sorts by how often a title was watched
+     *  (features.most_watched, change 5.C23): asked where it hasn't answered
+     *  in this session; off where that ask fails. Nothing is kept of it on
+     *  this device. */
+    suspend fun mostWatched(): Boolean = features()?.mostWatched ?: false
+
     /** Whether the server takes bug reports (features.feedback). */
     suspend fun feedback(): Boolean = features()?.feedback ?: false
 
