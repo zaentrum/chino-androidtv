@@ -7,6 +7,7 @@ import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.UserFlagsRepository
+import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ContinueWatchingItem
 import cloud.nalet.chino.tv.data.api.NextEpisodeResponse
@@ -17,12 +18,16 @@ import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.data.model.Item
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
@@ -134,6 +139,17 @@ class DetailViewModel(
         if (read == viewingsRead) _viewings.value = answer
     }
 
+    /** The title's watched mark as the server last had it: what a write that
+     *  fails goes back to, whatever was pressed since. */
+    private var confirmedWatched: String? = null
+
+    /** The title's mark writes not yet answered; the page takes the confirmed
+     *  mark once the last one is. */
+    private var titleWrites = 0
+
+    /** The title's mark writes go one at a time, in the order pressed. */
+    private val titleWriteOrder = Mutex()
+
     /** The id of the item currently RENDERED — the parent SERIES after an
      *  episode→series redirect (see [load]), otherwise the entry [itemId].
      *  Item-level controls (watchlist / like / watched / add-to-list) must
@@ -190,6 +206,7 @@ class DetailViewModel(
                 val item = if (focusEpisodeId != null && parentId != null) {
                     runCatching { api.getItem(parentId) }.getOrDefault(requested)
                 } else requested
+                confirmedWatched = item.watchedAt
                 // The id whose season list we render — the parent series for an
                 // episode entry, otherwise the item itself.
                 val seasonsId = item.id
@@ -319,10 +336,18 @@ class DetailViewModel(
             firstResumeConsumed = true
             return
         }
+        reread()
+    }
+
+    /** The [reread] under way; a newer one drops it. */
+    private var rereadJob: Job? = null
+
+    private fun reread() {
         val ready = _state.value as? DetailUiState.Ready ?: return
         val isSeries = ready.item.kind == "series"
         val seriesId = ready.item.id
-        viewModelScope.launch {
+        rereadJob?.cancel()
+        rereadJob = viewModelScope.launch {
             progressSaves.settled()
             // A play since may have added a viewing, and the watch history
             // may have moved or deleted one.
@@ -352,9 +377,14 @@ class DetailViewModel(
                 entry != null -> entryPlayOn(entry, seriesId, seasons, fresh)
                 else -> null
             }
+            // A newer read has taken this one's place: the reads above that
+            // caught their own failures caught its cancellation too.
+            ensureActive()
             val current = _state.value as? DetailUiState.Ready ?: return@launch
+            val read = fresh.item?.takeIf { it.id == current.item.id && titleWrites == 0 }
+            if (read != null) confirmedWatched = read.watchedAt
             _state.value = current.copy(
-                item = fresh.item?.takeIf { it.id == current.item.id } ?: current.item,
+                item = read ?: current.item,
                 resumeSec = resumeSec,
                 seasons = freshSeasons ?: current.seasons,
                 episodeResume = fresh.continueWatching?.let(::episodeResumeOf) ?: current.episodeResume,
@@ -484,12 +514,44 @@ class DetailViewModel(
     }
     fun reportTrailerLaunch() = telemetry.event("trailer_launch", itemId = itemId)
 
+    /** Writes the rendered title's mark as [watched] by [write], after the
+     *  writes pressed before it. Once none is left to answer, the control
+     *  shows what the server has. */
+    private suspend fun <T> titleWrite(watched: Boolean, done: (T) -> Boolean, write: suspend () -> T): T {
+        titleWrites++
+        var written = false
+        try {
+            val result = titleWriteOrder.withLock { write() }
+            written = done(result)
+            if (written) confirmedWatched = if (watched) "now" else null
+            return result
+        } finally {
+            titleWrites--
+            val current = _state.value as? DetailUiState.Ready
+            if (titleWrites == 0 && current != null) {
+                _state.value = current.copy(item = current.item.copy(watchedAt = confirmedWatched))
+            }
+            if (written) showMarkWritten(watched)
+        }
+    }
+
+    /** chino-api has written a mark, or taken one off, for the rendered
+     *  title. A show's is its episodes' too (6.C28): their rows show it at
+     *  once, and where they resume and what the first button plays are read
+     *  again. */
+    private fun showMarkWritten(watched: Boolean) {
+        val ready = _state.value as? DetailUiState.Ready ?: return
+        if (ready.item.kind != "series") return
+        showEpisodesMarked(watched)
+        reread()
+    }
+
     /** Toggle the item's watched state (web parity: useWatchedToggle).
      *  Reads the current Ready.item.watchedAt: if unwatched → POST to mark +
      *  optimistically stamp watchedAt so the control fills green; if watched →
      *  DELETE to un-mark + optimistically clear watchedAt so it returns to the
-     *  outline state. Fire-and-forget; network errors leave the optimistic flip
-     *  (web swallows the same — a stale view resolves on the next load). */
+     *  outline state. A write that fails puts the control back: nothing is
+     *  marked that the server doesn't have. */
     fun toggleWatched() {
         val ready = _state.value as? DetailUiState.Ready ?: return
         val id = ready.item.id
@@ -501,9 +563,10 @@ class DetailViewModel(
         )
         _state.value = ready.copy(item = ready.item.copy(watchedAt = if (next) "now" else null))
         viewModelScope.launch {
-            runCatching {
-                val account = writesUnder.account() ?: return@runCatching
-                if (next) api.postWatched(id, account) else api.deleteWatched(id, account)
+            titleWrite(next, { it }) {
+                written { account ->
+                    if (next) api.postWatched(id, account) else api.deleteWatched(id, account)
+                }
             }
             readViewings(id)
         }
@@ -521,10 +584,8 @@ class DetailViewModel(
             extra = mapOf("watched" to "true", "again" to "true"),
         )
         viewModelScope.launch {
-            runCatching {
-                val account = writesUnder.account() ?: return@runCatching
-                api.postWatched(holder, account)
-            }
+            val write = suspend { written { account -> api.postWatched(holder, account) } }
+            if (ids == null) titleWrite(true, { it }, write) else write()
             readViewings(ready.item.id)
         }
     }
@@ -548,37 +609,61 @@ class DetailViewModel(
             itemId = holder,
             extra = mapOf("watched" to "true", "day" to "chosen"),
         )
-        val outcome = try {
-            val account = writesUnder.account() ?: return MarkOutcome.Failed
-            api.postWatchedOn(holder, zone, WatchedOnBody(day.toString()), account)
-            MarkOutcome.Done
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: retrofit2.HttpException) {
-            val body = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
-            if (e.code() == 400 && "watched_on_in_future" in body) MarkOutcome.InFuture else MarkOutcome.Failed
-        } catch (e: Exception) {
-            MarkOutcome.Failed
+        val send = suspend {
+            try {
+                val account = writesUnder.account()
+                if (account == null) {
+                    MarkOutcome.Failed
+                } else {
+                    api.postWatchedOn(holder, zone, WatchedOnBody(day.toString()), account)
+                    MarkOutcome.Done
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: retrofit2.HttpException) {
+                val body = runCatching { e.response()?.errorBody()?.string() }.getOrNull().orEmpty()
+                if (e.code() == 400 && "watched_on_in_future" in body) MarkOutcome.InFuture else MarkOutcome.Failed
+            } catch (e: Exception) {
+                MarkOutcome.Failed
+            }
         }
+        val outcome = if (ids == null) titleWrite(true, { it == MarkOutcome.Done }, send) else send()
         if (outcome == MarkOutcome.Done) {
-            showMarked(ids)
+            if (ids != null) showMarked(ids)
             viewModelScope.launch { readViewings(ready.item.id) }
         }
         return outcome
     }
 
-    /** The page as marked: the title's or the file's episodes' green check. */
-    private fun showMarked(ids: List<String>?) {
+    /** Whether [write] reached the server: not where it failed, a show's
+     *  502 among them (6.C28), nor where no account could send it. */
+    private suspend fun written(write: suspend (RequestAccount) -> Unit): Boolean = try {
+        val account = writesUnder.account()
+        if (account != null) write(account)
+        account != null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+
+    /** The file's episodes' rows as marked. */
+    private fun showMarked(ids: List<String>) {
         val ready = _state.value as? DetailUiState.Ready ?: return
-        _state.value = if (ids == null) {
-            ready.copy(item = ready.item.copy(watchedAt = "now"))
-        } else {
-            ready.copy(
-                seasons = ready.seasons.map { season ->
-                    season.copy(episodes = season.episodes.map { ep -> if (ep.id in ids) ep.copy(watchedAt = "now") else ep })
-                },
-            )
-        }
+        _state.value = ready.copy(
+            seasons = ready.seasons.map { season ->
+                season.copy(episodes = season.episodes.map { ep -> if (ep.id in ids) ep.copy(watchedAt = "now") else ep })
+            },
+        )
+    }
+
+    /** Every episode row as [watched]. */
+    private fun showEpisodesMarked(watched: Boolean) {
+        val ready = _state.value as? DetailUiState.Ready ?: return
+        val at = if (watched) "now" else null
+        _state.value = ready.copy(
+            seasons = ready.seasons.map { season -> season.copy(episodes = season.episodes.map { it.copy(watchedAt = at) }) },
+        )
     }
 
     /** Per-episode watched toggle in the series episode list (web parity:
