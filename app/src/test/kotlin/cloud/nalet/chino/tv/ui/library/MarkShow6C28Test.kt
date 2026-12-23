@@ -1,6 +1,9 @@
 package cloud.nalet.chino.tv.ui.library
 
 import android.os.Looper
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.UserFlagsRepository
 import cloud.nalet.chino.tv.data.api.ChinoApi
@@ -24,6 +27,10 @@ import cloud.nalet.chino.tv.ui.detail.DetailUiState
 import cloud.nalet.chino.tv.ui.detail.DetailViewModel
 import cloud.nalet.chino.tv.ui.detail.Day
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
@@ -268,6 +275,40 @@ class MarkShow6C28Test {
         eventually { vm.state.value is BrowseUiState.Ready }
         vm.toggleWatched("s1", markWatched = true)
         eventually { writes == 1 && (vm.state.value as BrowseUiState.Ready).items.single().watchedAt == null }
+    }
+
+    /** Home, held in [store] so the test can leave it: the way a screen is left. */
+    private fun homeIn(store: ViewModelStore, appScope: CoroutineScope): LibraryViewModel {
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = LibraryViewModel(
+                api = api, streamTokens = tokens(), telemetry = telemetry(), baseUrl = "https://media.test/api",
+                userFlags = flags(), openedFor = { "viewer" }, appScope = appScope,
+            ) as T
+        }
+        return ViewModelProvider(store, factory).get(LibraryViewModel::class.java)
+    }
+
+    @Test
+    fun leavingTheHomeScreenSendsEveryPressedMark() {
+        marked = false
+        val store = ViewModelStore()
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val vm = homeIn(store, appScope)
+            eventually { vm.state.value is LibraryUiState.Ready }
+            // The first mark is held at the server; the second waits behind it.
+            val gate = CompletableDeferred<Unit>().also { holdWrites = it }
+            vm.toggleWatched("s1", markWatched = true)
+            vm.toggleWatched("s1", markWatched = false)
+            store.clear()
+            release(gate)
+            // Both requests reach the server, in the order pressed: the last one un-marks.
+            eventually { writes == 2 }
+            assertEquals(false, marked)
+        } finally {
+            appScope.cancel()
+        }
     }
 
     private fun release(gate: CompletableDeferred<Unit>) {

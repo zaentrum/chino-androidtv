@@ -12,7 +12,10 @@ import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -86,6 +89,9 @@ class LibraryViewModel(
      *  as home opens and as the app comes back to the front, another device
      *  may have changed it. */
     private val refreshHiddenRows: suspend () -> Unit = {},
+    /** Where a mark is sent from: the app's scope, so leaving the screen right
+     *  after a press never drops the mark still queued behind another. */
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ViewModel() {
 
     /** The account the screen was opened for, read once off the main thread:
@@ -93,7 +99,7 @@ class LibraryViewModel(
      *  it is sent after another account was chosen (change P.C16 of the
      *  specification); where it could not be read then, the account active
      *  as the mark is made. */
-    private val writesUnder = cloud.nalet.chino.tv.data.api.OpenedFor(viewModelScope, openedFor)
+    private val writesUnder = cloud.nalet.chino.tv.data.api.OpenedFor(appScope, openedFor)
     private val _state = MutableStateFlow<LibraryUiState>(LibraryUiState.Loading)
     val state: StateFlow<LibraryUiState> = _state.asStateFlow()
 
@@ -428,35 +434,47 @@ class LibraryViewModel(
             )
         }
         val pressed = _state.value as LibraryUiState.Ready
-        viewModelScope.launch {
-            val written = try {
-                writeOrder.withLock {
+        // On the app's scope, and started at once: a mark pressed and then the
+        // screen left still goes out, in the order pressed (the lock keeps the
+        // queue; the screen's scope would cancel the marks still waiting in it).
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            writeOrder.withLock {
+                val written = try {
                     val account = writesUnder.account()
                         ?: throw IllegalStateException("no account to write under")
                     if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
                 }
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                false
+                // Settled on the main thread, and still under the lock, so the
+                // next queued mark starts only after this one is on the shelves.
+                withContext(Dispatchers.Main.immediate) { settleMark(itemId, writes, pressed, written) }
             }
-            if (written) {
-                writes.confirmed = pressed
-                refreshContinueWatching()
-            }
-            if (--writes.pending > 0) return@launch
-            cardWrites.remove(itemId)
-            if (written) return@launch
-            val now = _state.value as? LibraryUiState.Ready ?: return@launch
-            val had = writes.confirmed
-            _state.value = now.copy(
-                movies = now.movies.asHad(had.movies) { it.id == itemId },
-                series = now.series.asHad(had.series) { it.id == itemId },
-                topRated = now.topRated.asHad(had.topRated) { it.id == itemId },
-                continueWatching = now.continueWatching.asHad(had.continueWatching) { it.id == itemId },
-            )
         }
+    }
+
+    /** A mark's answer, on the main thread: a written mark is kept as the card's
+     *  confirmed state; once the card's last mark is answered, a failed one puts
+     *  the shelves back as the server had them. */
+    private fun settleMark(itemId: String, writes: CardWrites, pressed: LibraryUiState.Ready, written: Boolean) {
+        if (written) {
+            writes.confirmed = pressed
+            refreshContinueWatching()
+        }
+        if (--writes.pending > 0) return
+        cardWrites.remove(itemId)
+        if (written) return
+        val now = _state.value as? LibraryUiState.Ready ?: return
+        val had = writes.confirmed
+        _state.value = now.copy(
+            movies = now.movies.asHad(had.movies) { it.id == itemId },
+            series = now.series.asHad(had.series) { it.id == itemId },
+            topRated = now.topRated.asHad(had.topRated) { it.id == itemId },
+            continueWatching = now.continueWatching.asHad(had.continueWatching) { it.id == itemId },
+        )
     }
 
     /** This shelf with the card [isCard] picks as [had] has it: back in its
@@ -514,6 +532,7 @@ class LibraryViewModel(
                     refreshHiddenRows = {
                         if (container.serverFeatures.homeRows()) container.accountSettings.watchlistByKind(fresh = true)
                     },
+                    appScope = container.appScope,
                 ) as T
         }
     }
