@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -364,11 +365,17 @@ class LibraryViewModel(
             // at its end watched but for a dismiss, and postWatched would add a
             // green badge + drop it from Zap. Fall back to postWatched only when
             // the duration is unknown (can't compute the end position).
-            runCatching {
-                val account = writesUnder.account() ?: return@runCatching
-                if (dur > 0) api.postProgress(itemId, ProgressBody(positionSec = dur, durationSec = dur, dismiss = true), account)
-                else api.postWatched(itemId, account)
+            // Not cancelled with the screen: what was pressed is sent, though
+            // home is left while it waits. All after it is the screen's, and
+            // is dropped with it.
+            withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    val account = writesUnder.account() ?: return@runCatching
+                    if (dur > 0) api.postProgress(itemId, ProgressBody(positionSec = dur, durationSec = dur, dismiss = true), account)
+                    else api.postWatched(itemId, account)
+                }
             }
+            if (!isActive) return@launch
             // Reconcile from server truth — chino-api may surface a substituted
             // "Next Up" episode once the in-progress row leaves.
             val read = ++continueWatchingRead

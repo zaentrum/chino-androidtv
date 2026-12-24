@@ -3,6 +3,7 @@ package cloud.nalet.chino.tv.data.api
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -56,14 +57,16 @@ interface AccountBearers {
  * off the main thread, so a write sent after another account was chosen still
  * goes to it (change P.C16 of the specification). Where it could not be read
  * as the screen opened, a write goes out under the account active as it is
- * made, read then; where nobody is active, nothing is sent.
+ * made, read then; where nobody is active, nothing is sent. The read is not
+ * cancelled with [scope]: a write still on its way as the screen is left
+ * needs its account.
  */
 class OpenedFor(
     scope: CoroutineScope,
     /** Who is active now; blocking, so it is read off the main thread. */
     private val activeAccount: () -> String?,
 ) {
-    private val opened: Deferred<Result<String?>> = scope.async(Dispatchers.IO) { runCatching(activeAccount) }
+    private val opened: Deferred<Result<String?>> = scope.async(Dispatchers.IO + NonCancellable) { runCatching(activeAccount) }
 
     /** The account a write made now goes out under; null where there is none. */
     suspend fun account(): RequestAccount? {
