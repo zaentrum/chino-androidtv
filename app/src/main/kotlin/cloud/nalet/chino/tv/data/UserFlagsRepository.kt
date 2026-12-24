@@ -7,6 +7,7 @@ import cloud.nalet.chino.tv.data.api.Watchlist
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,7 +20,9 @@ import kotlinx.coroutines.withContext
 /**
  * In-memory cache of the user's named watchlists + likes shared across the
  * whole app. Mirrors chino-web's hooks/useUserFlags pattern: one fetch per
- * kind on first access, optimistic toggle, server reconciliation.
+ * kind on first access, optimistic toggle, server reconciliation: the writes
+ * of one flag go one after another, and once all of them are answered it
+ * shows what the server last had, so a refused press leaves no trace.
  *
  * Named lists: each user always has a default list ("Watchlist", isDefault).
  * We expose three derived StateFlows:
@@ -54,6 +57,31 @@ class UserFlagsRepository(
     private val activeChoice: () -> ActiveChoice,
 ) {
     private val mutex = Mutex()
+
+    /** A flag a press writes: [itemId] in the list [list] ([DEFAULT_LIST] for
+     *  the default list, loaded or not), or liked where [list] is null, for
+     *  [accountId]. */
+    private data class Flag(val accountId: String?, val list: String?, val itemId: String)
+
+    /** The writes of one flag not answered yet, pressed under [choice]. */
+    private class Out(
+        val choice: ActiveChoice?,
+        /** What the server last had. */
+        var server: Boolean,
+    ) {
+        /** What the latest press asked for. */
+        var pressed = server
+
+        /** How many are not answered yet. */
+        var count = 0
+    }
+
+    /** The flags with writes out; also the lock under which they and the flows
+     *  change together. */
+    private val out = mutableMapOf<Flag, Out>()
+
+    /** The last write of each flag, which the next one goes after. */
+    private val turns = mutableMapOf<Flag, Job>()
 
     /** The choice the cache holds, or null while it holds nothing. Written
      *  under [mutex]. */
@@ -120,19 +148,31 @@ class UserFlagsRepository(
             }
             lists?.let(::publishLocked)
             flatWatchlist?.let { ids ->
-                _watchlist.value = ids
-                _savedItems.value = ids
+                synchronized(out) {
+                    _watchlist.value = ids
+                    _savedItems.value = ids
+                    keepPressedLocked { flag -> if (flag.list == DEFAULT_LIST) flag.itemId in ids else null }
+                }
                 watchlistLoaded = true
             }
-            likes?.let {
-                _likes.value = it
+            likes?.let { ids ->
+                synchronized(out) {
+                    _likes.value = ids
+                    keepPressedLocked { flag -> if (flag.list == null) flag.itemId in ids else null }
+                }
                 likesLoaded = true
             }
         }
     }
 
-    /** The lists overview with what each list holds. */
-    private class Lists(val lists: List<Watchlist>, val memberships: Map<String, Set<String>>, val defaultIds: Set<String>)
+    /** The lists overview with what each list holds; [unread]: the lists
+     *  whose contents could not be read. */
+    private class Lists(
+        val lists: List<Watchlist>,
+        val memberships: Map<String, Set<String>>,
+        val defaultIds: Set<String>,
+        val unread: Set<String>,
+    )
 
     /** Reads the lists overview + their contents; shows nothing. */
     private suspend fun fetchLists(): Lists {
@@ -142,21 +182,48 @@ class UserFlagsRepository(
         // id array, so the serial walk stays cheap.
         val membership = mutableMapOf<String, MutableSet<String>>()
         var defaultIds: Set<String> = emptySet()
+        val unread = mutableSetOf<String>()
         for (list in lists) {
-            val detail = runCatching { api.getWatchlistDetail(list.id) }.getOrNull() ?: continue
+            val detail = runCatching { api.getWatchlistDetail(list.id) }.getOrNull()
+            if (detail == null) {
+                unread += list.id
+                continue
+            }
             if (list.isDefault) defaultIds = detail.items.toSet()
             for (id in detail.items) membership.getOrPut(id) { mutableSetOf() }.add(list.id)
         }
-        return Lists(lists, membership.mapValues { it.value.toSet() }, defaultIds)
+        return Lists(lists, membership.mapValues { it.value.toSet() }, defaultIds, unread)
     }
 
     /** Shows [l]. Must hold [mutex]. */
     private fun publishLocked(l: Lists) {
-        _lists.value = l.lists
-        _memberships.value = l.memberships
-        _savedItems.value = l.memberships.keys
-        _watchlist.value = l.defaultIds
+        synchronized(out) {
+            _lists.value = l.lists
+            _memberships.value = l.memberships
+            _savedItems.value = l.memberships.keys
+            _watchlist.value = l.defaultIds
+            val defId = defaultListId
+            keepPressedLocked { flag ->
+                val id = if (flag.list == DEFAULT_LIST) defId else flag.list
+                when {
+                    id == null || id in l.unread -> null
+                    id == defId -> flag.itemId in l.defaultIds
+                    else -> id in l.memberships[flag.itemId].orEmpty()
+                }
+            }
+        }
         watchlistLoaded = true
+    }
+
+    /** Something was just read from the server: a flag of the cache's choice
+     *  with a write out goes on showing its press, and what [read] gives for it
+     *  (null: not covered) is what the server has. Must hold [mutex] and [out]. */
+    private fun keepPressedLocked(read: (Flag) -> Boolean?) {
+        for ((flag, writes) in out) {
+            if (writes.choice != cachedFor) continue
+            read(flag)?.let { writes.server = it }
+            show(flag, writes.pressed)
+        }
     }
 
     /** Reads the lists again and shows them, where the cache still holds the
@@ -218,10 +285,68 @@ class UserFlagsRepository(
         return RequestAccount(id)
     }
 
-    /** Undoes an optimistic change whose request failed, where the cache still
-     *  holds the choice the change was made under: never into another's. */
-    private suspend fun revertUnder(choice: ActiveChoice?, undo: () -> Unit) {
-        mutex.withLock { if (cachedFor == choice) undo() }
+    /** Shows [present] for a flag at once and sends [send] for it, after the
+     *  writes of that flag still out. */
+    private fun press(
+        choice: ActiveChoice?,
+        list: String?,
+        itemId: String,
+        present: Boolean,
+        send: suspend (RequestAccount) -> Unit,
+    ) {
+        val flag = Flag(choice?.accountId, list, itemId)
+        val writes = synchronized(out) {
+            val writes = out[flag]?.takeIf { it.choice == choice }
+                ?: Out(choice, server = shows(flag)).also { out[flag] = it }
+            writes.pressed = present
+            writes.count++
+            show(flag, present)
+            writes
+        }
+        val before = turns[flag]
+        turns[flag] = scope.launch {
+            // Who it goes out as is settled now, not when its turn comes.
+            val account = runCatching { madeUnder(choice) }
+            before?.join()
+            val taken = runCatching { send(account.getOrThrow()) }.isSuccess
+            mutex.withLock { answered(flag, writes, present, taken) }
+        }
+    }
+
+    /** A write of [flag], counted in [writes], was answered. Once all of them
+     *  are, it shows what the server has, where the cache still holds the
+     *  choice they were pressed under: never into another's. Must hold
+     *  [mutex]. */
+    private fun answered(flag: Flag, writes: Out, present: Boolean, taken: Boolean) {
+        synchronized(out) {
+            val current = out[flag] ?: return
+            // Also one pressed under an earlier choice of the account: it is
+            // what the server has now.
+            if (taken) current.server = present
+            if (current !== writes || --writes.count > 0) return
+            out.remove(flag)
+            // Shows the latest press until here: only where the server has
+            // something else is there anything to change.
+            if (cachedFor == writes.choice && writes.server != writes.pressed) show(flag, writes.server)
+        }
+    }
+
+    /** What the flows show of [flag]. */
+    private fun shows(flag: Flag): Boolean = when (flag.list) {
+        null -> flag.itemId in _likes.value
+        DEFAULT_LIST -> flag.itemId in _watchlist.value
+        else -> flag.list in _memberships.value[flag.itemId].orEmpty()
+    }
+
+    /** Puts [present] into the flows for [flag]. */
+    private fun show(flag: Flag, present: Boolean) {
+        val id = flag.itemId
+        if (flag.list == null) {
+            _likes.value = if (present) _likes.value + id else _likes.value - id
+            return
+        }
+        // The default list's change shows in [watchlist] too.
+        applyMembership(id, if (flag.list == DEFAULT_LIST) defaultListId ?: DEFAULT_LIST else flag.list, present)
     }
 
     /** Shows nothing. */
@@ -254,38 +379,21 @@ class UserFlagsRepository(
         val defId = defaultListId
         if (defId == null) {
             // Lists not warm yet — fall back to the legacy default-list route.
-            val choice = pressedUnder()
-            applyMembership(itemId, listId = LEGACY_DEFAULT, present = present)
-            _watchlist.value = if (present) _watchlist.value + itemId else _watchlist.value - itemId
-            scope.launch {
-                runCatching {
-                    val account = madeUnder(choice)
-                    if (present) api.addToWatchlist(itemId, account) else api.removeFromWatchlist(itemId, account)
-                }.onFailure {
-                    revertUnder(choice) {
-                        _watchlist.value = if (present) _watchlist.value - itemId else _watchlist.value + itemId
-                        applyMembership(itemId, listId = LEGACY_DEFAULT, present = !present)
-                    }
-                }
+            press(pressedUnder(), DEFAULT_LIST, itemId, present) { account ->
+                if (present) api.addToWatchlist(itemId, account) else api.removeFromWatchlist(itemId, account)
             }
             return
         }
         setItemInList(defId, itemId, present)
     }
 
-    /** Toggle an item's membership in a specific named list. Optimistic, with
-     *  best-effort revert on failure. */
+    /** Toggle an item's membership in a specific named list. Optimistic; a
+     *  refused write leaves what the server had. */
     fun setItemInList(listId: String, itemId: String, present: Boolean) {
-        val choice = pressedUnder()
-        applyMembership(itemId, listId, present)
-        scope.launch {
-            runCatching {
-                val account = madeUnder(choice)
-                if (present) api.addItemToWatchlist(listId, itemId, account)
-                else api.removeItemFromWatchlist(listId, itemId, account)
-            }.onFailure {
-                revertUnder(choice) { applyMembership(itemId, listId, !present) }
-            }
+        val list = if (listId == defaultListId) DEFAULT_LIST else listId
+        press(pressedUnder(), list, itemId, present) { account ->
+            if (present) api.addItemToWatchlist(listId, itemId, account)
+            else api.removeItemFromWatchlist(listId, itemId, account)
         }
     }
 
@@ -299,7 +407,7 @@ class UserFlagsRepository(
         _memberships.value = current
         _savedItems.value = current.keys.toSet()
         // Keep the default-list back-compat set in sync.
-        if (listId == defaultListId || listId == LEGACY_DEFAULT) {
+        if (listId == defaultListId || listId == DEFAULT_LIST) {
             _watchlist.value = if (present) _watchlist.value + itemId else _watchlist.value - itemId
         }
         // Nudge the matching list's itemCount so chips reflect the change without
@@ -349,23 +457,16 @@ class UserFlagsRepository(
     }
 
     fun setLike(itemId: String, present: Boolean) {
-        val choice = pressedUnder()
-        _likes.value = if (present) _likes.value + itemId else _likes.value - itemId
-        scope.launch {
-            runCatching {
-                val account = madeUnder(choice)
-                if (present) api.addLike(itemId, account) else api.removeLike(itemId, account)
-            }.onFailure {
-                revertUnder(choice) { _likes.value = if (present) _likes.value - itemId else _likes.value + itemId }
-            }
+        press(pressedUnder(), null, itemId, present) { account ->
+            if (present) api.addLike(itemId, account) else api.removeLike(itemId, account)
         }
     }
 
     private companion object {
-        // Synthetic list id used only when the lists overview hasn't loaded yet
-        // and we fall back to the legacy default-list PUT/DELETE routes. Never
-        // sent to the server; it just keeps the optimistic membership map
-        // consistent so the badge fills/empties.
-        const val LEGACY_DEFAULT = "__default__"
+        // The default list, whatever its id: a press on it is one flag before
+        // and after the lists overview has loaded. Until then it is also the
+        // synthetic id in the optimistic membership map, so the badge
+        // fills/empties. Never sent to the server.
+        const val DEFAULT_LIST = "__default__"
     }
 }
