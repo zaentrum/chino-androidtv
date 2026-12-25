@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.data
 
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.UserFlagList
 import cloud.nalet.chino.tv.data.api.Watchlist
 import cloud.nalet.chino.tv.data.api.WatchlistDetail
@@ -16,6 +17,8 @@ import org.junit.Test
 import java.io.IOException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -36,7 +39,17 @@ class RefusedPressTest {
     private val verdicts = ConcurrentHashMap<Pair<String, Boolean>, CompletableFuture<Boolean>>()
     private fun verdict(flag: String, on: Boolean) = verdicts.getOrPut(flag to on) { CompletableFuture() }
 
-    private fun write(flag: String, on: Boolean) {
+    /** The writes that reached the server, each with the account it carried. */
+    private val asked = CopyOnWriteArrayList<Triple<String, Boolean, String>>()
+
+    /** Holds a read of the lists overview until released. */
+    @Volatile private var listsGate: CountDownLatch? = null
+
+    /** A held read has reached the server. */
+    @Volatile private var readIn = false
+
+    private fun write(flag: String, on: Boolean, account: Any) {
+        asked += Triple(flag, on, (account as RequestAccount).accountId)
         if (!verdict(flag, on).get(5, TimeUnit.SECONDS)) throw IOException("refused")
         if (on) server += flag else server -= flag
     }
@@ -47,17 +60,23 @@ class RefusedPressTest {
         fun arg(i: Int) = args!![i] as String
         fun held(list: String) = if (list in server) listOf("title") else emptyList()
         when (method.name) {
-            "getWatchlists" -> WatchlistsResponse(
-                listOf(Watchlist(id = "main", name = "Watchlist", isDefault = true), Watchlist(id = "later", name = "Later")),
-            )
+            "getWatchlists" -> {
+                listsGate?.let {
+                    readIn = true
+                    it.await(20, TimeUnit.SECONDS)
+                }
+                WatchlistsResponse(
+                    listOf(Watchlist(id = "main", name = "Watchlist", isDefault = true), Watchlist(id = "later", name = "Later")),
+                )
+            }
             "getWatchlistDetail" -> WatchlistDetail(id = arg(0), name = arg(0), items = held(arg(0)))
             "getLikes" -> UserFlagList(held("like"))
-            "addLike" -> write("like", true)
-            "removeLike" -> write("like", false)
-            "addToWatchlist" -> write("main", true)
-            "removeFromWatchlist" -> write("main", false)
-            "addItemToWatchlist" -> write(arg(0), true)
-            "removeItemFromWatchlist" -> write(arg(0), false)
+            "addLike" -> write("like", true, args!![1])
+            "removeLike" -> write("like", false, args!![1])
+            "addToWatchlist" -> write("main", true, args!![1])
+            "removeFromWatchlist" -> write("main", false, args!![1])
+            "addItemToWatchlist" -> write(arg(0), true, args!![2])
+            "removeItemFromWatchlist" -> write(arg(0), false, args!![2])
             "hashCode" -> 0
             "equals" -> false
             "toString" -> "chino-api"
@@ -162,6 +181,94 @@ class RefusedPressTest {
         verdict("like", true).complete(false)
         verdict("like", false).complete(false)
         settle()
+        assertEquals(emptySet<String>(), repo.likes.value)
+    }
+
+    private fun choose(account: String) {
+        active = account
+        changes += 1
+        repo.activeIs(account)
+    }
+
+    private fun await(what: String, check: () -> Boolean) {
+        val until = System.currentTimeMillis() + 5_000
+        while (!check()) {
+            check(System.currentTimeMillis() < until) { what }
+            Thread.sleep(5)
+        }
+    }
+
+    @Test
+    fun `issue 113 a like pressed before the lists were loaded and again after, taken then refused`() {
+        repo.setLike("title", true)
+        warm()
+        repo.setLike("title", false)
+        verdict("like", true).complete(true)
+        verdict("like", false).complete(false)
+        settle()
+        assertEquals(setOf("title"), repo.likes.value)
+    }
+
+    @Test
+    fun `issue 113 a press before any load is not shared with another account's`() {
+        repo.setLike("title", true)
+        await("the parent's like never went out") { asked.size == 1 }
+        choose("child")
+        repo.setLike("title", false)
+        verdict("like", true).complete(true)
+        verdict("like", false).complete(false)
+        settle()
+        assertEquals(emptySet<String>(), repo.likes.value)
+    }
+
+    @Test
+    fun `issue 113 the next press is sent while a read of the lists is still out`() {
+        warm()
+        repo.setLike("title", true)
+        repo.setLike("title", false)
+        await("the first press never went out") { asked.size == 1 }
+        val read = CountDownLatch(1)
+        listsGate = read
+        repo.refreshLists()
+        await("the lists were never read") { readIn }
+        verdict("like", false).complete(true)
+        verdict("like", true).complete(true)
+        try {
+            await("the second press waited for the read") { asked.size == 2 }
+        } finally {
+            read.countDown()
+        }
+        settle()
+        assertEquals(emptySet<String>(), repo.likes.value)
+    }
+
+    @Test
+    fun `issue 113 a read asked before a taken press does not undo it`() {
+        warm()
+        val read = CountDownLatch(1)
+        listsGate = read
+        repo.refreshLists()
+        await("the lists were never read") { readIn }
+        repo.setItemInList("later", "title", true)
+        verdict("later", true).complete(true)
+        await("the press never went out") { asked.size == 1 }
+        read.countDown()
+        settle()
+        assertEquals(mapOf("title" to setOf("later")), repo.memberships.value)
+    }
+
+    @Test
+    fun `issue 113 a press waiting behind an earlier one goes for its account after a switch`() {
+        warm()
+        repo.setLike("title", true)
+        repo.setLike("title", false)
+        await("the first press never went out") { asked.size == 1 }
+        choose("child")
+        warm()
+        verdict("like", true).complete(true)
+        verdict("like", false).complete(true)
+        settle()
+        assertEquals(listOf(Triple("like", true, "parent"), Triple("like", false, "parent")), asked.toList())
         assertEquals(emptySet<String>(), repo.likes.value)
     }
 }
