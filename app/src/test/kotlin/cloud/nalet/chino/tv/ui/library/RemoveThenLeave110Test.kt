@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.UserFlagsRepository
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ContinueWatchingItem
@@ -33,7 +34,8 @@ import kotlin.coroutines.intrinsics.startCoroutineUninterceptedOrReturn
 
 /**
  * A removal from Continue Watching that was pressed is sent, also where home
- * is left while the request waits (issue 110). The titles are invented.
+ * is left while the request waits (issue 110), and a home built while it waits
+ * reads the shelf after it (issue 112). The titles are invented.
  */
 @RunWith(RobolectricTestRunner::class)
 class RemoveThenLeave110Test {
@@ -54,6 +56,12 @@ class RemoveThenLeave110Test {
 
     private val store = ViewModelStore()
 
+    /** The app's saves on their way, shared by every home built here. */
+    private val progressSaves = ProgressSaves()
+
+    /** The server took the removal: its shelf is without the card. */
+    @Volatile private var removed = false
+
     @Suppress("UNCHECKED_CAST")
     private val api = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
@@ -64,7 +72,7 @@ class RemoveThenLeave110Test {
             "continueWatching" -> {
                 reads++
                 ContinueWatchingResponse(
-                    listOf(
+                    if (removed) emptyList() else listOf(
                         ContinueWatchingItem(
                             id = "m1", title = "Quiet Orchard", type = "movie",
                             positionSec = 600, durationSec = durationSec,
@@ -78,6 +86,7 @@ class RemoveThenLeave110Test {
                     gate.await()
                     sent += listOf(method.name) + args.dropLast(1)
                     if (refuse) throw HttpException(Response.error<Unit>(502, "".toResponseBody(null)))
+                    removed = true
                     Unit
                 }
                 call.startCoroutineUninterceptedOrReturn(args.last() as Continuation<Any>)
@@ -91,6 +100,13 @@ class RemoveThenLeave110Test {
 
     /** Home, its shelf shown, held in [store] so the test can leave it. */
     private fun home(openedFor: () -> String? = { "viewer" }): LibraryViewModel {
+        val vm = build(openedFor)
+        eventually("home never came up") { vm.state.value is LibraryUiState.Ready }
+        return vm
+    }
+
+    /** A home built as the screen is, its shelves maybe not read yet. */
+    private fun build(openedFor: () -> String? = { "viewer" }): LibraryViewModel {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -101,11 +117,10 @@ class RemoveThenLeave110Test {
                 baseUrl = "https://media.test/api",
                 userFlags = UserFlagsRepository(api, activeChanges = { 0 }) { ActiveChoice("viewer", 0) },
                 openedFor = openedFor,
+                progressSaves = progressSaves,
             ) as T
         }
-        val vm = ViewModelProvider(store, factory).get(LibraryViewModel::class.java)
-        eventually("home never came up") { vm.state.value is LibraryUiState.Ready }
-        return vm
+        return ViewModelProvider(store, factory).get(LibraryViewModel::class.java)
     }
 
     private fun LibraryViewModel.shelf() = (state.value as LibraryUiState.Ready).continueWatching.map { it.id }
@@ -121,11 +136,16 @@ class RemoveThenLeave110Test {
     }
 
     /** Removes the card and leaves home while the request waits. */
-    private fun removeAndLeave(vm: LibraryViewModel) {
+    private fun removeFromHomeAndLeave(vm: LibraryViewModel) {
         vm.removeFromContinueWatching("m1")
         assertEquals(emptyList<String>(), vm.shelf())
         shadowOf(Looper.getMainLooper()).idle()
         store.clear()
+    }
+
+    /** As [removeFromHomeAndLeave], and then the server answers. */
+    private fun removeAndLeave(vm: LibraryViewModel) {
+        removeFromHomeAndLeave(vm)
         gate.complete(Unit)
         shadowOf(Looper.getMainLooper()).idle()
     }
@@ -170,5 +190,29 @@ class RemoveThenLeave110Test {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(emptyList<String>(), vm.shelf())
         assertEquals(readsBefore, reads)
+    }
+
+    /** Removes the card, leaves home and builds it anew while the request
+     *  waits; the new home's shelf once the server has answered. */
+    private fun removeAndRebuild(): List<String> {
+        removeFromHomeAndLeave(home())
+        val again = build()
+        shadowOf(Looper.getMainLooper()).idle()
+        gate.complete(Unit)
+        eventually("home never came up again") { again.state.value is LibraryUiState.Ready }
+        return again.shelf()
+    }
+
+    @Test
+    fun `112 a removed card stays off the shelf of a home built while the removal waits`() {
+        assertEquals(emptyList<String>(), removeAndRebuild())
+        assertEquals(listOf(dismiss), sent.toList())
+    }
+
+    @Test
+    fun `112 a removed title of unknown length stays off a home built while the removal waits`() {
+        durationSec = 0
+        assertEquals(emptyList<String>(), removeAndRebuild())
+        assertEquals(listOf(listOf("postWatched", "m1", RequestAccount("viewer"))), sent.toList())
     }
 }
