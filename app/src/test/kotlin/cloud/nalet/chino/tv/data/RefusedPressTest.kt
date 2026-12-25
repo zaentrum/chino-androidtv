@@ -20,6 +20,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * A flag pressed again while the write before is still out, one or both of
@@ -85,8 +86,11 @@ class RefusedPressTest {
     } as ChinoApi
 
     private val job = SupervisorJob()
+
+    /** How often the repository has read who is active. */
+    private val choiceReads = AtomicInteger()
     private val repo = UserFlagsRepository(api, CoroutineScope(job + Dispatchers.IO), activeChanges = { changes }) {
-        ActiveChoice(active, changes)
+        ActiveChoice(active, changes).also { choiceReads.incrementAndGet() }
     }
 
     private fun warm() = runBlocking { repo.warm() }
@@ -271,4 +275,43 @@ class RefusedPressTest {
         assertEquals(listOf(Triple("like", true, "parent"), Triple("like", false, "parent")), asked.toList())
         assertEquals(emptySet<String>(), repo.likes.value)
     }
+
+    /** The parent presses a like twice, around a switch to the child and back,
+     *  and the child presses it then, the parent's first write still out. */
+    private fun childPressesWhileTheParentsWriteHangs(loaded: Boolean) {
+        val load = { if (loaded) warm() }
+        load()
+        repo.setLike("title", true)
+        await("the parent's like never went out") { asked.size == 1 }
+        choose("child")
+        choose("parent")
+        load()
+        // Behind the parent's first write, also after the switch.
+        val read = choiceReads.get()
+        repo.setLike("title", false)
+        // Before any load, whose it is is read as it is queued.
+        if (!loaded) await("whose press it is was never read") { choiceReads.get() > read }
+        choose("child")
+        load()
+        repo.setLike("title", false)
+        try {
+            await("the child's press waited for the parent's write") { asked.any { it.third == "child" } }
+            assertEquals(listOf(Triple("like", true, "parent"), Triple("like", false, "child")), asked.toList())
+        } finally {
+            verdict("like", true).complete(true)
+            verdict("like", false).complete(true)
+        }
+        settle()
+        assertEquals(
+            listOf(Triple("like", true, "parent"), Triple("like", false, "child"), Triple("like", false, "parent")),
+            asked.toList(),
+        )
+    }
+
+    @Test
+    fun `issue 113 a press does not wait for another account's write`() = childPressesWhileTheParentsWriteHangs(loaded = true)
+
+    @Test
+    fun `issue 113 a press before any load does not wait for another account's write`() =
+        childPressesWhileTheParentsWriteHangs(loaded = false)
 }

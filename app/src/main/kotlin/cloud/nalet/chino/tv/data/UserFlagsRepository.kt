@@ -5,6 +5,8 @@ import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.Watchlist
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,9 +89,17 @@ class UserFlagsRepository(
      *  change together. */
     private val out = mutableMapOf<Flag, Out>()
 
-    /** Done once the last write of each flag is answered: the next one goes
-     *  then. */
-    private val turns = mutableMapOf<Flag, Job>()
+    /** A write's place among those of its flag: [account], whose it is (null:
+     *  nobody's, not sent), and [answered], done once it is. */
+    private class Turn(
+        val account: CompletableDeferred<String?> = CompletableDeferred(),
+        val answered: CompletableJob = Job(),
+    )
+
+    /** The writes of each flag not answered yet, in the order pressed. A press
+     *  goes after those of its own account, never after another's. Touched by
+     *  the presses alone. */
+    private val turns = mutableMapOf<Flag, List<Turn>>()
 
     /** The choice the cache holds, or null while it holds nothing. Written
      *  under [mutex]. */
@@ -316,22 +326,26 @@ class UserFlagsRepository(
             show(flag, present)
             writes
         }
-        val before = turns[flag]
-        val answered = Job()
-        turns[flag] = answered
+        val earlier = turns[flag].orEmpty().filterNot { it.answered.isCompleted }
+        val turn = Turn()
+        turns[flag] = earlier + turn
         scope.launch {
             // Who it goes out as is settled now, not when its turn comes.
             val account = runCatching { madeUnder(choice) }
             val accountId = account.getOrNull()?.accountId
+            turn.account.complete(accountId)
             synchronized(out) { if (writes.accountId == null) writes.accountId = accountId }
-            before?.join()
+            earlier.forEach { if (it.account.await() == accountId) it.answered.join() }
             val taken = runCatching { send(account.getOrThrow()) }.isSuccess
             count(flag, writes, accountId, present, taken)
             // The next one goes now; showing the outcome waits for a read in
             // flight, which the next write must not.
-            answered.complete()
+            turn.answered.complete()
             mutex.withLock { settle(flag, writes) }
-        }.invokeOnCompletion { answered.complete() }
+        }.invokeOnCompletion {
+            turn.account.complete(null)
+            turn.answered.complete()
+        }
     }
 
     /** A write of [flag] for [accountId], counted in [writes], was answered. */
