@@ -59,13 +59,16 @@ class UserFlagsRepository(
     private val mutex = Mutex()
 
     /** A flag a press writes: [itemId] in the list [list] ([DEFAULT_LIST] for
-     *  the default list, loaded or not), or liked where [list] is null, for
-     *  [accountId]. */
-    private data class Flag(val accountId: String?, val list: String?, val itemId: String)
+     *  the default list, loaded or not), or liked where [list] is null. */
+    private data class Flag(val list: String?, val itemId: String)
 
-    /** The writes of one flag not answered yet, pressed under [choice]. */
+    /** The writes of one flag not answered yet, pressed while the active
+     *  account had changed [changes] times: under one choice of one account,
+     *  also where the cache did not hold that choice yet. */
     private class Out(
-        val choice: ActiveChoice?,
+        val changes: Long,
+        /** Whose they are; null until the first of them knows. */
+        var accountId: String?,
         /** What the server last had. */
         var server: Boolean,
     ) {
@@ -74,13 +77,18 @@ class UserFlagsRepository(
 
         /** How many are not answered yet. */
         var count = 0
+
+        /** One was taken: from then on a read, which may have been asked
+         *  before it, says nothing newer. */
+        var taken = false
     }
 
     /** The flags with writes out; also the lock under which they and the flows
      *  change together. */
     private val out = mutableMapOf<Flag, Out>()
 
-    /** The last write of each flag, which the next one goes after. */
+    /** Done once the last write of each flag is answered: the next one goes
+     *  then. */
     private val turns = mutableMapOf<Flag, Job>()
 
     /** The choice the cache holds, or null while it holds nothing. Written
@@ -217,12 +225,13 @@ class UserFlagsRepository(
 
     /** Something was just read from the server: a flag of the cache's choice
      *  with a write out goes on showing its press, and what [read] gives for it
-     *  (null: not covered) is what the server has. Must hold [mutex] and [out]. */
+     *  (null: not covered) is what the server has, unless it took one of the
+     *  writes since. Must hold [mutex] and [out]. */
     private fun keepPressedLocked(read: (Flag) -> Boolean?) {
         for ((flag, writes) in out) {
-            if (writes.choice != cachedFor) continue
-            read(flag)?.let { writes.server = it }
-            show(flag, writes.pressed)
+            if (writes.changes != cachedFor?.changes) continue
+            if (!writes.taken) read(flag)?.let { writes.server = it }
+            show(flag, if (writes.count > 0) writes.pressed else writes.server)
         }
     }
 
@@ -285,8 +294,11 @@ class UserFlagsRepository(
         return RequestAccount(id)
     }
 
-    /** Shows [present] for a flag at once and sends [send] for it, after the
-     *  writes of that flag still out. */
+    /** How often the active account has changed by now. */
+    private fun changesNow(): Long = runCatching(activeChanges).getOrDefault(Long.MIN_VALUE)
+
+    /** Shows [present] for a flag at once and sends [send] for it, once the
+     *  writes of that flag still out are answered. */
     private fun press(
         choice: ActiveChoice?,
         list: String?,
@@ -294,40 +306,59 @@ class UserFlagsRepository(
         present: Boolean,
         send: suspend (RequestAccount) -> Unit,
     ) {
-        val flag = Flag(choice?.accountId, list, itemId)
+        val flag = Flag(list, itemId)
+        val changes = choice?.changes ?: changesNow()
         val writes = synchronized(out) {
-            val writes = out[flag]?.takeIf { it.choice == choice }
-                ?: Out(choice, server = shows(flag)).also { out[flag] = it }
+            val writes = out[flag]?.takeIf { it.changes == changes }
+                ?: Out(changes, choice?.accountId, server = shows(flag)).also { out[flag] = it }
             writes.pressed = present
             writes.count++
             show(flag, present)
             writes
         }
         val before = turns[flag]
-        turns[flag] = scope.launch {
+        val answered = Job()
+        turns[flag] = answered
+        scope.launch {
             // Who it goes out as is settled now, not when its turn comes.
             val account = runCatching { madeUnder(choice) }
+            val accountId = account.getOrNull()?.accountId
+            synchronized(out) { if (writes.accountId == null) writes.accountId = accountId }
             before?.join()
             val taken = runCatching { send(account.getOrThrow()) }.isSuccess
-            mutex.withLock { answered(flag, writes, present, taken) }
-        }
+            count(flag, writes, accountId, present, taken)
+            // The next one goes now; showing the outcome waits for a read in
+            // flight, which the next write must not.
+            answered.complete()
+            mutex.withLock { settle(flag, writes) }
+        }.invokeOnCompletion { answered.complete() }
     }
 
-    /** A write of [flag], counted in [writes], was answered. Once all of them
-     *  are, it shows what the server has, where the cache still holds the
-     *  choice they were pressed under: never into another's. Must hold
-     *  [mutex]. */
-    private fun answered(flag: Flag, writes: Out, present: Boolean, taken: Boolean) {
+    /** A write of [flag] for [accountId], counted in [writes], was answered. */
+    private fun count(flag: Flag, writes: Out, accountId: String?, present: Boolean, taken: Boolean) {
         synchronized(out) {
             val current = out[flag] ?: return
             // Also one pressed under an earlier choice of the account: it is
             // what the server has now.
-            if (taken) current.server = present
-            if (current !== writes || --writes.count > 0) return
+            if (taken && (current === writes || current.accountId == accountId)) {
+                current.server = present
+                current.taken = true
+            }
+            if (current === writes) writes.count--
+        }
+    }
+
+    /** Once all of [writes] are answered, [flag] shows what the server has,
+     *  where the choice they were pressed under is still the active one: never
+     *  into another's. Must hold [mutex], so that a read in flight has been
+     *  shown by now. */
+    private fun settle(flag: Flag, writes: Out) {
+        synchronized(out) {
+            if (out[flag] !== writes || writes.count > 0) return
             out.remove(flag)
-            // Shows the latest press until here: only where the server has
-            // something else is there anything to change.
-            if (cachedFor == writes.choice && writes.server != writes.pressed) show(flag, writes.server)
+            val cached = cachedFor
+            if (writes.changes != changesNow() || (cached != null && cached.changes != writes.changes)) return
+            if (shows(flag) != writes.server) show(flag, writes.server)
         }
     }
 
