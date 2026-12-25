@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -358,7 +357,9 @@ class LibraryViewModel(
         _state.value = ready.copy(
             continueWatching = ready.continueWatching.filterNot { it.id == itemId },
         )
-        viewModelScope.launch {
+        // Counted as a save until answered ([ProgressSaves.send]): a home built
+        // meanwhile reads the shelf after it, not with the card still on it.
+        val removal = progressSaves.send(viewModelScope) {
             // Stamp progress at the end, as a dismiss (web's "dismiss" path),
             // so the CW query drops the row - a finished one - WITHOUT marking
             // a part-watched item fully WATCHED: chino-api marks a title saved
@@ -375,7 +376,9 @@ class LibraryViewModel(
                     else api.postWatched(itemId, account)
                 }
             }
-            if (!isActive) return@launch
+        }
+        viewModelScope.launch {
+            removal.join()
             // Reconcile from server truth — chino-api may surface a substituted
             // "Next Up" episode once the in-progress row leaves.
             val read = ++continueWatchingRead
