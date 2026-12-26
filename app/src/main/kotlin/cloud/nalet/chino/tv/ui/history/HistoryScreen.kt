@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
+import cloud.nalet.chino.tv.ui.theme.ReturnFocus
+import cloud.nalet.chino.tv.ui.theme.focusFirstOf
+import cloud.nalet.chino.tv.ui.theme.rememberReturnFocus
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
@@ -269,6 +273,14 @@ private fun ReadyContent(
     val mostChip = remember { FocusRequester() }
     val lastRanked = remember { FocusRequester() }
     val ranked = ranking.offered && ranking.view == HistoryView.MostWatched
+    // A server without dated viewings: its list in place of the months. The
+    // focus lands on the first row, or back on the one that was opened.
+    val listed = state.listed
+    val back = rememberReturnFocus()
+    if (listed != null) LaunchedEffect(Unit) {
+        val first = listed.firstOrNull() ?: return@LaunchedEffect
+        if (!back.restore()) focusFirstOf(listOf(back.requester(first.id)), frames = 4)
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(Shell.Gutter),
@@ -285,7 +297,7 @@ private fun ReadyContent(
                 }
             }
         }
-        item(key = "kinds") {
+        if (listed == null) item(key = "kinds") {
             // The choice above the years: its counts and rows follow it, and
             // it stays while they are read again.
             ChoiceRow {
@@ -302,6 +314,7 @@ private fun ReadyContent(
             }
         }
         when {
+            listed != null -> listedItems(listed, state, back, onItemSelected)
             ranked -> rankedItems(ranking, state, viewModel, onItemSelected, lastRanked, mostChip)
             state.monthsFailure != null -> item(key = "failed") {
                 FailedLine(HISTORY_FAILED, state.monthsFailure, viewModel::retryMonths)
@@ -309,15 +322,50 @@ private fun ReadyContent(
             state.reading -> item(key = "reading") { GreyRows(5) }
             state.months.isEmpty() -> item(key = "empty") {
                 if (state.kind == HistoryKind.All) {
-                    EmptyState(title = HISTORY_EMPTY) {
-                        Text(HISTORY_EMPTY_LINE, color = ChinoMuted, fontSize = 14.sp)
-                    }
+                    NothingWatched()
                 } else {
                     EmptyState(title = HISTORY_NO_MATCH)
                 }
             }
             else -> state.years.forEach { year -> yearItems(year, state, viewModel, onItemSelected, headings, onAsk) }
         }
+    }
+}
+
+/** The history of a server without dated viewings: the rows of the viewings,
+ *  each with the date it was last watched. */
+private fun LazyListScope.listedItems(
+    items: List<Item>,
+    state: HistoryUiState.Ready,
+    back: ReturnFocus,
+    onItemSelected: (String) -> Unit,
+) {
+    if (items.isEmpty()) item(key = "empty") { NothingWatched() }
+    items(items, key = { "listed-${it.id}" }) { title ->
+        ViewingRow(
+            item = title,
+            busy = false,
+            failure = null,
+            onChangeDay = {},
+            onDelete = {},
+            seriesTitle = title.parentId?.let { state.seriesTitles[it] },
+            baseUrl = state.baseUrl,
+            token = state.streamToken,
+            onClick = {
+                back.opens(title.id)
+                onItemSelected(title.id)
+            },
+            onFocused = {},
+            listed = true,
+            modifier = Modifier.focusRequester(back.requester(title.id)),
+        )
+    }
+}
+
+@Composable
+private fun NothingWatched() {
+    EmptyState(title = HISTORY_EMPTY) {
+        Text(HISTORY_EMPTY_LINE, color = ChinoMuted, fontSize = 14.sp)
     }
 }
 
@@ -540,7 +588,9 @@ private fun Modifier.onOk(action: () -> Unit): Modifier = onKeyEvent { e ->
 }
 
 /** One viewing: its day in a boxed square, the poster, then the title with its
- *  year; an episode its show, its code and its name. OK opens the title. */
+ *  year; an episode its show, its code and its name. OK opens the title. A row
+ *  of the list without months ([listed]) has its whole date at its end in
+ *  place of the day. */
 @Composable
 private fun ViewingRow(
     item: Item,
@@ -553,6 +603,9 @@ private fun ViewingRow(
     token: String,
     onClick: () -> Unit,
     onFocused: () -> Unit,
+    listed: Boolean = false,
+    /** For the focusable row itself: where it is asked to take the focus. */
+    modifier: Modifier = Modifier,
 ) {
     val isEpisode = item.kind == "episode"
     val focus = rememberItemFocus()
@@ -560,20 +613,23 @@ private fun ViewingRow(
     LaunchedEffect(focused) { if (focused) onFocused() }
     val changeDay = remember { FocusRequester() }
     val delete = remember { FocusRequester() }
-    Column(modifier = Modifier.fillMaxWidth(0.85f).padding(start = 48.dp, top = 4.dp, bottom = 4.dp)) {
+    // Under a month's heading a row is set in; the list has no headings.
+    val indent = if (listed) 0.dp else 48.dp
+    Column(modifier = Modifier.fillMaxWidth(0.85f).padding(start = indent, top = 4.dp, bottom = 4.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(
         modifier = Modifier
             .weight(1f)
             .focusStyle(focus, FocusKind.Row, surface = ChinoSurface)
             .semantics(mergeDescendants = true) {}
+            .then(modifier)
             .focusable()
             .onOk(onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Box(
+        if (!listed) Box(
             modifier = Modifier
                 .size(40.dp)
                 .border(width = 1.dp, color = ChinoFocus.text(ChinoBorder, focused), shape = RectangleShape),
@@ -643,6 +699,9 @@ private fun ViewingRow(
                     )
                 }
             }
+        }
+        if (listed) viewingDay(item.watchedAt?.take(10).orEmpty())?.let {
+            Text(text = it, color = ChinoFocus.text(ChinoMuted, focused), fontSize = 13.sp, maxLines = 1)
         }
     }
     // 16.C31: two actions the remote reaches with Right from the row.

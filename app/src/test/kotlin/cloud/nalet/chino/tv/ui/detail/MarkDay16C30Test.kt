@@ -103,6 +103,8 @@ class MarkDay16C30Test {
             "continueWatching" -> ContinueWatchingResponse(emptyList())
             "nextEpisode" -> NextEpisodeResponse()
             "mintStreamToken" -> StreamTokenResponse(token = "t")
+            // The server keeps dated viewings.
+            "viewingMonths" -> cloud.nalet.chino.tv.data.api.ViewingMonths()
             "postWatched" -> { sent += "POST ${args[0]}"; watched += args[0] as String; Unit }
             "postWatchedOn" -> {
                 sent += "POST ${args[0]} tz=${args[1]} on=${(args[2] as WatchedOnBody).watchedOn}"

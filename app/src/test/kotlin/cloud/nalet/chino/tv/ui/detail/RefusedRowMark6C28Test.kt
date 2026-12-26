@@ -107,6 +107,8 @@ class RefusedRowMark6C28Test {
             "continueWatching" -> ContinueWatchingResponse(emptyList())
             "nextEpisode" -> NextEpisodeResponse()
             "mintStreamToken" -> StreamTokenResponse(token = "t")
+            // The server keeps dated viewings, and so marks a show whole.
+            "viewingMonths" -> cloud.nalet.chino.tv.data.api.ViewingMonths()
             "postWatched", "postWatchedOn", "deleteWatched" -> {
                 val id = args[0] as String
                 val on = method.name != "deleteWatched"

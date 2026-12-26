@@ -136,12 +136,39 @@ class FakeHistoryServer {
         }
     }
 
+    /** A server without dated viewings: no /me/viewings routes. */
+    @Volatile var older = false
+
+    /** While set, the server can't be reached ([java.io.IOException]) or
+     *  answers with this status, for the months alone. */
+    @Volatile var down: Throwable? = null
+
+    /** `GET /me/watched` of a server: each title once with its mark. */
+    @Volatile var watched = emptyList<Item>()
+
+    /** The next this-many asks for [watched] fail. */
+    @Volatile var watchedFailures = 0
+
+    /** The asks of whether the server has the months' route, in UTC. */
+    val probes = java.util.concurrent.atomic.AtomicInteger()
+
+    private fun status(code: Int) = retrofit2.HttpException(retrofit2.Response.error<Unit>(code, "".toResponseBody(null)))
+
     val api: ChinoApi = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
     ) { _, method, args ->
         when (method.name) {
+            "watched" -> {
+                asked += "watched ${args!![0]}"
+                if (watchedFailures-- > 0) throw status(500)
+                ItemsPage(watched)
+            }
             "viewingMonths" -> {
                 val kind = args!![0] as String
+                if (args[1] == "UTC") probes.incrementAndGet()
+                down?.let { throw it }
+                if (older) throw status(404)
+                if (args[1] == "UTC") return@newProxyInstance ViewingMonths()
                 asked += "months $kind ${args[1]}"
                 if (kind == "movies") movieHold?.await()
                 ViewingMonths(months.getValue(kind))

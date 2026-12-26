@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
+import cloud.nalet.chino.tv.data.ServerFeatures
 import cloud.nalet.chino.tv.data.UserFlagsRepository
+import cloud.nalet.chino.tv.data.askForViewingMonths
 import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ContinueWatchingItem
@@ -99,7 +101,29 @@ class DetailViewModel(
     private val zone: String = TimeZone.getDefault().id,
     /** Now, for the day "today" is. */
     private val now: () -> Long = System::currentTimeMillis,
+    /** What the server offers: whether it keeps dated viewings. */
+    private val features: ServerFeatures = ServerFeatures(
+        kept = null,
+        keep = {},
+        probeViewings = { api.askForViewingMonths() },
+    ) { api.serverConfig().features },
 ) : ViewModel() {
+
+    /** The server keeps dated viewings, as far as is known
+     *  ([ServerFeatures.datedViewings]): only then does a mark ask for its
+     *  day and is "mark again" offered. */
+    private val _datedViewings = MutableStateFlow(features.datedViewingsNow())
+    val datedViewings: StateFlow<Boolean> = _datedViewings.asStateFlow()
+
+    private suspend fun askDatedViewings() {
+        try {
+            _datedViewings.value = features.datedViewings()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Not known: asked again as the page is next shown.
+        }
+    }
 
     /** The account the screen was opened for, read once off the main thread:
      *  a watched mark set here goes out under it, with its bearer, also where
@@ -246,6 +270,8 @@ class DetailViewModel(
                 // the lines are there at once; the page waits no longer
                 // ([VIEWINGS_WAIT_MS]) and they arrive late.
                 val viewingsDef = async { readViewings(item.id) }
+                // With them, for mark again to be there at once.
+                val datedDef = async { askDatedViewings() }
                 val seasons = seasonsDef.await()
                 val continueWatching = continueWatchingDef.await()
                 val episodeResume = continueWatching?.let(::episodeResumeOf).orEmpty()
@@ -258,7 +284,10 @@ class DetailViewModel(
                     wantsSeriesPlay -> seriesPlayFor(seasonsId, seasons, continueWatching.orEmpty(), nextEpisodeDef.await())
                     else -> entryEpisode?.let { entryTarget(it, seasons, resumeSec) }
                 }
-                withTimeoutOrNull(VIEWINGS_WAIT_MS) { viewingsDef.await() }
+                withTimeoutOrNull(VIEWINGS_WAIT_MS) {
+                    viewingsDef.await()
+                    datedDef.await()
+                }
                 _state.value = DetailUiState.Ready(
                     item = item,
                     resumeSec = resumeSec,
@@ -349,6 +378,7 @@ class DetailViewModel(
             firstResumeConsumed = true
             return
         }
+        viewModelScope.launch { askDatedViewings() }
         reread()
     }
 
@@ -563,7 +593,9 @@ class DetailViewModel(
     private fun showMarkWritten(watched: Boolean) {
         val ready = _state.value as? DetailUiState.Ready ?: return
         if (ready.item.kind != "series") return
-        showEpisodesMarked(watched)
+        // A server without dated viewings marks the show alone: there, and
+        // while that is not known, the rows are as the read says.
+        if (features.datedViewingsNow()) showEpisodesMarked(watched)
         reread()
     }
 
@@ -789,6 +821,7 @@ class DetailViewModel(
                     playCaps = container::playCaps,
                     progressSaves = container.progressSaves,
                     openedFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
+                    features = container.serverFeatures,
                 ) as T
         }
     }

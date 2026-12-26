@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.ServerFeatures
+import cloud.nalet.chino.tv.data.askForViewingMonths
+import cloud.nalet.chino.tv.data.model.oneRowPerFile
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.WatchedOnBody
@@ -38,6 +40,10 @@ internal const val MONTH_PAGE = 60
 /** Titles of "most watched" asked for at a time. */
 internal const val RANKED_PAGE = 60
 
+/** Rows of the list of a server without dated viewings, as the released app
+ *  asked for it. */
+internal const val LISTED_LIMIT = 60
+
 sealed interface HistoryUiState {
     data object Loading : HistoryUiState
 
@@ -62,6 +68,10 @@ sealed interface HistoryUiState {
         val busy: Set<Long> = emptySet(),
         /** viewing_id -> what couldn't be done to it; the row stays as it was. */
         val rowFailures: Map<Long, String> = emptyMap(),
+        /** The history of a server without dated viewings, newest first: a
+         *  title once, with no months, no choice and nothing to change on a
+         *  row. Null where the history is by month. */
+        val listed: List<Item>? = null,
     ) : HistoryUiState {
         val years: List<YearGroup> get() = yearsOf(months)
     }
@@ -92,8 +102,13 @@ class HistoryViewModel(
     /** The current month in that zone, "2026-11". */
     private val currentMonth: () -> String = { monthNow(zone) },
     private val now: () -> Long = System::currentTimeMillis,
-    /** What the server offers: whether it ranks a history (16.C32). */
-    private val features: ServerFeatures = ServerFeatures(kept = null, keep = {}) { api.serverConfig().features },
+    /** What the server offers: whether it keeps dated viewings, and whether
+     *  it ranks a history (16.C32). */
+    private val features: ServerFeatures = ServerFeatures(
+        kept = null,
+        keep = {},
+        probeViewings = { api.askForViewingMonths() },
+    ) { api.serverConfig().features },
 ) : ViewModel() {
     private val _state = MutableStateFlow<HistoryUiState>(HistoryUiState.Loading)
     val state: StateFlow<HistoryUiState> = _state.asStateFlow()
@@ -320,6 +335,19 @@ class HistoryViewModel(
                 token = withContext(Dispatchers.IO) {
                     runCatching { streamTokens.valid() }.getOrDefault("")
                 }
+                // By month only where the server keeps dated viewings; not
+                // known is the page's error, and "try again" asks again.
+                val dated = withContext(Dispatchers.IO) {
+                    runCatching { features.datedViewings() }
+                        .onFailure { if (it is CancellationException) throw it }
+                }.getOrElse { e ->
+                    _state.value = HistoryUiState.Error(loadFailureOf(e))
+                    return@launch
+                }
+                if (!dated) {
+                    readList()
+                    return@launch
+                }
             }
             (_state.value as? HistoryUiState.Ready)?.takeIf { !keep }?.let {
                 _state.value = it.copy(
@@ -365,6 +393,31 @@ class HistoryViewModel(
             )
             opening.months.forEach { loadPage(it) }
         }
+    }
+
+    /** The history of a server without dated viewings (`GET /v1/me/watched`),
+     *  one row for a file that holds several episodes. */
+    private suspend fun readList() {
+        val items = withContext(Dispatchers.IO) {
+            runCatching { api.watched(limit = LISTED_LIMIT).items }
+                .onFailure { if (it is CancellationException) throw it }
+        }.getOrElse { e ->
+            _state.value = HistoryUiState.Error(loadFailureOf(e))
+            return
+        }
+        _state.value = HistoryUiState.Ready(
+            kind = HistoryKind.All,
+            months = emptyList(),
+            openYears = emptySet(),
+            openMonths = emptySet(),
+            reading = false,
+            monthsFailure = null,
+            seriesTitles = emptyMap(),
+            baseUrl = baseUrl,
+            streamToken = token,
+            listed = oneRowPerFile(items),
+        )
+        resolveSeriesTitles(items)
     }
 
     private fun update(month: String, change: (MonthState) -> MonthState) {

@@ -138,6 +138,8 @@ class MarkShow6C28Test {
             }
             "nextEpisode" -> NextEpisodeResponse(anchor = anchor)
             "mintStreamToken" -> StreamTokenResponse(token = "t")
+            // The server keeps dated viewings, and so marks a show whole.
+            "viewingMonths" -> cloud.nalet.chino.tv.data.api.ViewingMonths()
             "postWatched", "postWatchedOn", "deleteWatched" -> {
                 val to = method.name != "deleteWatched"
                 val gate = holdWrites

@@ -286,15 +286,16 @@ class AppContainer internal constructor(
     }
 
     /** What the server offers that the app shows only where it does - bug
-     *  reports, lists by kind - asked once a session; whether it fills lists
-     *  by kind known from the start, from what it said before, kept on this
-     *  TV with the server. */
+     *  reports, lists by kind, dated viewings - asked once a session; whether
+     *  it fills lists by kind known from the start, from what it said before,
+     *  kept on this TV with the server. */
     val serverFeatures: ServerFeatures by lazy {
         ServerFeatures(
             kept = serverConfigStore.watchlistKindsBlocking(baseUrl),
             keep = { serverConfigStore.saveWatchlistKinds(baseUrl, it) },
             keptHomeRows = serverConfigStore.homeRowsBlocking(baseUrl),
             keepHomeRows = { serverConfigStore.saveHomeRows(baseUrl, it) },
+            probeViewings = { chinoApi.askForViewingMonths() },
         ) { chinoApi.serverConfig().features }
     }
 

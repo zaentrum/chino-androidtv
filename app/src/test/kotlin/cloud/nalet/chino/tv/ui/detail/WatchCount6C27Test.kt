@@ -127,6 +127,8 @@ class WatchCount6C27Test {
             "continueWatching" -> ContinueWatchingResponse(emptyList())
             "nextEpisode" -> NextEpisodeResponse()
             "mintStreamToken" -> StreamTokenResponse(token = "t")
+            // The server keeps dated viewings: mark again is offered.
+            "viewingMonths" -> cloud.nalet.chino.tv.data.api.ViewingMonths()
             "postWatched", "deleteWatched" -> Unit
             "hashCode" -> 0
             "equals" -> false

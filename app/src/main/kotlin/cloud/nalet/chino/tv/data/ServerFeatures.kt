@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.data
 
+import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ServerConfigResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -7,6 +8,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import retrofit2.HttpException
+
+/** The request [ServerFeatures.datedViewings] hears the server by: the months
+ *  of the watch history, in a zone every server knows. */
+suspend fun ChinoApi.askForViewingMonths() {
+    viewingMonths("all", "UTC")
+}
 
 /**
  * What the connected server offers that the app shows only where it does
@@ -34,9 +42,42 @@ class ServerFeatures(
     /** features.home_rows as the server said it the last time, as [kept]. */
     keptHomeRows: Boolean? = null,
     private val keepHomeRows: suspend (Boolean) -> Unit = {},
+    /** Asks the server for the months of the watch history
+     *  ([askForViewingMonths]): what [datedViewings] hears it by. */
+    private val probeViewings: suspend () -> Unit = { throw UnsupportedOperationException("nothing to ask") },
     private val fetch: suspend () -> ServerConfigResponse.Features,
 ) {
     private val mutex = Mutex()
+    private val viewingsMutex = Mutex()
+
+    @Volatile
+    private var viewings: Boolean? = null
+
+    /**
+     * Whether the server keeps dated viewings (changes 16.C29 to 16.C31): the
+     * watch history by month, a mark for a chosen day, another viewing of a
+     * marked title, a viewing moved or deleted. /api/config says nothing of
+     * it, so the route of the months is asked: an answer is yes, a 404 is no,
+     * and either holds until the app starts again - which finds a server
+     * updated since. Anything else says neither: it is thrown, and the next
+     * call asks again.
+     */
+    suspend fun datedViewings(): Boolean = viewings ?: viewingsMutex.withLock {
+        viewings ?: answersViewings().also { viewings = it }
+    }
+
+    private suspend fun answersViewings(): Boolean = try {
+        probeViewings()
+        true
+    } catch (e: HttpException) {
+        if (e.code() != 404) throw e
+        false
+    }
+
+    /** [datedViewings] as far as is known now, asking nothing: false until
+     *  the server has answered, so that nothing is offered that could lose
+     *  the date of a viewing on a server without them. */
+    fun datedViewingsNow(): Boolean = viewings == true
 
     @Volatile
     private var features: ServerConfigResponse.Features? = null
