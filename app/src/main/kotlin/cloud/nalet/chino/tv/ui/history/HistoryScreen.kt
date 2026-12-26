@@ -274,7 +274,7 @@ private fun ReadyContent(
     val lastRanked = remember { FocusRequester() }
     val ranked = ranking.offered && ranking.view == HistoryView.MostWatched
     // A server without dated viewings: its list in place of the months. The
-    // focus lands on the first row, or back on the one that was opened.
+    // focus lands on the first row, or back on the one it left.
     val listed = state.listed
     val back = rememberReturnFocus()
     if (listed != null) LaunchedEffect(Unit) {
@@ -286,7 +286,7 @@ private fun ReadyContent(
         contentPadding = PaddingValues(Shell.Gutter),
     ) {
         item(key = "title") { Heading() }
-        if (ranking.offered) item(key = "views") {
+        if (ranking.offered && listed == null) item(key = "views") {
             ChoiceRow {
                 HistoryView.entries.forEach { view ->
                     FilterChip(
@@ -355,7 +355,10 @@ private fun LazyListScope.listedItems(
                 back.opens(title.id)
                 onItemSelected(title.id)
             },
-            onFocused = {},
+            // BACK from the rail or the top bar too: the list keeps its place,
+            // and the focus is on the row it left, not on a first row that
+            // is scrolled away.
+            onFocused = { back.returnsTo(title.id) },
             listed = true,
             modifier = Modifier.focusRequester(back.requester(title.id)),
         )

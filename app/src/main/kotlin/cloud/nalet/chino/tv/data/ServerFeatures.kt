@@ -23,8 +23,8 @@ suspend fun ChinoApi.askForViewingMonths() {
  * that offers to send one promises a recipient - and lists by kind, which
  * the account's Separate movies and shows asks for. Asked once a session:
  * the first answer holds until the app restarts, which a change of server
- * does (but for the no of [mostWatched] and
- * [historyMostWatched]). A server that does not say (older than the field) offers none; a
+ * does (but for the no of [mostWatched],
+ * [historyMostWatched] and [datedViewings]). A server that does not say (older than the field) offers none; a
  * request that fails is none for now, and is asked again next time.
  *
  * Lists by kind are known from the start: [kept] is what the server said of
@@ -57,13 +57,22 @@ class ServerFeatures(
      * Whether the server keeps dated viewings (changes 16.C29 to 16.C31): the
      * watch history by month, a mark for a chosen day, another viewing of a
      * marked title, a viewing moved or deleted. /api/config says nothing of
-     * it, so the route of the months is asked: an answer is yes, a 404 is no,
-     * and either holds until the app starts again - which finds a server
-     * updated since. Anything else says neither: it is thrown, and the next
-     * call asks again.
+     * it, so the route of the months is asked: an answer is yes, a 404 is no.
+     * A yes holds until the app starts again; a no doesn't - the server is
+     * asked again the next time, as [mostWatched] is, as it may have been
+     * updated since (an app on a TV runs for days), and stands where that ask
+     * fails. Before a first answer, anything else says neither: it is thrown,
+     * and the next call asks again.
      */
-    suspend fun datedViewings(): Boolean = viewings ?: viewingsMutex.withLock {
-        viewings ?: answersViewings().also { viewings = it }
+    suspend fun datedViewings(): Boolean = if (viewings == true) true else viewingsMutex.withLock {
+        if (viewings == true) return@withLock true
+        try {
+            answersViewings().also { viewings = it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            viewings ?: throw e
+        }
     }
 
     private suspend fun answersViewings(): Boolean = try {

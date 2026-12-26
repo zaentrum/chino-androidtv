@@ -77,13 +77,14 @@ class DatedViewingsTest {
     private fun ask(features: ServerFeatures): Result<Boolean> = runBlocking { runCatching { features.datedViewings() } }
 
     @Test
-    fun `an older server keeps none, and is asked once`() {
+    fun `an older server keeps none, and its no is asked again`() {
         val features = start()
         assertFalse(features.datedViewingsNow())
         assertEquals(false, ask(features).getOrThrow())
         assertEquals(false, ask(features).getOrThrow())
+        // What is known so far asks nothing.
         assertFalse(features.datedViewingsNow())
-        assertEquals(listOf("GET /api/v1/me/viewings/months?kind=all&tz=UTC"), asks())
+        assertEquals(List(2) { "GET /api/v1/me/viewings/months?kind=all&tz=UTC" }, asks())
     }
 
     @Test
@@ -138,8 +139,9 @@ class DatedViewingsTest {
         val features = start()
         assertEquals(false, ask(features).getOrThrow())
         runBlocking { accounts.setActive("other") }
+        assertFalse(features.datedViewingsNow())
         assertEquals(false, ask(features).getOrThrow())
-        assertEquals(1, asks().size)
+        assertEquals(2, asks().size)
     }
 
     @Test
@@ -151,11 +153,33 @@ class DatedViewingsTest {
     }
 
     @Test
-    fun `a server updated between two starts is noticed at the second`() {
-        val first = start()
-        assertEquals(false, ask(first).getOrThrow())
+    fun `a server updated while the app runs is noticed at the next ask, and the yes is held`() {
+        val features = start()
+        assertEquals(false, ask(features).getOrThrow())
         months = 200
-        assertEquals(false, ask(first).getOrThrow())
+        assertEquals(true, ask(features).getOrThrow())
+        assertTrue(features.datedViewingsNow())
+        months = 404
+        assertEquals(true, ask(features).getOrThrow())
+        assertEquals(2, asks().size)
+    }
+
+    @Test
+    fun `an ask that fails after a no keeps the no`() {
+        val features = start()
+        assertEquals(false, ask(features).getOrThrow())
+        months = 500
+        assertEquals(false, ask(features).getOrThrow())
+        assertEquals(2, asks().size)
+        server.stop()
+        assertEquals(false, ask(features).getOrThrow())
+        assertFalse(features.datedViewingsNow())
+    }
+
+    @Test
+    fun `a server updated between two starts is noticed at the second`() {
+        assertEquals(false, ask(start()).getOrThrow())
+        months = 200
         assertEquals(true, ask(start()).getOrThrow())
         assertEquals(2, asks().size)
     }

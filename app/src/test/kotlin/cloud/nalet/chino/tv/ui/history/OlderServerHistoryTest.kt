@@ -79,12 +79,20 @@ class OlderServerHistoryTest {
             ChinoTvTheme {
                 Remote()
                 nav = rememberNavController()
+                val elsewhere: () -> Unit = { nav.navigate("elsewhere") }
                 NavHost(nav, startDestination = "from") {
                     composable("from") {}
                     composable("history") {
-                        ShellScreen { HistoryScreen(viewModel = vm, onItemSelected = { nav.navigate("title") }, onZapNav = {}) }
+                        ShellScreen {
+                            HistoryScreen(
+                                viewModel = vm, onItemSelected = { nav.navigate("title") },
+                                onHomeNav = elsewhere, onMoviesNav = elsewhere, onSeriesNav = elsewhere,
+                                onWatchlist = elsewhere, onSettings = elsewhere, onZapNav = elsewhere,
+                            )
+                        }
                     }
                     composable("title") {}
+                    composable("elsewhere") {}
                 }
             }
         }
@@ -164,6 +172,33 @@ class OlderServerHistoryTest {
         back()
         assertEquals("history", route())
         row("Title m2").assertIsFocused()
+    }
+
+    @Test
+    fun `back from the rail deep in the list the focus is on the row it left`() {
+        server.watched = (1..60).map { title("m$it", "movie", "2026-11-05T20:00:00Z") }
+        show()
+        waitFor { exists("Title m1") }
+        repeat(40) { press(Key.DirectionDown) }
+        row("Title m41").assertIsFocused()
+        press(Key.DirectionLeft)
+        press(Key.DirectionCenter)
+        assertEquals("elsewhere", route())
+        back()
+        assertEquals("history", route())
+        row("Title m41").assertIsFocused()
+        press(Key.DirectionDown)
+        row("Title m42").assertIsFocused()
+    }
+
+    @Test
+    fun `no choice of views is over the list, also where the server says it ranks`() {
+        // The server updated while the app runs: it ranks, the answer held is still no.
+        server.ranks = true
+        show()
+        waitFor { exists("Title m1") && vm.ranking.value.offered }
+        compose.waitForIdle()
+        for (view in HistoryView.entries) assertEquals(view.label, false, exists(view.label))
     }
 
     @Test
