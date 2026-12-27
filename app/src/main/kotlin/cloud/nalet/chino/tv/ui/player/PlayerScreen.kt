@@ -396,25 +396,20 @@ private fun ExoPlayback(
         }
     }
 
-    val settingsPref by viewModel.settings.collectAsState()
-
-    // Apply the user's preferred audio language on first load (and whenever the
-    // Settings value changes). setPreferredAudioLanguage trips ExoPlayer's
-    // automatic track selector to pick the closest-matching audio track —
-    // Media3 normalises 2- and 3-letter ISO codes, so the picker's "en" matches
-    // a track tagged "eng". "orig" leaves the source default in place: we clear
-    // the preference AND any audio override so whatever the file marks as
-    // default plays. Anything the user picks manually via AudioPanel sets a hard
-    // override (setOverrideForType) which wins — matching the subtitle path and
-    // chino-web (manual switches are session-only).
-    LaunchedEffect(player, settingsPref.preferredAudioLang) {
+    // The title's audio, from the settings as the play began: a setting that
+    // arrives meanwhile is the next title's. setPreferredAudioLanguage trips
+    // ExoPlayer's automatic track selector to pick the closest-matching audio
+    // track - Media3 normalises 2- and 3-letter ISO codes, so "en" matches a
+    // track tagged "eng". "orig" asks for the language the title was made
+    // in, as /play/info marks it (change 12.C10); where it marks none, the
+    // preference and any override are cleared and the file's default track
+    // plays. A track picked in the audio menu sets a hard override
+    // (setOverrideForType) which wins, for what is playing only.
+    LaunchedEffect(player, ready.audioPreference, ready.originalLanguage) {
         val params = player.trackSelectionParameters.buildUpon()
-        if (settingsPref.preferredAudioLang == "orig" || settingsPref.preferredAudioLang.isBlank()) {
-            params.setPreferredAudioLanguage(null)
-            params.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-        } else {
-            params.setPreferredAudioLanguage(settingsPref.preferredAudioLang)
-        }
+        val original = ready.audioPreference == "orig" || ready.audioPreference.isBlank()
+        if (original) params.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        params.setPreferredAudioLanguage(audioLanguageToPlay(ready.audioPreference, ready.originalLanguage))
         player.trackSelectionParameters = params.build()
     }
 
@@ -451,7 +446,7 @@ private fun ExoPlayback(
     // top: the subtitle setting's, the audio setting's unless Original, the
     // TV's.
     val tvLanguage = deviceLanguage(androidx.compose.ui.platform.LocalConfiguration.current.locales[0])
-    val own = remember(settingsPref.preferredAudioLang, tvLanguage) { ownLanguages(settingsPref.preferredAudioLang, tvLanguage) }
+    val own = remember(ready.audioPreference, tvLanguage) { ownLanguages(ready.audioPreference, tvLanguage) }
     val subtitleMenu = remember(tracks, ready.subtitlePreference, ready.serverSubtitleLanguages, own) {
         subtitleMenu(tracks.map { it.info }, ready.subtitlePreference, ready.serverSubtitleLanguages, own)
     }

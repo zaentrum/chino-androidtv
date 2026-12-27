@@ -6,6 +6,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.AppSettings
+import cloud.nalet.chino.tv.data.PlaybackSettings
 import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.SettingsStore
@@ -30,7 +31,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -53,6 +56,11 @@ sealed interface PlayerUiState {
         /** Settings' subtitle language as this playback found it: a code, or
          *  "off". */
         val subtitlePreference: String = "off",
+        /** The audio setting as this title found it: a code, or "orig". */
+        val audioPreference: String = "orig",
+        /** The language the title was made in, as /play/info marks an audio
+         *  track of it; null where it marks none. */
+        val originalLanguage: String? = null,
         /** The server's subtitle languages (BCP 47, its order): what the menu
          *  lists after the viewer's; none from an older server. */
         val serverSubtitleLanguages: List<String> = emptyList(),
@@ -177,6 +185,9 @@ class PlayerViewModel(
     /** A clock that runs on while the TV sleeps: how long ago the links
      *  were signed anew is told by it. Tests pass their own. */
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    /** The settings the account keeps (change 16.C34); null goes by the TV's
+     *  own [settingsStore] alone. */
+    private val playbackSettings: PlaybackSettings? = null,
 ) : ViewModel() {
 
     private val itemId: String = mode.itemId
@@ -194,11 +205,29 @@ class PlayerViewModel(
     private val _state = MutableStateFlow<PlayerUiState>(PlayerUiState.Preparing)
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
 
-    val settings: StateFlow<AppSettings> = settingsStore.flow.stateIn(
+    /** The settings of the account the title plays for: its switches and its
+     *  countdown, as they are now. Audio and subtitles are read once, into
+     *  [PlayerUiState.Ready]: what is playing keeps its tracks. */
+    val settings: StateFlow<AppSettings> = (
+        playbackSettings?.let { playback ->
+            flow { emitAll(playback.of(playsForAccount.account()?.accountId)) }
+        } ?: settingsStore.flow
+        ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = AppSettings(),
     )
+
+    /** The audio and subtitle settings the title plays by, from its first
+     *  prepare on. */
+    private var trackSettings: AppSettings? = null
+
+    private suspend fun trackSettings(serverLanguages: List<String>): AppSettings = trackSettings ?: (
+        runCatching {
+            playbackSettings?.now(playsForAccount.account()?.accountId, serverLanguages)
+                ?: settingsStore.flow.first()
+        }.getOrDefault(AppSettings())
+        ).also { trackSettings = it }
 
     // Per-play-session identifier — pinned to the parent process session so
     // telemetry rolls up to one "app launch" view even across multiple plays.
@@ -351,9 +380,6 @@ class PlayerViewModel(
                 // A reload's, Zap's or Play from start's own second; else the
                 // saved progress decides (startFrom, below).
                 val explicitStart = startSec(mode, atSec)
-                // Settings' subtitle language as it is now, read once: what
-                // comes on by itself is decided with it (SubtitleChoices.kt).
-                val subtitlePreference = runCatching { settingsStore.flow.first().preferredSubLang }.getOrDefault("off")
                 val (item, saved, segments, rawSubs, served, serverLanguages) = coroutineScope {
                     // An extra's detail is read above.
                     val itemDef = async { if (extra != null) null else runCatching { api.getItem(itemId) }.getOrNull() }
@@ -392,6 +418,10 @@ class PlayerViewModel(
                         serverLanguages = languagesDef.await(),
                     )
                 }
+                // Audio and subtitles as the settings have them now, asking
+                // nothing and read once a title: what comes on by itself is
+                // decided with them (SubtitleChoices.kt).
+                val trackPrefs = trackSettings(serverLanguages)
                 // The server's resume point - none for a title the viewer
                 // finished - resumed as chino-web's player does (startFrom). Its
                 // length is /play/info's, chino-web's too, else the catalog's.
@@ -527,7 +557,9 @@ class PlayerViewModel(
                     segments = segments,
                     sidecarSubtitles = tokenizedSubs,
                     sideLoadedSubtitles = sideLoaded,
-                    subtitlePreference = subtitlePreference,
+                    subtitlePreference = trackPrefs.preferredSubLang,
+                    audioPreference = trackPrefs.preferredAudioLang,
+                    originalLanguage = info?.audioTracks?.firstOrNull { it.original }?.language,
                     serverSubtitleLanguages = serverLanguages,
                     parentSeriesId = parentSeriesId,
                     playInfo = info,
@@ -1100,6 +1132,7 @@ class PlayerViewModel(
                     subtitleLanguages = container.subtitleLanguages::get,
                     takesReports = container.serverFeatures::feedback,
                     playsFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
+                    playbackSettings = container.playbackSettings,
                 )
             }
         }

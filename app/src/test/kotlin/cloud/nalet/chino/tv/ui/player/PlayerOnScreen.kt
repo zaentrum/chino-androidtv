@@ -26,10 +26,12 @@ import androidx.media3.ui.PlayerView
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import cloud.nalet.chino.tv.data.LocalServer
 import cloud.nalet.chino.tv.data.PlayCaps
+import cloud.nalet.chino.tv.data.PlaybackSettings
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.FeedbackResponse
+import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.ProgressBody
 import cloud.nalet.chino.tv.data.api.ProgressResponse
@@ -91,6 +93,12 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** How /play/info says the title is served. */
     @Volatile var servedMode = "transcode"
 
+    /** The audio tracks /play/info lists. */
+    @Volatile var infoAudio = emptyList<InfoAudio>()
+
+    /** The account's settings; null plays by the TV's own. */
+    var playbackSettings: PlaybackSettings? = null
+
     /** Where the viewer left off. */
     @Volatile var savedSec = 2_400
 
@@ -144,6 +152,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                     QualityRung(name = "low", label = "Low (480p)", height = 480),
                 ),
                 defaultQuality = "high",
+                audioTracks = infoAudio,
             )
             "itemSegments" -> SegmentsResponse(segments)
             "similar" -> {
@@ -221,6 +230,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         takesReports = { true },
         playsFor = { "viewer" },
         clock = { 1_000_000L },
+        playbackSettings = playbackSettings,
     )
 
     /** Shows [content] in the app's theme. */

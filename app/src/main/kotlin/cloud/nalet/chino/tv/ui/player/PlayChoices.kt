@@ -49,3 +49,9 @@ fun pickedAudio(tracks: List<AudioTrack>, pick: AudioPick): AudioTrack? {
         .ifEmpty { if (languageKey(pick.language) != null) sameLanguage else sameLanguage.filter { it.id == pick.id } }
     return same.firstOrNull { it.id == pick.id } ?: same.firstOrNull()
 }
+
+/** The language a player is asked to prefer for the audio setting [setting]:
+ *  the setting's own, or for "orig" the title's [original] one; null where
+ *  there is none to ask for, and the file's default track plays. */
+fun audioLanguageToPlay(setting: String, original: String?): String? =
+    (if (setting == "orig" || setting.isBlank()) original else setting)?.takeIf { it.isNotBlank() }
