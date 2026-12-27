@@ -7,9 +7,14 @@ import cloud.nalet.chino.tv.data.AccountSettings
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.AppSettings
 import cloud.nalet.chino.tv.data.HomeRow
+import cloud.nalet.chino.tv.data.PlaybackChoices
+import cloud.nalet.chino.tv.data.PlaybackSettings
+import cloud.nalet.chino.tv.data.RefusedChange
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.api.loadFailureOf
+import cloud.nalet.chino.tv.data.sentAudio
+import cloud.nalet.chino.tv.data.sentSubtitles
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
 import kotlinx.coroutines.CancellationException
@@ -18,6 +23,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -116,6 +123,9 @@ class SettingsViewModel(
     private val homeRowsOffered: suspend () -> Boolean = { false },
     /** The same as far as is known, asking nothing. */
     private val homeRowsOfferedNow: () -> Boolean = { false },
+    /** The settings the account keeps (change 16.C34); null goes by the TV's
+     *  own [store] alone. */
+    private val playback: PlaybackSettings? = null,
 ) : ViewModel() {
     init { telemetry.event("screen_view", extra = mapOf("screen" to "settings")) }
 
@@ -264,11 +274,34 @@ class SettingsViewModel(
             _serverSubtitleLanguages.value = runCatching { subtitleLanguages() }.getOrDefault(emptyList())
         }
     }
-    val state: StateFlow<AppSettings> = store.flow.stateIn(
+    /** The account whose settings the page shows: a press is its. */
+    private var shownFor: String? = null
+
+    /** The settings that apply for the active account: another account chosen
+     *  brings its own. */
+    val state: StateFlow<AppSettings> = (
+        playback?.active?.map { (account, settings) -> settings.also { shownFor = account } } ?: store.flow
+        ).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = AppSettings(),
     )
+
+    /** The setting whose change the server refused for the account shown,
+     *  until it changes a setting again (section 16.8). */
+    val refused: StateFlow<RefusedChange?> = (
+        playback?.let { combine(it.refused, it.active) { all, (account, _) -> all[account] } } ?: flowOf(null)
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    // Opened: they may have been changed on another device.
+    init { playback?.refresh() }
+
+    /** [change] as the account's, where the server keeps it; else the TV's
+     *  own, by [own]. */
+    private fun keep(change: PlaybackChoices, own: suspend () -> Unit) {
+        if (playback?.change(shownFor, change) == true) return
+        viewModelScope.launch { own() }
+    }
 
     private val _bugReport = MutableStateFlow<BugReportState>(BugReportState.Idle)
     val bugReport: StateFlow<BugReportState> = _bugReport.asStateFlow()
@@ -311,7 +344,7 @@ class SettingsViewModel(
 
     fun setAutoSkipIntro(v: Boolean) {
         telemetry.event("setting_change", extra = mapOf("key" to "autoSkipIntro", "value" to v.toString()))
-        viewModelScope.launch { store.setAutoSkipIntro(v) }
+        keep(PlaybackChoices(skipIntro = v)) { store.setAutoSkipIntro(v) }
     }
     fun setAutoSkipCredits(v: Boolean) {
         telemetry.event("setting_change", extra = mapOf("key" to "autoSkipCredits", "value" to v.toString()))
@@ -319,19 +352,19 @@ class SettingsViewModel(
     }
     fun setAutoPlayNext(v: Boolean) {
         telemetry.event("setting_change", extra = mapOf("key" to "autoPlayNext", "value" to v.toString()))
-        viewModelScope.launch { store.setAutoPlayNext(v) }
+        keep(PlaybackChoices(playNext = v)) { store.setAutoPlayNext(v) }
     }
     fun setCountdownSec(v: Int) {
         telemetry.event("setting_change", extra = mapOf("key" to "countdownSec", "value" to v.toString()))
-        viewModelScope.launch { store.setCountdownSec(v) }
+        keep(PlaybackChoices(countdown = v.coerceIn(1, 15))) { store.setCountdownSec(v) }
     }
     fun setPreferredSubLang(v: String) {
         telemetry.event("setting_change", extra = mapOf("key" to "preferredSubLang", "value" to v))
-        viewModelScope.launch { store.setPreferredSubLang(v) }
+        keep(PlaybackChoices(subtitles = sentSubtitles(v))) { store.setPreferredSubLang(v) }
     }
     fun setPreferredAudioLang(v: String) {
         telemetry.event("setting_change", extra = mapOf("key" to "preferredAudioLang", "value" to v))
-        viewModelScope.launch { store.setPreferredAudioLang(v) }
+        keep(PlaybackChoices(audio = sentAudio(v))) { store.setPreferredAudioLang(v) }
     }
 
     companion object {
@@ -354,6 +387,7 @@ class SettingsViewModel(
                     homeRowsOffered = container.serverFeatures::homeRows,
                     homeRowsOfferedNow = container.serverFeatures::homeRowsNow,
                     accountSettings = container.accountSettings,
+                    playback = container.playbackSettings,
                 ) as T
         }
     }

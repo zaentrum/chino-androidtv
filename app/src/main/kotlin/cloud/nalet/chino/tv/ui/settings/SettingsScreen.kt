@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.ui.settings
 
 import cloud.nalet.chino.tv.data.HomeRow
+import cloud.nalet.chino.tv.data.PlaybackField
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoPage
@@ -124,6 +125,7 @@ fun SettingsScreen(
     onHomeGroupFocused: () -> Unit = {},
 ) {
     val s by viewModel.state.collectAsState()
+    val refused by viewModel.refused.collectAsState()
     val reportsTaken by viewModel.reportsTaken.collectAsState()
     val listsByKind by viewModel.listsByKind.collectAsState()
     val homeRows by viewModel.homeRows.collectAsState()
@@ -284,6 +286,9 @@ fun SettingsScreen(
                     fewer = Modifier.inReadingOrder(order, "fewer"),
                     more = Modifier.inReadingOrder(order, "more"),
                 )
+                refused
+                    ?.takeIf { it.field != PlaybackField.Audio && it.field != PlaybackField.Subtitles }
+                    ?.let { SaveFailedBanner(it.failure) }
             }
             // After binge watching, only where the server keeps the setting
             // and fills a list by kind, and the account's choice is known.
@@ -316,6 +321,7 @@ fun SettingsScreen(
                     onOpen = { opener = audioRow; languageMenu = LanguageMenuFor.Audio },
                     modifier = Modifier.inReadingOrder(order, "audio"),
                 )
+                refused?.takeIf { it.field == PlaybackField.Audio }?.let { SaveFailedBanner(it.failure) }
             }
             Section(
                 title = "subtitles",
@@ -332,6 +338,7 @@ fun SettingsScreen(
                     onOpen = { opener = subtitleRow; languageMenu = LanguageMenuFor.Subtitles },
                     modifier = Modifier.inReadingOrder(order, "subtitles"),
                 )
+                refused?.takeIf { it.field == PlaybackField.Subtitles }?.let { SaveFailedBanner(it.failure) }
             }
             if (onSwitchAccount != null || onProfile != null || onHistory != null || onDeleteAccount != null) {
                 Section(
