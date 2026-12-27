@@ -45,6 +45,10 @@ class ServerFeatures(
     /** Asks the server for the months of the watch history
      *  ([askForViewingMonths]): what [datedViewings] hears it by. */
     private val probeViewings: suspend () -> Unit = { throw UnsupportedOperationException("nothing to ask") },
+    /** features.playback_settings as the server said it the last time, as
+     *  [kept]. */
+    keptPlayback: Boolean? = null,
+    private val keepPlayback: suspend (Boolean) -> Unit = {},
     private val fetch: suspend () -> ServerConfigResponse.Features,
 ) {
     private val mutex = Mutex()
@@ -101,6 +105,49 @@ class ServerFeatures(
     private var keptRows: Boolean? = keptHomeRows
     private val _homeRowsNow = MutableStateFlow(keptHomeRows ?: false)
 
+    @Volatile
+    private var keptPlaybackSettings: Boolean? = keptPlayback
+    private val _playbackSettingsNow = MutableStateFlow(keptPlayback ?: false)
+
+    /** Whether the server keeps the playback settings with the account, as
+     *  far as is known, and as it changes. */
+    val playbackSettingsNow: StateFlow<Boolean> = _playbackSettingsNow.asStateFlow()
+
+    /** Whether the server keeps the playback settings with the account
+     *  (features.playback_settings, change 16.C33): a yes holds for the
+     *  session, a no is asked again, as the server may keep them since;
+     *  where the ask fails, as it said before. */
+    suspend fun playbackSettings(): Boolean {
+        val held = features
+        val answer = when {
+            held == null -> features()
+            held.playbackSettings -> held
+            else -> try {
+                fetch()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+        } ?: return keptPlaybackSettings ?: false
+        if (answer.playbackSettings && held != null) mutex.withLock { features = features?.copy(playbackSettings = true) }
+        keepPlaybackSaid(answer.playbackSettings)
+        return answer.playbackSettings
+    }
+
+    private suspend fun keepPlaybackSaid(on: Boolean) {
+        _playbackSettingsNow.value = on
+        if (keptPlaybackSettings == on) return
+        try {
+            keepPlayback(on)
+            keptPlaybackSettings = on
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Unit
+        }
+    }
+
     /** [homeRowsNow] as it changes. */
     val homeRowsChanges: StateFlow<Boolean> = _homeRowsNow.asStateFlow()
 
@@ -119,7 +166,7 @@ class ServerFeatures(
             } catch (e: Exception) {
                 null
             }
-            answer?.let { keepKinds(it.watchlistKinds); keepRows(it.homeRows) }
+            answer?.let { keepKinds(it.watchlistKinds); keepRows(it.homeRows); keepPlaybackSaid(it.playbackSettings) }
             answer
         }
     }

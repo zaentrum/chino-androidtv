@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -10,10 +11,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 /**
- * Per-device playback ergonomics — mirrors chino-web's lib/settings.ts
- * binge group (intro/credits skip, auto-play next, countdown). Stored in
- * DataStore Preferences because these don't need to sync across devices;
- * they're remote-control behaviour preferences for this TV.
+ * The playback settings as this TV keeps them: the binge group and the
+ * languages. They apply on a server that keeps none of them with the account
+ * ([PlaybackSettings]); auto-skip credits applies always.
  */
 data class AppSettings(
     val autoSkipIntro: Boolean = true,
@@ -29,21 +29,18 @@ data class AppSettings(
     val preferredAudioLang: String = "en",
 )
 
+/** The TV's own settings and, of the five an account can keep (change
+ *  16.C34), those chosen on this TV, as they are sent. */
+data class DeviceSettings(val settings: AppSettings, val chosen: PlaybackChoices)
+
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
 class SettingsStore(context: Context) {
     private val ds = context.applicationContext.settingsDataStore
 
-    val flow: Flow<AppSettings> = ds.data.map { p ->
-        AppSettings(
-            autoSkipIntro = p[KEY_SKIP_INTRO] ?: true,
-            autoSkipCredits = p[KEY_SKIP_CREDITS] ?: true,
-            autoPlayNext = p[KEY_AUTOPLAY_NEXT] ?: true,
-            countdownSec = p[KEY_COUNTDOWN_SEC] ?: 5,
-            preferredSubLang = p[KEY_SUB_LANG] ?: "off",
-            preferredAudioLang = p[KEY_AUDIO_LANG] ?: "en",
-        )
-    }
+    val kept: Flow<DeviceSettings> = ds.data.map(::deviceSettings)
+
+    val flow: Flow<AppSettings> = kept.map { it.settings }
 
     suspend fun setAutoSkipIntro(v: Boolean) = ds.edit { it[KEY_SKIP_INTRO] = v }
     suspend fun setAutoSkipCredits(v: Boolean) = ds.edit { it[KEY_SKIP_CREDITS] = v }
@@ -52,7 +49,27 @@ class SettingsStore(context: Context) {
     suspend fun setPreferredSubLang(v: String) = ds.edit { it[KEY_SUB_LANG] = v }
     suspend fun setPreferredAudioLang(v: String) = ds.edit { it[KEY_AUDIO_LANG] = v }
 
-    private companion object {
+    internal companion object {
+        /** What the TV's preferences [p] hold: a key that is present is a
+         *  choice, a first value is none. */
+        fun deviceSettings(p: Preferences) = DeviceSettings(
+            settings = AppSettings(
+                autoSkipIntro = p[KEY_SKIP_INTRO] ?: true,
+                autoSkipCredits = p[KEY_SKIP_CREDITS] ?: true,
+                autoPlayNext = p[KEY_AUTOPLAY_NEXT] ?: true,
+                countdownSec = p[KEY_COUNTDOWN_SEC] ?: 5,
+                preferredSubLang = p[KEY_SUB_LANG] ?: "off",
+                preferredAudioLang = p[KEY_AUDIO_LANG] ?: "en",
+            ),
+            chosen = PlaybackChoices(
+                audio = p[KEY_AUDIO_LANG]?.let(::sentAudio),
+                subtitles = p[KEY_SUB_LANG]?.let(::sentSubtitles),
+                skipIntro = p[KEY_SKIP_INTRO],
+                playNext = p[KEY_AUTOPLAY_NEXT],
+                countdown = p[KEY_COUNTDOWN_SEC]?.coerceIn(1, 15),
+            ),
+        )
+
         val KEY_SKIP_INTRO = booleanPreferencesKey("binge_auto_skip_intro")
         val KEY_SKIP_CREDITS = booleanPreferencesKey("binge_auto_skip_credits")
         val KEY_AUTOPLAY_NEXT = booleanPreferencesKey("binge_auto_play_next")

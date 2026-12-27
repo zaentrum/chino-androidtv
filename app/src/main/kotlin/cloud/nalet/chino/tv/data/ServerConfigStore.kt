@@ -81,6 +81,7 @@ class ServerConfigStore(context: Context) {
             if (p[KEY_BASE_URL] != c.baseUrl) {
                 p.remove(KEY_FEATURES_OF)
                 p.remove(KEY_WATCHLIST_KINDS)
+                p.remove(KEY_PLAYBACK_SETTINGS)
                 removeContributions(p)
             }
             p[KEY_BASE_URL] = c.baseUrl
@@ -137,8 +138,24 @@ class ServerConfigStore(context: Context) {
         if (p[KEY_FEATURES_OF] != baseUrl) {
             p.remove(KEY_WATCHLIST_KINDS)
             p.remove(KEY_HOME_ROWS)
+            p.remove(KEY_PLAYBACK_SETTINGS)
         }
         p[KEY_FEATURES_OF] = baseUrl
+    }
+
+    /** Whether the server at [baseUrl] said features.playback_settings the
+     *  last time it answered (change 16.C34), as [watchlistKindsBlocking]. */
+    fun playbackSettingsBlocking(baseUrl: String): Boolean? = runBlocking {
+        val p = ds.data.first()
+        p[KEY_PLAYBACK_SETTINGS]?.takeIf { p[KEY_FEATURES_OF] == baseUrl }
+    }
+
+    /** Keeps what the server at [baseUrl] said ([playbackSettingsBlocking]). */
+    suspend fun savePlaybackSettings(baseUrl: String, on: Boolean) {
+        ds.edit { p ->
+            ownFeatures(p, baseUrl)
+            p[KEY_PLAYBACK_SETTINGS] = on
+        }
     }
 
     /** The list of what the server's addons add, as last answered, kept for
@@ -208,6 +225,7 @@ class ServerConfigStore(context: Context) {
         val KEY_FEATURES_OF = stringPreferencesKey("features_base_url")
         val KEY_WATCHLIST_KINDS = booleanPreferencesKey("features_watchlist_kinds")
         val KEY_HOME_ROWS = booleanPreferencesKey("features_home_rows")
+        val KEY_PLAYBACK_SETTINGS = booleanPreferencesKey("feature_playback_settings")
 
         /** The copy of the list of what the addons add: whose, its tag, the
          *  answer as it came. */

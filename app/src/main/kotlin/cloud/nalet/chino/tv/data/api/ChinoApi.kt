@@ -666,6 +666,9 @@ data class ServerConfigResponse(val features: Features = Features()) {
         /** The account keeps which rows of home are shown, as home_rows_hidden
          *  of its settings (change 16.C28). */
         @SerialName("home_rows") val homeRows: Boolean = false,
+        /** The account keeps audio, subtitles, auto-skip intros, auto-play
+         *  next and the countdown (change 16.C33). */
+        @SerialName("playback_settings") val playbackSettings: Boolean = false,
         /** portal-api serves what the server's addons add to the apps
          *  (docs/chino, addons in the apps, 19.4.1): without it the app asks
          *  for no list of them. */
@@ -690,6 +693,12 @@ data class AccountSettingsResponse(
     /** The ids of the home rows switched off (change 16.C28); none while
      *  nothing is set: every row shows. */
     @SerialName("home_rows_hidden") val homeRowsHidden: List<String> = emptyList(),
+    /** The playback settings (change 16.C33), null while nothing is chosen. */
+    @SerialName("audio_language") val audioLanguage: String? = null,
+    @SerialName("subtitle_language") val subtitleLanguage: String? = null,
+    @SerialName("auto_skip_intro") val autoSkipIntro: Boolean? = null,
+    @SerialName("auto_play_next") val autoPlayNext: Boolean? = null,
+    @SerialName("countdown_seconds") val countdownSeconds: Int? = null,
 )
 
 /** PATCH /v1/me/settings: the field a switch sets; a field left null is
@@ -698,6 +707,11 @@ data class AccountSettingsResponse(
 data class AccountSettingsChange(
     @SerialName("watchlist_by_kind") val watchlistByKind: Boolean? = null,
     @SerialName("home_rows_hidden") val homeRowsHidden: HomeRowsChange? = null,
+    @SerialName("audio_language") val audioLanguage: String? = null,
+    @SerialName("subtitle_language") val subtitleLanguage: String? = null,
+    @SerialName("auto_skip_intro") val autoSkipIntro: Boolean? = null,
+    @SerialName("auto_play_next") val autoPlayNext: Boolean? = null,
+    @SerialName("countdown_seconds") val countdownSeconds: Int? = null,
 )
 
 /** The rows a device changed, and no others: the server applies it to the
@@ -733,6 +747,11 @@ data class InfoTrack(
     val default: Boolean = false,
 )
 
+/** An audio track /play/info lists (`audio_tracks`): [original] where it is
+ *  in the language the title was made in (change 12.C10). */
+@Serializable
+data class InfoAudio(val language: String? = null, val original: Boolean = false)
+
 /**
  * An entry of /play/info's qualities: what ?q= the master is asked with to
  * get it, and what a menu calls it. A packaged title lists Auto ("auto")
@@ -754,6 +773,8 @@ data class QualityRung(
 
 @Serializable
 data class PlayInfo(
+    /** The audio tracks, those in the title's original language marked. */
+    @SerialName("audio_tracks") val audioTracks: List<InfoAudio> = emptyList(),
     val filename: String? = null,
     val container: String? = null,
     @SerialName("video_codec") val videoCodec: String? = null,
