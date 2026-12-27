@@ -212,6 +212,27 @@ class AccountDeletedTest {
         assertEquals(emptyList<String>(), signedIn())
     }
 
+    private val keptPlayback get() =
+        KeptPlayback(ctx.getSharedPreferences("playback_settings", Context.MODE_PRIVATE))
+
+    @Test
+    fun `16_C13 sign out is no deletion, and leaves open who takes over the TV's earlier choice`() {
+        keptPlayback.noteAccounts(listOf("parent", "child"), "parent")
+        runBlocking { store.setActive("parent") }
+        runBlocking { withTimeout(5_000) { container.signOut("parent").join() } }
+        // A server that keeps no settings: nothing of the choice is used up.
+        assertTrue(keptPlayback.toNote())
+    }
+
+    @Test
+    fun `16_C13 sign out forgets what the TV keeps of the account`() {
+        keptPlayback.keepKnown("parent", PlaybackChoices(countdown = 9))
+        runBlocking { store.setActive("parent") }
+        assertEquals(PlaybackChoices(countdown = 9), keptPlayback.known("parent"))
+        runBlocking { withTimeout(5_000) { container.signOut("parent").join() } }
+        assertEquals(PlaybackChoices(), keptPlayback.known("parent"))
+    }
+
     private fun waitFor(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000
         while (!done()) {
