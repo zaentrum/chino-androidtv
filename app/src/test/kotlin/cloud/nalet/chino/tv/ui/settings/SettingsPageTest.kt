@@ -1,5 +1,9 @@
 package cloud.nalet.chino.tv.ui.settings
 
+import cloud.nalet.chino.tv.data.AppSettings
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.core.DataStore
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -113,14 +117,13 @@ class SettingsPageTest {
     private var serverOpened = 0
     private var privacyOpened = 0
 
-    /** The TV's own settings start as a new install's. */
+    /** The TV's own settings start as a new install's: nothing kept. The
+     *  store is one for the whole run, so what a test chose is cleared. */
     @Before
     fun fresh() = runBlocking<Unit> {
-        SettingsStore(ctx).run {
-            setAutoSkipIntro(true)
-            setAutoPlayNext(true)
-            setCountdownSec(3)
-        }
+        val ds = SettingsStore::class.java.getDeclaredField("ds").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (ds.get(SettingsStore(ctx)) as DataStore<Preferences>).edit { it.clear() }
     }
 
     private val account = Account("viewer", "Robin Hale", "robin@example.com", "a", "r", Long.MAX_VALUE, 0)
@@ -261,6 +264,47 @@ class SettingsPageTest {
         show()
         assertTrue(!exists("Auto-skip credits") && !exists("Auto-skip intros & recaps"))
         compose.onNode(hasContentDescription(COUNTDOWN)).assert(hasText("3 s"))
+        // Before the TV's settings are read, too.
+        assertEquals(3, AppSettings().countdownSec)
+    }
+
+    @Test
+    fun `16_C35 a held OK presses a switch once`() {
+        var presses = 0
+        compose.setContent {
+            ChinoTvTheme {
+                Remote()
+                SwitchRow(label = "a switch", value = false, onChange = { presses++ })
+            }
+        }
+        compose.waitForIdle()
+        focus(switch("a switch"))
+        compose.onRoot().performKeyInput {
+            keyDown(Key.DirectionCenter)
+            advanceEventTime(2_000)
+            keyUp(Key.DirectionCenter)
+        }
+        compose.waitForIdle()
+        assertEquals(1, presses)
+    }
+
+    @Test
+    fun `16_C11 the report dialog keeps the focus in all four directions`() {
+        show()
+        openReport()
+        fun on(choice: String) =
+            compose.onNode(isFocused() and hasAnyDescendant(hasText(choice))).assertExists()
+        on("playback won't start")
+        for (key in listOf(Key.DirectionUp, Key.DirectionLeft, Key.DirectionRight)) {
+            press(key)
+            on("playback won't start")
+        }
+        repeat(5) { press(Key.DirectionDown) }
+        on("something else")
+        for (key in listOf(Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight)) {
+            press(key)
+            on("something else")
+        }
     }
 
     @Test

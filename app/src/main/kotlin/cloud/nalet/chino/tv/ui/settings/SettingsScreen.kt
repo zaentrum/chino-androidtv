@@ -1,5 +1,7 @@
 package cloud.nalet.chino.tv.ui.settings
 
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.focusGroup
 import cloud.nalet.chino.tv.data.HomeRow
 import cloud.nalet.chino.tv.data.PlaybackField
 import cloud.nalet.chino.tv.data.api.LoadFailure
@@ -432,6 +434,7 @@ private val REPORT_CATEGORIES = listOf(
  * what can be wrong, first row focused; OK on one sends it, BACK closes. A
  * report that couldn't be sent says why over the rows, which stay.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun ReportProblemDialog(
     state: BugReportState,
@@ -451,6 +454,10 @@ private fun ReportProblemDialog(
         // inside it, as in every menu (ChoiceMenu).
         Column(
             modifier = Modifier
+                // The focus stays on the rows until BACK closes the dialog,
+                // as in every menu (ChoiceMenu).
+                .focusProperties { exit = { FocusRequester.Cancel } }
+                .focusGroup()
                 .width(440.dp)
                 .background(ChinoSurface)
                 .border(1.dp, ChinoBorder, RectangleShape)
