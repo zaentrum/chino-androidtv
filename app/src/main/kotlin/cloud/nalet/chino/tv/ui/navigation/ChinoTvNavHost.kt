@@ -246,6 +246,17 @@ fun ChinoTvNavHost(container: AppContainer) {
             // Whether the server fills lists by kind and the account's choice,
             // as this TV knows them: on settings' and the watchlist's first
             // frame, wherever the start lands.
+            // Who is on the TV as it starts, also with nobody active: the
+            // accounts that may take over its earlier playback choice.
+            if (configured) {
+                try {
+                    container.holdPlaybackSettings()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Unit
+                }
+            }
             if (configured && accts.activeAccount != null) {
                 try {
                     container.holdListsByKind()
@@ -363,6 +374,15 @@ fun ChinoTvNavHost(container: AppContainer) {
         }
         activityLifecycleOwner.lifecycle.addObserver(observer)
         onDispose { activityLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Back in front: the settings may have been changed on another device.
+    // Not on who's watching or sign-in, where no account's settings apply.
+    if (bootState.serverConfigured) {
+        OnReturnToFront {
+            val at = navController.currentDestination?.route
+            if (at != null && at != Routes.PICKER && at != Routes.AUTH) container.refreshPlaybackSettings()
+        }
     }
 
     val start = startDestination(bootState.serverConfigured, snapshot)

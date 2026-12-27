@@ -23,7 +23,9 @@ import cloud.nalet.chino.tv.data.auth.TokenManager
 import cloud.nalet.chino.tv.data.auth.TokenStore
 import cloud.nalet.chino.tv.ui.person.acceptLanguage
 import cloud.nalet.chino.tv.ui.person.deviceLanguageTags
+import cloud.nalet.chino.tv.ui.player.deviceLanguage
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /**
@@ -211,6 +213,8 @@ class AppContainer internal constructor(
      *  cleared by Change server: what the TV keeps of its settings goes with
      *  it. Builds no API client where nothing has asked for one yet. */
     fun forgetAccount(accountId: String) {
+        keptPlayback.forget(accountId)
+        if (playbackSettingsLazy.isInitialized()) playbackSettings.forget(accountId)
         if (accountSettingsLazy.isInitialized()) accountSettings.forget(accountId)
         else lastKnownChoices.forget(accountId)
         // The reports kept for it.
@@ -295,6 +299,8 @@ class AppContainer internal constructor(
             keep = { serverConfigStore.saveWatchlistKinds(baseUrl, it) },
             keptHomeRows = serverConfigStore.homeRowsBlocking(baseUrl),
             keepHomeRows = { serverConfigStore.saveHomeRows(baseUrl, it) },
+            keptPlayback = serverConfigStore.playbackSettingsBlocking(baseUrl),
+            keepPlayback = { serverConfigStore.savePlaybackSettings(baseUrl, it) },
             probeViewings = { chinoApi.askForViewingMonths() },
         ) { chinoApi.serverConfig().features }
     }
@@ -322,6 +328,7 @@ class AppContainer internal constructor(
      *  watchlist have both at their first frame. Fire-and-forget; a failure
      *  leaves them to ask again as they open. */
     fun warmListsByKind() {
+        refreshPlaybackSettings()
         appScope.launch {
             runCatching { listsByKind.ask(fresh = false) }
         }
@@ -406,8 +413,58 @@ class AppContainer internal constructor(
         )
     }
 
-    /** Per-device playback ergonomics (binge auto-skip, auto-play, countdown). */
+    /** This TV's own playback settings: what applies on a server that keeps
+     *  none of them with the account. */
     val settings: SettingsStore by lazy { SettingsStore(appCtx) }
+
+    /** What the TV keeps of the playback settings, by account. */
+    private val keptPlayback: KeptPlayback by lazy {
+        KeptPlayback(appCtx.getSharedPreferences("playback_settings", Context.MODE_PRIVATE))
+    }
+
+    private val playbackSettingsLazy = lazy {
+        PlaybackSettings(
+            api = chinoApi,
+            kept = keptPlayback,
+            device = settings.kept,
+            scope = appScope,
+            offered = { serverFeatures.playbackSettings() },
+            offeredNow = serverFeatures.playbackSettingsNow,
+            accounts = {
+                val now = accountStore.snapshotBlocking()
+                now.accounts.map { it.id } to now.activeAccount?.id
+            },
+            activeAccounts = accountStore.activeAccountId,
+            serverSubtitles = { subtitleLanguages.get() },
+            tvLanguage = { deviceLanguage(appCtx.resources.configuration.locales[0]) },
+        ).also { playback ->
+            // Signed in, or another account chosen: its playback settings
+            // are read, and what waits for it is sent. Not for the one
+            // active as this is built: at a start that may be behind who's
+            // watching.
+            appScope.launch {
+                accountStore.activeAccountId.distinctUntilChanged().drop(1).collect { playback.refresh() }
+            }
+        }
+    }
+
+    /** Audio, subtitles, auto-skip intros, auto-play next and the countdown,
+     *  kept with the account where the server keeps them (change 16.C34). */
+    val playbackSettings: PlaybackSettings by playbackSettingsLazy
+
+    /** Reads the active account's playback settings again: after a start,
+     *  back in front, home opened. Off the main thread, fire-and-forget. */
+    fun refreshPlaybackSettings() {
+        appScope.launch { runCatching { playbackSettings.refresh() } }
+    }
+
+    /** The app started: who is on the TV is noted for the choice made before
+     *  (section 16.4.9), and the server's word as last heard is held, so the
+     *  first play and settings go by the account's values. Blocking. */
+    fun holdPlaybackSettings() {
+        serverFeatures.playbackSettingsNow
+        playbackSettings.noteAccounts()
+    }
 
     /** Process-wide telemetry funnel — auto-attaches device/app/session/network context.
      *  It reaches chinoApi only once a server is connected. Before Add-Server
