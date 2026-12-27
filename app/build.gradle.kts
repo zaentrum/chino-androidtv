@@ -7,7 +7,7 @@ plugins {
 }
 
 // --- CI build inputs (all optional; defaults preserve local/dev behaviour) ---
-// versionCode: CI sets VERSION_CODE=$CI_PIPELINE_IID so every Play upload climbs.
+// versionCode: the release workflow sets VERSION_CODE, one above the last Play has.
 val ciVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
 // Release signing: CI decodes a base64 upload keystore to SIGNING_KEYSTORE_FILE.
 // Absent locally -> release stays unsigned (fine for dev; Play needs the key).

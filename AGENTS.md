@@ -25,9 +25,11 @@ It needs JDK 17 and an Android SDK with platform 35, found through
 id and no product flavor; the debug app id ends in `.debug`, so it installs
 beside a release. A release (`:app:bundleRelease`) is signed only when
 `SIGNING_KEYSTORE_FILE`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS` and
-`SIGNING_KEY_PASSWORD` are set: the workflow's `release` job builds the signed
-AAB where the keystore is held as a repository secret, and only once the job
-`build` (the tests) has passed.
+`SIGNING_KEY_PASSWORD` are set; without them it stays
+unsigned. The workflow `play-internal.yml`, started by hand on
+main and approved by its reviewer, builds one with the next version code and
+puts it on Google Play's internal testing track (`tools/play_internal.py`, the
+same file in both apps: a release keeps the other app's bundle on the track).
 
 ## Test
 
@@ -87,7 +89,7 @@ run the app against.
 - The screenshots show the focus style, the player's menus and controls, and
   the error pages; other screens are checked through their semantics, or not
   at all.
-- The signed release AAB: only where the keystore secret is held.
+- The signed release AAB: only in `play-internal.yml`.
 
 ## Before a pull request
 
