@@ -18,16 +18,14 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,7 +36,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -71,44 +68,35 @@ import cloud.nalet.chino.tv.ui.theme.partBottom
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.tv.material3.Text
 import androidx.tv.material3.Icon
-import androidx.compose.foundation.clickable
+import cloud.nalet.chino.tv.BuildConfig
+import cloud.nalet.chino.tv.ui.theme.Toast
+import com.composables.icons.lucide.Bug
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import cloud.nalet.chino.tv.ui.theme.ChinoText
-import cloud.nalet.chino.tv.ui.theme.ChoiceMenu
-import cloud.nalet.chino.tv.ui.theme.ChoiceRow
 import cloud.nalet.chino.tv.ui.theme.scrim
-import com.composables.icons.lucide.ChevronDown
 import com.composables.icons.lucide.Lucide
-import androidx.compose.foundation.ScrollState
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.key
-import cloud.nalet.chino.tv.ui.theme.FocusAlong
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onSwitchAccount: (() -> Unit)? = null,
-    /** Opens the Profile + watch-history surface (web/mobile parity). Null
-     *  hides the row. */
+    /** Opens the account page (change 16.C13): the row of who is signed in,
+     *  the account group's first. Null hides the row. */
     onProfile: (() -> Unit)? = null,
-    /** Opens the watch history's page of its own (change 16.C29): a row of
-     *  the account group beside the account row. Null hides the row. */
+    /** Opens the watch history's page of its own (change 16.C29): the
+     *  account group's second row. Null hides the row. */
     onHistory: (() -> Unit)? = null,
-    /** Opens Delete Account (the signed-in account and what the server keeps
-     *  of it, asked first). Null hides the button. */
-    onDeleteAccount: (() -> Unit)? = null,
     /** Opens the prefilled Add-Server flow (clears accounts + restarts on
-     *  connect to a different server). Null hides the row. */
+     *  connect to a different server). Null hides the server group. */
     onChangeServer: (() -> Unit)? = null,
-    /** Current connected-server host, shown as the row subtitle. */
+    /** The connected server's address, the value of **Connected to**. */
     serverHost: String? = null,
+    /** Opens the privacy policy's screen (section 16.4.6). */
+    onPrivacy: () -> Unit = {},
+    /** The app's version, under about. */
+    version: String = BuildConfig.VERSION_NAME,
     onHomeNav: () -> Unit = {},
     onMoviesNav: () -> Unit = {},
     onSeriesNav: () -> Unit = {},
@@ -142,8 +130,8 @@ fun SettingsScreen(
         subtitleLanguageChoices(serverLanguages, s.preferredSubLang, tvLanguage)
     }
     val audioChoices = remember(s.preferredAudioLang, tvLanguage) { audioLanguageChoices(s.preferredAudioLang, tvLanguage) }
-    // The language menu open, if one is.
-    var languageMenu by remember { mutableStateOf<LanguageMenuFor?>(null) }
+    // The select's list open, if one is.
+    var openList by remember { mutableStateOf<ListFor?>(null) }
     // Opened from the rail, the focus stays on the rail's Settings; back
     // from what a button opened - your account, delete account, change
     // server - it is on that button. Never the rail's Home.
@@ -154,27 +142,17 @@ fun SettingsScreen(
     // last, DOWN from the last on the page; the rail's RIGHT onto the first.
     val back = rememberReturnFocus()
     val keys = listOfNotNull(
-        "intro", "credits", "next", "fewer", "more",
-        "kinds".takeIf { listsByKind.shown != null },
-        *(if (homeRows.hidden != null) HomeRow.entries.map { homeRowKey(it) } else emptyList()).toTypedArray(),
-        "audio", "subtitles",
         "profile".takeIf { onProfile != null },
         "history".takeIf { onHistory != null },
-        "switch".takeIf { onSwitchAccount != null },
-        "delete".takeIf { onDeleteAccount != null },
+        "audio", "subtitles", "intro", "next", "countdown",
+        "kinds".takeIf { listsByKind.shown != null },
+        *(if (homeRows.hidden != null) HomeRow.entries.map { homeRowKey(it) } else emptyList()).toTypedArray(),
         "server".takeIf { onChangeServer != null },
         "report".takeIf { reportsTaken },
+        "privacy",
     )
     val order = remember(keys) { ReadingOrder(keys, back::requester, start = railFocus) }
-    // Under the last section, the group addons: what ends the page, brought
-    // into view by that section's controls.
     val scroll = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    val pageEnd = remember(scroll, scope) { PageEnd(scroll, scope) }
-    val lastKey = keys.last()
-    fun endsPage(vararg sectionKeys: String) = lastKey in sectionKeys
-    fun endAlong(vararg sectionKeys: String): FocusAlong? = pageEnd.bottom.takeIf { endsPage(*sectionKeys) }
-    fun endKeys(vararg sectionKeys: String): Modifier = if (endsPage(*sectionKeys)) pageEnd.onDown else Modifier
     LaunchedEffect(Unit) {
         if (!focusHomeGroup && !back.restore()) requestSoon(railFocus)
     }
@@ -185,14 +163,15 @@ fun SettingsScreen(
         }
     }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onHomeGroupFocused() } }
-    // A menu or the report dialog that closes - a pick, BACK, close - takes
+    // A list or the report dialog that closes - a pick, BACK, close - takes
     // its focused row with it: the focus goes back to the row or the button
     // that opened it, never to the first item on the screen (the rail's
     // Home, where the next OK would leave Settings).
-    val audioRow = order["audio"]
-    val subtitleRow = order["subtitles"]
+    val audioSelect = order["audio"]
+    val subtitleSelect = order["subtitles"]
+    val countdownSelect = order["countdown"]
     var opener by remember { mutableStateOf<FocusRequester?>(null) }
-    val overlayOpen = languageMenu != null || showReportPanel
+    val overlayOpen = openList != null || showReportPanel
     // The page's top, its "settings" heading, comes back into view with the
     // focus on its first control: back UP from the sections below, and UP
     // there.
@@ -203,6 +182,15 @@ fun SettingsScreen(
             opener = null
         }
     }
+    var toast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(bugReport) {
+        (bugReport as? BugReportState.Filed)?.let {
+            toast = reportSentText(it.id, it.duplicate)
+            showReportPanel = false
+            viewModel.resetBugReport()
+        }
+    }
+    val firstGroupAccount = onProfile != null || onHistory != null
     // Integrated into the same shell as the rest of the app — rail (Settings
     // active) + top bar — instead of a standalone full-screen page.
     ChinoPage {
@@ -245,53 +233,73 @@ fun SettingsScreen(
                 fontWeight = FontWeight.Bold,
                 color = ChinoFg,
             )
-            Section(
-                title = "binge watching",
-                subtitle = "Skip recurring parts back-to-back without leaving the player. " +
-                    "A short countdown gives you a chance to cancel before each skip fires.",
-            ) {
-                // The page's first control: its top along with it, and the
-                // section's text.
-                CompositionLocalProvider(LocalFocusAlong provides (pageTop and LocalFocusAlong.current)) {
-                    ToggleRow(
-                        label = "Auto-skip intros & recaps",
-                        help = "Skips the title sequence and any \"Previously on…\" recap at the top of an episode.",
-                        value = s.autoSkipIntro,
-                        onChange = viewModel::setAutoSkipIntro,
-                        modifier = Modifier.inReadingOrder(order, "intro"),
-                    )
+            // The page's first control brings the page's top along with it.
+            val withPageTop = pageTop and LocalFocusAlong.current
+            val plain = LocalFocusAlong.current
+            if (firstGroupAccount) {
+                CompositionLocalProvider(LocalFocusAlong provides withPageTop) {
+                    Section(title = "account") {
+                        if (onProfile != null) {
+                            AccountRow(
+                                account = activeAccount,
+                                onOpen = { back.opens("profile"); onProfile() },
+                                modifier = Modifier.inReadingOrder(order, "profile"),
+                            )
+                        }
+                        if (onHistory != null) {
+                            LinkRow(
+                                label = "watch history",
+                                onOpen = { back.opens("history"); onHistory() },
+                                modifier = Modifier.inReadingOrder(order, "history"),
+                            )
+                        }
+                    }
                 }
-                ToggleRow(
-                    label = "Auto-skip credits",
-                    help = "Skips the closing credits at the end of an episode.",
-                    value = s.autoSkipCredits,
-                    onChange = viewModel::setAutoSkipCredits,
-                    modifier = Modifier.inReadingOrder(order, "credits"),
+            }
+            CompositionLocalProvider(LocalFocusAlong provides if (firstGroupAccount) plain else withPageTop) {
+                Section(title = "language") {
+                    SelectSetting(
+                        label = "Audio",
+                        value = settingName(audioChoices, s.preferredAudioLang),
+                        onOpen = { opener = audioSelect; openList = ListFor.Audio },
+                        modifier = Modifier.inReadingOrder(order, "audio"),
+                    )
+                    refused?.takeIf { it.field == PlaybackField.Audio }?.let { SaveFailedBanner(it.failure) }
+                    SelectSetting(
+                        label = "Subtitles",
+                        value = settingName(subtitleChoices, s.preferredSubLang),
+                        onOpen = { opener = subtitleSelect; openList = ListFor.Subtitles },
+                        modifier = Modifier.inReadingOrder(order, "subtitles"),
+                    )
+                    refused?.takeIf { it.field == PlaybackField.Subtitles }?.let { SaveFailedBanner(it.failure) }
+                }
+            }
+            Section(title = "binge watching") {
+                SwitchRow(
+                    label = "Auto-skip intros",
+                    value = s.autoSkipIntro,
+                    onChange = viewModel::setAutoSkipIntro,
+                    modifier = Modifier.inReadingOrder(order, "intro"),
                 )
-                ToggleRow(
+                SwitchRow(
                     label = "Auto-play next episode",
-                    help = "Starts the next episode automatically when credits roll.",
                     value = s.autoPlayNext,
                     onChange = viewModel::setAutoPlayNext,
                     modifier = Modifier.inReadingOrder(order, "next"),
                 )
-                StepperRow(
-                    label = "Countdown before auto-skip",
-                    help = "Seconds the countdown stays on screen before the player skips.",
-                    value = s.countdownSec,
-                    suffix = "s",
-                    min = 1,
-                    max = 15,
-                    onChange = viewModel::setCountdownSec,
-                    fewer = Modifier.inReadingOrder(order, "fewer"),
-                    more = Modifier.inReadingOrder(order, "more"),
+                SelectSetting(
+                    label = COUNTDOWN,
+                    value = secondsText(s.countdownSec),
+                    onOpen = { opener = countdownSelect; openList = ListFor.Countdown },
+                    modifier = Modifier.inReadingOrder(order, "countdown"),
+                    width = 160.dp,
                 )
                 refused
                     ?.takeIf { it.field != PlaybackField.Audio && it.field != PlaybackField.Subtitles }
                     ?.let { SaveFailedBanner(it.failure) }
             }
-            // After binge watching, only where the server keeps the setting
-            // and fills a list by kind, and the account's choice is known.
+            // Only where the server keeps the setting and fills a list by
+            // kind, and the account's choice is known.
             if (listsByKind.shown != null) {
                 ListsByKindGroup(
                     setting = listsByKind,
@@ -299,7 +307,7 @@ fun SettingsScreen(
                     modifier = Modifier.inReadingOrder(order, "kinds"),
                 )
             }
-            // After the watchlist group: a switch for each row of home.
+            // A switch for each row of home.
             if (homeRows.hidden != null) {
                 HomeRowsGroup(
                     setting = homeRows,
@@ -307,102 +315,9 @@ fun SettingsScreen(
                     modifierOf = { row -> Modifier.inReadingOrder(order, homeRowKey(row)) },
                 )
             }
-            Section(
-                title = "audio",
-                // The same text in every app (docs/chino, playback: the audio
-                // setting).
-                subtitle = "Titles play with audio in the language you pick here, where they have it. " +
-                    "With Original, each title plays in the language it was made in. " +
-                    "A choice in the player applies only to what's playing now.",
-            ) {
-                LanguageSettingRow(
-                    choices = audioChoices,
-                    value = s.preferredAudioLang,
-                    onOpen = { opener = audioRow; languageMenu = LanguageMenuFor.Audio },
-                    modifier = Modifier.inReadingOrder(order, "audio"),
-                )
-                refused?.takeIf { it.field == PlaybackField.Audio }?.let { SaveFailedBanner(it.failure) }
-            }
-            Section(
-                title = "subtitles",
-                // The same text in every app (docs/chino, subtitles).
-                subtitle = "Subtitles in the language you pick here come on when a title's audio is in another " +
-                    "language. Otherwise, only the foreign-language parts get subtitles, where a title has them. " +
-                    "A choice in the player applies only to what's playing now.",
-                along = endAlong("subtitles"),
-                modifier = endKeys("subtitles"),
-            ) {
-                LanguageSettingRow(
-                    choices = subtitleChoices,
-                    value = s.preferredSubLang,
-                    onOpen = { opener = subtitleRow; languageMenu = LanguageMenuFor.Subtitles },
-                    modifier = Modifier.inReadingOrder(order, "subtitles"),
-                )
-                refused?.takeIf { it.field == PlaybackField.Subtitles }?.let { SaveFailedBanner(it.failure) }
-            }
-            if (onSwitchAccount != null || onProfile != null || onHistory != null || onDeleteAccount != null) {
-                Section(
-                    title = "account",
-                    // "account", the word for who is watching (docs/chino words).
-                    subtitle = "See your account and its watch history, sign in to another " +
-                        "account or add one, or delete your account.",
-                    along = endAlong("profile", "history", "switch", "delete"),
-                    modifier = endKeys("profile", "history", "switch", "delete"),
-                ) {
-                    SettingButtons {
-                        // Profile first (mirrors chino-mobile's Settings Account
-                        // ordering): identity + watch history.
-                        if (onProfile != null) {
-                            ChinoButton(
-                                onClick = { back.opens("profile"); onProfile() },
-                                modifier = Modifier.inReadingOrder(order, "profile"),
-                            ) {
-                                Text("see your account")
-                            }
-                        }
-                        // The watch history, a page of its own beside the account.
-                        if (onHistory != null) {
-                            ChinoButton(
-                                onClick = { back.opens("history"); onHistory() },
-                                modifier = Modifier.inReadingOrder(order, "history"),
-                            ) {
-                                Text("watch history")
-                            }
-                        }
-                        if (onSwitchAccount != null) {
-                            ChinoButton(
-                                onClick = { back.opens("switch"); onSwitchAccount() },
-                                modifier = Modifier.inReadingOrder(order, "switch"),
-                            ) {
-                                Text("switch account")
-                            }
-                        }
-                        // Last in the row: a screen of its own asks before
-                        // anything is deleted.
-                        if (onDeleteAccount != null) {
-                            ChinoButton(
-                                onClick = { back.opens("delete"); onDeleteAccount() },
-                                modifier = Modifier.inReadingOrder(order, "delete"),
-                            ) {
-                                Text("delete account")
-                            }
-                        }
-                    }
-                }
-            }
-            // Change-server entry — re-opens Add-Server prefilled with the
-            // current server. Connecting to a DIFFERENT server clears the
-            // existing accounts (their tokens are for the old issuer) and
-            // restarts the process, then routes back to sign-in. Mirrors
-            // chino-mobile's Settings "Change server" row.
             if (onChangeServer != null) {
-                Section(
-                    title = "server",
-                    subtitle = serverHost?.let { "Connected to $it." }
-                        ?: "Connect to a different Chino server.",
-                    along = endAlong("server"),
-                    modifier = endKeys("server"),
-                ) {
+                Section(title = "server") {
+                    ValueRow(name = "Connected to", value = serverHost.orEmpty())
                     SettingButtons {
                         ChinoButton(
                             onClick = { back.opens("server"); onChangeServer() },
@@ -413,55 +328,60 @@ fun SettingsScreen(
                     }
                 }
             }
-            // Manual bug-report entry — DPAD-only, so no free text: OK opens
-            // a canned-category picker (panel overlay below) and one more OK
-            // files the report through BugReporter.reportManual. Mirrors
-            // chino-mobile's Settings "Report a bug" dialog minus the
-            // keyboard.
-            // Only where the server takes reports: the line promises them a
-            // recipient (features.feedback in /api/config).
-            if (reportsTaken) Section(
-                title = "feedback",
-                subtitle = "Tell the people who run this server. The app's and the device's details go with your report.",
-                along = endAlong("report"),
-                modifier = endKeys("report"),
-            ) {
+            // Only where the server takes reports (features.feedback in
+            // /api/config). DPAD-only, so no free text: OK opens the list of
+            // what can be wrong, and one more OK sends the report.
+            if (reportsTaken) Section(title = "feedback") {
                 SettingButtons {
                     ChinoButton(
                         onClick = {
-                            // Reset BEFORE showing so a stale Filed/Failed body
-                            // from the previous report doesn't flash.
                             viewModel.resetBugReport()
                             opener = order["report"]
                             showReportPanel = true
                         },
                         modifier = Modifier.inReadingOrder(order, "report"),
                     ) {
-                        Text("report a problem")
+                        Icon(imageVector = Lucide.Bug, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(REPORT_A_BUG)
                     }
                 }
             }
-            // Last, where about follows once the TV has one (19.10): what the
-            // server's addons add, while the person's list names any.
-            AddonsGroup(modifier = Modifier.partBottom(pageEnd.bottom))
+            // What the server's addons add, while the person's list names any.
+            AddonsGroup()
+            Section(title = "about") {
+                ValueRow(name = "Version", value = version)
+                LinkRow(
+                    label = PRIVACY_POLICY,
+                    onOpen = { back.opens("privacy"); onPrivacy() },
+                    modifier = Modifier.inReadingOrder(order, "privacy"),
+                )
+            }
                 }
                 }
             }
         }
-        when (languageMenu) {
-            LanguageMenuFor.Audio -> LanguageMenu(
-                header = "audio language",
+        when (openList) {
+            ListFor.Audio -> SelectList(
+                header = "audio",
                 choices = audioChoices,
                 value = s.preferredAudioLang,
-                onPick = { code -> viewModel.setPreferredAudioLang(code); languageMenu = null },
-                onDismiss = { languageMenu = null },
+                onPick = { code -> viewModel.setPreferredAudioLang(code); openList = null },
+                onDismiss = { openList = null },
             )
-            LanguageMenuFor.Subtitles -> LanguageMenu(
-                header = "subtitle language",
+            ListFor.Subtitles -> SelectList(
+                header = "subtitles",
                 choices = subtitleChoices,
                 value = s.preferredSubLang,
-                onPick = { code -> viewModel.setPreferredSubLang(code); languageMenu = null },
-                onDismiss = { languageMenu = null },
+                onPick = { code -> viewModel.setPreferredSubLang(code); openList = null },
+                onDismiss = { openList = null },
+            )
+            ListFor.Countdown -> SelectList(
+                header = COUNTDOWN.lowercase(),
+                choices = COUNTDOWN_CHOICES,
+                value = s.countdownSec.toString(),
+                onPick = { code -> viewModel.setCountdownSec(code.toInt()); openList = null },
+                onDismiss = { openList = null },
             )
             null -> Unit
         }
@@ -472,32 +392,45 @@ fun SettingsScreen(
                 onDismiss = { showReportPanel = false },
             )
         }
+        toast?.let { Toast(text = it, modifier = Modifier.align(Alignment.BottomCenter)) { toast = null } }
     }
 }
 
-/** What a filed report says under its number: where it went. */
+/** What the player's stop page says under a filed report's number. */
 internal const val REPORT_SENT = "Sent to the people who run this server."
 
-/** Canned bug-report categories — DPAD-only, so the manual path offers a
- *  pick-one list instead of free text (no on-screen-IME round-trip in this
- *  iteration). The category doubles as the ticket title; "Something else"
- *  exists so nothing is unreportable. */
+private const val REPORT_A_BUG = "report a bug"
+
+/** Where a report goes, above the choices, read before OK sends anything. */
+internal const val REPORT_GOES_TO = "Goes to: the people who run this server"
+
+internal const val PRIVACY_POLICY = "Privacy policy"
+
+internal const val COUNTDOWN = "Countdown before skip or next episode"
+
+internal fun secondsText(seconds: Int): String = "$seconds s"
+
+private val COUNTDOWN_CHOICES = (1..15).map { LanguageChoice(it.toString(), secondsText(it)) }
+
+/** The toast after a report went (figure 16.23). */
+internal fun reportSentText(id: Long, duplicate: Boolean): String =
+    if (duplicate) "Already reported as #$id, your details added" else "Report sent as #$id"
+
+/** What can be wrong: DPAD-only, so a list to pick from instead of free text.
+ *  The one picked is the report's title. */
 private val REPORT_CATEGORIES = listOf(
-    "Playback won't start",
-    "Video stutters or freezes",
-    "Audio out of sync",
-    "Subtitles wrong or missing",
-    "App is slow",
-    "Something else",
+    "playback won't start",
+    "video stutters or freezes",
+    "audio out of sync",
+    "subtitles wrong or missing",
+    "the app is slow",
+    "something else",
 )
 
 /**
- * Manual bug-report picker — full-screen scrim + #161B22 card, the player
- * MenuPopover idiom (focusable rows, CENTER/ENTER selects, BACK closes, first
- * row auto-focuses). Selecting a category files the report through
- * SettingsViewModel.fileBugReport: success swaps the card body for
- * "Filed bug #id" / "Added to existing bug #id" (server deduplicated),
- * failure shows a plain-language line above the rows so the user can retry.
+ * The report dialog on a TV (section 16.4.5): where the report goes, then
+ * what can be wrong, first row focused; OK on one sends it, BACK closes. A
+ * report that couldn't be sent says why over the rows, which stay.
  */
 @Composable
 private fun ReportProblemDialog(
@@ -507,13 +440,7 @@ private fun ReportProblemDialog(
 ) {
     BackHandler { onDismiss() }
     val firstRow = remember { FocusRequester() }
-    val closeRow = remember { FocusRequester() }
-    val filed = state as? BugReportState.Filed
-    // First category row grabs focus on open; the Close row takes over once
-    // the report is filed (the category rows it replaced are gone).
-    LaunchedEffect(filed != null) {
-        runCatching { (if (filed != null) closeRow else firstRow).requestFocus() }
-    }
+    LaunchedEffect(Unit) { runCatching { firstRow.requestFocus() } }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -530,55 +457,42 @@ private fun ReportProblemDialog(
                 .padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (filed != null) {
-                Text(
-                    text = if (filed.duplicate) "Added to existing bug #${filed.id}"
-                    else "Filed bug #${filed.id}",
-                    color = ChinoFg,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                )
-                Text(
-                    text = REPORT_SENT,
-                    color = ChinoMuted,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                )
+            Text(
+                text = REPORT_A_BUG,
+                style = MaterialTheme.typography.titleSmall,
+                color = ChinoMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Text(
+                text = REPORT_GOES_TO,
+                color = ChinoFg,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            val failed = state as? BugReportState.Failed
+            val why = failed?.failure?.let { causeSentence(it) }
+            Text(
+                text = when {
+                    failed != null -> listOfNotNull(failed.message, why).joinToString(" ")
+                    state is BugReportState.Sending -> "Sending the report…"
+                    else -> "What's going wrong? Pick the closest match."
+                },
+                color = if (failed != null) ChinoError else ChinoMuted,
+                fontSize = 13.sp,
+                modifier = Modifier
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 4.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            REPORT_CATEGORIES.forEachIndexed { idx, category ->
                 ReportDialogRow(
-                    label = "Close",
-                    focusRequester = closeRow,
-                    onClick = onDismiss,
+                    label = category,
+                    focusRequester = firstRow.takeIf { idx == 0 },
+                    // Swallow repeat presses while a submit is in flight.
+                    onClick = { if (state !is BugReportState.Sending) onPick(category) },
                 )
-            } else {
-                Text(
-                    text = "report a problem",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ChinoMuted,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
-                )
-                Text(
-                    text = when (state) {
-                        // Manual reports DO surface failures (auto reports
-                        // never do) — inline, with the rows kept for a retry.
-                        is BugReportState.Failed -> state.message
-                        is BugReportState.Sending -> "Sending the report…"
-                        else -> "What's going wrong? Pick the closest match."
-                    },
-                    color = if (state is BugReportState.Failed) ChinoError else ChinoMuted,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 4.dp),
-                )
-                REPORT_CATEGORIES.forEachIndexed { idx, category ->
-                    ReportDialogRow(
-                        label = category,
-                        focusRequester = firstRow.takeIf { idx == 0 },
-                        // Swallow repeat presses while a submit is in flight.
-                        onClick = { if (state !is BugReportState.Sending) onPick(category) },
-                    )
-                }
             }
         }
     }
@@ -594,6 +508,10 @@ private fun ReportDialogRow(
     onClick: () -> Unit,
 ) {
     val focus = rememberItemFocus()
+    // OK sends on its release: sent, the dialog closes and the focus goes
+    // back to the button that opened it, which would take a release left
+    // over for a press of its own and open the dialog again.
+    var down by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             // Set in from the panel's sides by more than a focused row grows
@@ -604,11 +522,16 @@ private fun ReportDialogRow(
             .focusStyle(focus, FocusKind.Row, surface = Color.Transparent)
             .focusable()
             .onKeyEvent { e ->
-                if (e.type == KeyEventType.KeyDown &&
-                    (e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                        e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER)) {
-                    onClick(); true
-                } else false
+                val ok = e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                    e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                if (!ok) return@onKeyEvent false
+                if (e.type == KeyEventType.KeyDown) {
+                    if (e.nativeKeyEvent.repeatCount == 0) down = true
+                } else if (e.type == KeyEventType.KeyUp && down) {
+                    down = false
+                    onClick()
+                }
+                true
             }
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -618,98 +541,8 @@ private fun ReportDialogRow(
     }
 }
 
-/** Which language setting's menu is open. */
-private enum class LanguageMenuFor { Audio, Subtitles }
-
-/**
- * A language setting: a row in the focus style with the language set ("off",
- * "Original", "German"), which opens its menu of one choice ([LanguageMenu]),
- * as the languages can be many - every language, where the server names none.
- */
-@Composable
-internal fun LanguageSettingRow(
-    choices: List<LanguageChoice>,
-    value: String,
-    onOpen: () -> Unit,
-    focus: cloud.nalet.chino.tv.ui.theme.ItemFocus = rememberItemFocus(),
-    /** Takes the focus back when the row's menu closes. */
-    focusRequester: FocusRequester? = null,
-    /** Before its focus target: its place in the page's reading order. */
-    modifier: Modifier = Modifier,
-) {
-    val name = settingName(choices, value)
-    Row(
-        modifier = modifier
-            // Set in from the section's sides by more than a focused row
-            // grows (1 % each side), its text where the other rows' is.
-            .padding(horizontal = 8.dp)
-            .fillMaxWidth()
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .focusStyle(focus, FocusKind.Row, surface = Color.Transparent)
-            .semantics(mergeDescendants = true) {}
-            .focusable()
-            .onKeyEvent { e ->
-                val ok = e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
-                    e.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER
-                if (ok && e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) {
-                    onOpen(); true
-                } else ok
-            }
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 8.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        // Its name and its value fg-2 at rest, fg on focus.
-        Text(
-            text = "Language",
-            color = ChinoFocus.title(ChinoText, focus.focused),
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f),
-        )
-        Text(text = name, color = ChinoFocus.title(ChinoText, focus.focused))
-        Icon(
-            imageVector = Lucide.ChevronDown,
-            contentDescription = null,
-            tint = ChinoFocus.text(ChinoMuted, focus.focused),
-            modifier = Modifier.size(18.dp),
-        )
-    }
-}
-
-/**
- * A language setting's menu of one choice (ChoiceMenu, the player's menus'
- * look): [choices] by name, the one set picked and focused first; OK picks
- * and closes, BACK closes.
- */
-@Composable
-internal fun LanguageMenu(
-    header: String,
-    choices: List<LanguageChoice>,
-    value: String,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    BackHandler { onDismiss() }
-    val picked = chosenLanguage(choices, value)?.code ?: choices.first().code
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
-    Box(
-        modifier = Modifier.fillMaxSize().scrim(),
-        contentAlignment = Alignment.Center,
-    ) {
-        ChoiceMenu(header = header, minWidth = 360.dp, maxHeight = 440.dp) {
-            choices.forEach { choice ->
-                ChoiceRow(
-                    label = choice.name,
-                    selected = choice.code == picked,
-                    focusRequester = focusRequester.takeIf { choice.code == picked },
-                    onClick = { onPick(choice.code) },
-                )
-            }
-        }
-    }
-}
+/** Which select's list is open. */
+private enum class ListFor { Audio, Subtitles, Countdown }
 
 /** A section's buttons, in a row: at the left edge every control of a
  *  section has, the row's padding, and 12 dp between a focused one's grown
@@ -723,17 +556,14 @@ internal fun SettingButtons(content: @Composable androidx.compose.foundation.lay
     )
 }
 
-/** A setting: its [title], its controls, and [subtitle], the text that
- *  explains them, under them - none where each control has its own line.
- *  A focused control brings that text into view along with itself where
- *  both fit - "Connected to …" under change server, the page's last line,
- *  never cut at the screen's bottom. [along] is more its controls bring
- *  along: the page's end, for the page's last section ([PageEnd]). */
+/**
+ * A group of settings: its name as the heading, its rows under it, no card
+ * round them and no text explaining them (change 16.C36). A focused control
+ * brings the rest of its group into view where both fit.
+ */
 @Composable
 internal fun Section(
     title: String,
-    subtitle: String?,
-    along: FocusAlong? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -741,7 +571,7 @@ internal fun Section(
     val outer = LocalFocusAlong.current
     Column(
         modifier = modifier.fillMaxWidth(0.7f).partBottom(bottom),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = title,
@@ -751,57 +581,23 @@ internal fun Section(
         )
         // Not clipped: a focused row grows past the section's edge.
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(vertical = 8.dp),
-        ) { CompositionLocalProvider(LocalFocusAlong provides (outer and bottom and along)) { content() } }
-        // What the setting does, under it: read after the choice it explains.
-        if (subtitle != null) {
-            Text(
-                text = subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) { CompositionLocalProvider(LocalFocusAlong provides (outer and bottom)) { content() } }
     }
 }
-
-/**
- * What ends Settings, under its last controls: the group **addons**, which
- * holds nothing to press, so the focus never reaches it. The last section's
- * controls bring it into view along with themselves where both fit
- * ([bottom], placed on the group); DOWN on them, where nothing below takes
- * the focus, scrolls the page to its end ([onDown], on that section), so a
- * group taller than that room is seen whole too. [scroll] is the page's.
- */
-@Stable
-internal class PageEnd(private val scroll: ScrollState, private val scope: CoroutineScope) {
-    val bottom = PartBottom()
-
-    val onDown: Modifier = Modifier.onKeyEvent { e ->
-        if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) {
-            scope.launch { scroll.animateScrollTo(scroll.maxValue) }
-        }
-        // The focus goes where it would: nowhere below the last controls.
-        false
-    }
-}
-
-/** The line under Separate movies and shows (section 16.4.7). */
-internal const val LISTS_BY_KIND_HINT = "Every list shows its movies in one row and its shows in another. " +
-    "Your choice goes with your account, to every device you sign in on."
 
 /** What a save of Separate movies and shows that failed says, before the
  *  cause's sentence. */
 internal const val LISTS_BY_KIND_SAVE_FAILED = "Couldn't save the setting."
 
 /**
- * The watchlist group (section 16.4.7): Separate movies and shows, its line
- * under it, the account's choice on its switch. While it is read or saved the
- * switch is busy: it shows the choice and takes no press. A save that failed
- * puts the switch back and says so in the error banner under it, by the
- * cause's sentence, until the switch is used again (section 16.8).
- * [modifier] is the switch's.
+ * The watchlist group (section 16.4.7): Separate movies and shows, the
+ * account's choice on its switch. While it is read or saved the switch is
+ * busy: it shows the choice and takes no press. A save that failed puts the
+ * switch back and says so in the error banner under it, by the cause's
+ * sentence, until the switch is used again (section 16.8). [modifier] is the
+ * switch's.
  */
 @Composable
 internal fun ListsByKindGroup(
@@ -810,10 +606,9 @@ internal fun ListsByKindGroup(
     modifier: Modifier = Modifier,
 ) {
     val shown = setting.shown ?: return
-    Section(title = "watchlist", subtitle = null) {
-        ToggleRow(
+    Section(title = "watchlist") {
+        SwitchRow(
             label = "Separate movies and shows",
-            help = LISTS_BY_KIND_HINT,
             value = shown,
             busy = setting.busy,
             onChange = onChange,
@@ -823,16 +618,13 @@ internal fun ListsByKindGroup(
     }
 }
 
-/** The one line under the home group's heading (section 16.4.8). */
-internal const val HOME_GROUP_LINE = "Choose which rows home shows. Your choice goes with your account, to every device you sign in on."
-
 internal fun homeRowKey(row: HomeRow): String = "home:" + row.id
 
 /**
- * The home group (change 16.C28): a switch for each row of home, named as the
- * row is, its line under it, all on at first. Busy while read or saved, a
- * failed save said under the group as the watchlist group says it.
- * [modifierOf] gives each switch's own modifier.
+ * The home rows group (change 16.C28): a switch for each row of home, named
+ * as the row is, all on at first. Busy while read or saved, a failed save
+ * said under the group as the watchlist group says it. [modifierOf] gives
+ * each switch's own modifier.
  */
 @Composable
 internal fun HomeRowsGroup(
@@ -841,11 +633,10 @@ internal fun HomeRowsGroup(
     modifierOf: (HomeRow) -> Modifier = { Modifier },
 ) {
     if (setting.hidden == null) return
-    Section(title = "home", subtitle = HOME_GROUP_LINE) {
+    Section(title = "home rows") {
         HomeRow.entries.forEach { row ->
-            ToggleRow(
+            SwitchRow(
                 label = row.label,
-                help = null,
                 value = setting.shown(row),
                 busy = setting.busy,
                 onChange = { onChange(row, it) },
@@ -870,106 +661,4 @@ private fun SaveFailedBanner(failure: LoadFailure) {
             .semantics { liveRegion = LiveRegionMode.Polite }
             .padding(horizontal = 14.dp, vertical = 10.dp),
     )
-}
-
-@Composable
-private fun ToggleRow(
-    label: String,
-    help: String?,
-    value: Boolean,
-    onChange: (Boolean) -> Unit,
-    /** On its on/off button. */
-    modifier: Modifier = Modifier,
-    /** Its choice is being read or saved: it shows it, and a press does
-     *  nothing. */
-    busy: Boolean = false,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = label, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-            if (help != null) Text(
-                text = help,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        // A two-state pill: ON/OFF. Inactive uses surface tint, active uses
-        // primary fill so the chip clearly reads as enabled; a filled one keeps
-        // its fill on focus.
-        // Never disabled while busy: a disabled button would drop the focus.
-        ChinoButton(
-            onClick = { if (!busy) onChange(!value) },
-            modifier = modifier,
-            container = if (value) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-            content = if (value) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            filled = value,
-        ) {
-            Text(text = if (value) "on" else "off", fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
-private fun StepperRow(
-    label: String,
-    help: String,
-    value: Int,
-    suffix: String,
-    min: Int,
-    max: Int,
-    onChange: (Int) -> Unit,
-    /** On its − and its + buttons. */
-    fewer: Modifier = Modifier,
-    more: Modifier = Modifier,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = label, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Medium)
-            Text(
-                text = help,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            // Room for a focused button's grown ring beside the value.
-            horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap),
-        ) {
-            ChinoButton(onClick = { if (value > min) onChange(value - 1) }, modifier = fewer) { Text("−") }
-            Box(
-                modifier = Modifier
-                    .width(72.dp)
-                    .clip(RectangleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        shape = RectangleShape,
-                    )
-                    .padding(vertical = 8.dp),
-            ) {
-                Text(
-                    text = "$value$suffix",
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
-            ChinoButton(onClick = { if (value < max) onChange(value + 1) }, modifier = more) { Text("+") }
-        }
-    }
 }

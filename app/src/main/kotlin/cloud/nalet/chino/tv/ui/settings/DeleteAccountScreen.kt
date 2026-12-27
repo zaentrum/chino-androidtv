@@ -52,7 +52,7 @@ private val WHAT_GOES = listOf(
 )
 
 /**
- * Delete Account, reached from Settings → Account. A screen of its own —
+ * Delete Account, reached from the account page. A screen of its own —
  * nothing else on it to land on — that says what goes, names the account
  * and the server, and asks: focus starts on Cancel, and the account is
  * deleted only from the separate Delete Account button to its right. BACK

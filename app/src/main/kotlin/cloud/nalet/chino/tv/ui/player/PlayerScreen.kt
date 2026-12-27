@@ -803,8 +803,6 @@ private fun ExoPlayback(
                     pendingSkip = PendingSkip.SkipRecap(key, active.endMs, cd)
                 active.kind.equals("credits", ignoreCase = true) && settings.autoPlayNext && onPlayNext != null ->
                     pendingSkip = PendingSkip.PlayNext(key, cd)
-                active.kind.equals("credits", ignoreCase = true) && settings.autoSkipCredits ->
-                    pendingSkip = PendingSkip.SkipCredits(key, active.endMs, cd)
             }
         }
     }
@@ -835,10 +833,6 @@ private fun ExoPlayback(
             is PendingSkip.SkipRecap -> {
                 player.seekTo(initial.endMs)
                 viewModel.reportTelemetry("auto_skip_recap")
-            }
-            is PendingSkip.SkipCredits -> {
-                player.seekTo(initial.endMs)
-                viewModel.reportTelemetry("auto_skip_credits")
             }
             is PendingSkip.PlayNext -> {
                 val next = if (mayAutoAdvance()) viewModel.resolveNextUp() else null
@@ -1678,10 +1672,6 @@ sealed class PendingSkip {
         override val kind = "recap"
         override fun withSecLeft(n: Int) = copy(secLeft = n)
     }
-    data class SkipCredits(override val key: String, val endMs: Long, override val secLeft: Int) : PendingSkip() {
-        override val kind = "credits"
-        override fun withSecLeft(n: Int) = copy(secLeft = n)
-    }
     data class PlayNext(override val key: String, override val secLeft: Int) : PendingSkip() {
         override val kind = "next"
         override fun withSecLeft(n: Int) = copy(secLeft = n)
@@ -1701,7 +1691,6 @@ private fun SkipCountdownPill(prompt: PendingSkip) {
     val message = when (prompt) {
         is PendingSkip.SkipIntro -> "Skipping intro in ${prompt.secLeft}s"
         is PendingSkip.SkipRecap -> "Skipping recap in ${prompt.secLeft}s"
-        is PendingSkip.SkipCredits -> "Skipping credits in ${prompt.secLeft}s"
         is PendingSkip.PlayNext -> "Up next in ${prompt.secLeft}s"
         is PendingSkip.PreviewNext -> "Next episode ▶ in ${prompt.secLeft}s"
     }

@@ -60,8 +60,8 @@ import cloud.nalet.chino.tv.ui.player.subtitleMenu
 import cloud.nalet.chino.tv.ui.player.PlayerStopScreen
 import cloud.nalet.chino.tv.ui.player.StopCause
 import cloud.nalet.chino.tv.ui.settings.BugReportState
-import cloud.nalet.chino.tv.ui.settings.LanguageMenu
-import cloud.nalet.chino.tv.ui.settings.LanguageSettingRow
+import cloud.nalet.chino.tv.ui.settings.SelectList
+import cloud.nalet.chino.tv.ui.settings.SelectSetting
 import cloud.nalet.chino.tv.ui.settings.Section
 import cloud.nalet.chino.tv.ui.settings.audioLanguageChoices
 import cloud.nalet.chino.tv.ui.settings.subtitleLanguageChoices
@@ -221,15 +221,15 @@ class FocusScreenshotTest {
     @Test fun navAtRest() = shot("focus_nav_rest") { Nav(focus = null) }
     @Test fun navFocused() = shot("focus_nav_focused", focus = 1) { Nav(focus = it) }
 
-    // Settings' audio language: a row with the language set, focused, the
-    // text under it; and the subtitle language's menu of one choice, the
+    // Settings' audio select with the language set, focused; and the
+    // subtitle select's list, the
     // server's languages by the player's names, German picked.
     @Test fun languageSettingFocused() =
-        shot("settings_language_focused", focusLabel = "Language") { Languages() }
+        shot("settings_language_focused", focusLabel = "Audio") { Languages() }
     @Test fun languageMenu() = shot("settings_language_menu") {
         Box(Modifier.width(1152.dp).height(600.dp)) {
-            LanguageMenu(
-                header = "subtitle language",
+            SelectList(
+                header = "subtitles",
                 choices = subtitleLanguageChoices(listOf("en", "de", "zh-Hans", "zh-Hant"), "de"),
                 value = "de",
                 onPick = {},
@@ -436,17 +436,12 @@ class FocusScreenshotTest {
 
     @Composable
     private fun Languages() {
-        // As Settings lays it out: the section in the column beside the rail
-        // (1280 dp less the rail's 80 and the shell's gutter, 2 × 16), on
+        // As Settings lays it out: the group in the column beside the rail
+        // (1280 dp less the rail's 80 and the shell's gutter, 2 x 16), on
         // the canvas, its heading as Settings has it, Original chosen.
         Box(Modifier.width(1168.dp)) {
-            Section(
-                title = "audio",
-                subtitle = "Titles play with audio in the language you pick here, where they have it. " +
-                    "With Original, each title plays in the language it was made in. " +
-                    "A choice in the player applies only to what's playing now.",
-            ) {
-                LanguageSettingRow(choices = audioLanguageChoices("orig"), value = "orig", onOpen = {})
+            Section(title = "language") {
+                SelectSetting(label = "Audio", value = "Original", onOpen = {})
             }
         }
     }

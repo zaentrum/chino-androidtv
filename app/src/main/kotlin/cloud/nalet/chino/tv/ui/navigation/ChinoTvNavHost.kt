@@ -82,6 +82,7 @@ object Routes {
     /** Settings → Account → Delete Account: asks, then deletes the signed-in
      *  account on the server and signs it out here. */
     const val DELETE_ACCOUNT = "delete_account"
+    const val PRIVACY = "privacy"
     const val PROFILE = "profile"
     /** The watch history on a page of its own, from settings' account group. */
     const val HISTORY = "history"
@@ -684,24 +685,17 @@ fun ChinoTvNavHost(container: AppContainer) {
                     viewModel = vm,
                     focusHomeGroup = settingsAtHome,
                     onHomeGroupFocused = { settingsAtHome = false },
-                    onSwitchAccount = {
-                        navController.navigate(Routes.PICKER) {
-                            popUpTo(Routes.LIBRARY) { inclusive = false }
-                        }
-                    },
-                    // Profile + watch-history (web/mobile parity) — reached from
-                    // the Account section. launchSingleTop so re-pressing the row
-                    // doesn't stack copies.
+                    // The account page and the watch history, from the account
+                    // group. launchSingleTop so re-pressing a row doesn't
+                    // stack copies.
                     onProfile = { navController.navigate(Routes.PROFILE) { launchSingleTop = true } },
                     onHistory = { navController.navigate(Routes.HISTORY) { launchSingleTop = true } },
-                    onDeleteAccount = if (activeAccount != null) {
-                        { navController.navigate(Routes.DELETE_ACCOUNT) { launchSingleTop = true } }
-                    } else null,
                     onChangeServer = { navController.navigate(Routes.SERVER_CHANGE) },
                     serverHost = container.serverConfig.baseUrl
                         .substringAfter("://")
                         .substringBefore("/")
                         .takeIf { it.isNotBlank() },
+                    onPrivacy = { navController.navigate(Routes.PRIVACY) { launchSingleTop = true } },
                     onHomeNav = { navController.navigate(Routes.LIBRARY) { popUpTo(Routes.LIBRARY) { inclusive = true } } },
                     onMoviesNav = { navController.navigate(Routes.MOVIES) },
                     onSeriesNav = { navController.navigate(Routes.SERIES) },
@@ -740,8 +734,11 @@ fun ChinoTvNavHost(container: AppContainer) {
                     },
                     noticesBell = noticesBell,
                     activeAccount = activeAccount,
+                    onSignOut = { activeAccount?.id?.let { container.signOut(it) } },
+                    onDeleteAccount = { navController.navigate(Routes.DELETE_ACCOUNT) { launchSingleTop = true } },
                 )
             }
+            screen(Routes.PRIVACY) { cloud.nalet.chino.tv.ui.settings.PrivacyScreen() }
             screen(Routes.HISTORY) {
                 val vm: cloud.nalet.chino.tv.ui.history.HistoryViewModel =
                     viewModel(factory = cloud.nalet.chino.tv.ui.history.HistoryViewModel.factory(container))
@@ -906,7 +903,7 @@ private fun NavGraphBuilder.screen(
 ) = composable(route = route, arguments = arguments) { entry -> ShellScreen { content(entry) } }
 
 /**
- * Delete Account, from Settings → Account, with [model]'s view model. Deleted and
+ * Delete Account, from the account page, with [model]'s view model. Deleted and
  * signed out: back to the start, the back stack gone with the account — who's
  * watching when others are signed in on this TV, else sign-in — with the toast
  * "Account deleted" ([deletedHere]), as for an account the server deleted.

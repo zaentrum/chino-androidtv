@@ -1,5 +1,7 @@
 package cloud.nalet.chino.tv.ui.settings
 
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
@@ -8,7 +10,6 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -52,7 +53,6 @@ import retrofit2.HttpException
 import retrofit2.Response
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
-import kotlin.math.abs
 
 /**
  * The watchlist group of settings (section 16.4.7 of the specification):
@@ -253,21 +253,17 @@ class SettingsWatchlistTest {
 
     private fun bounds(node: SemanticsNodeInteraction) = node.fetchSemanticsNode().boundsInRoot
 
-    /** Separate movies and shows' switch: of the page's on/off buttons, the
-     *  one on its line. */
-    private fun kindsSwitch(): SemanticsNodeInteraction {
-        val line = bounds(compose.onNodeWithText("Separate movies and shows")).center.y
-        val labels = listOf("on", "off")
-        val buttons = compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
-            .filter { node -> textOf(node) in labels }
-        val nearest = buttons.minBy { abs(it.boundsInRoot.center.y - line) }
-        return compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the switch") { it.id == nearest.id })
+    /** Separate movies and shows' switch: its line. */
+    private fun kindsSwitch(): SemanticsNodeInteraction =
+        compose.onNode(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Switch) and hasText("Separate movies and shows"))
+
+    /** A switch's state as the tests read it: "on" or "off". */
+    private fun stateOf(node: SemanticsNode): String = when (node.config[SemanticsProperties.ToggleableState]) {
+        androidx.compose.ui.state.ToggleableState.On -> "on"
+        else -> "off"
     }
 
-    private fun textOf(node: SemanticsNode): String? =
-        node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)?.joinToString("") { it.text }
-
-    private fun switchLabel() = textOf(kindsSwitch().fetchSemanticsNode())
+    private fun switchLabel() = stateOf(kindsSwitch().fetchSemanticsNode())
 
     private fun press(node: SemanticsNodeInteraction) {
         node.performSemanticsAction(SemanticsActions.OnClick)
@@ -286,15 +282,15 @@ class SettingsWatchlistTest {
     }
 
     @Test
-    fun `16_C25 the group comes after binge watching, the account's choice on its switch and its line under it`() {
+    fun `16_C25 the group comes after binge watching, the account's choice on its switch, no line under it`() {
         show()
         assertTrue(exists("watchlist"))
-        assertTrue(exists(LISTS_BY_KIND_HINT))
+        assertTrue(!exists("Every list shows", substring = true))
         assertEquals("on", switchLabel())
         val binge = bounds(compose.onNodeWithText("binge watching")).top
         val group = bounds(compose.onNodeWithText("watchlist")).top
-        val audio = bounds(compose.onNodeWithText("audio")).top
-        assertTrue("binge watching $binge, watchlist $group, audio $audio", binge < group && group < audio)
+        val language = bounds(compose.onNodeWithText("language")).top
+        assertTrue("language $language, binge watching $binge, watchlist $group", language < binge && binge < group)
     }
 
     @Test
@@ -432,7 +428,6 @@ class SettingsWatchlistTest {
         assertEquals(ListsByKindSetting(shown = true, reading = true), firstState)
         // Nothing has answered since: what is drawn is that first state.
         assertTrue(exists("Separate movies and shows"))
-        assertTrue(exists(LISTS_BY_KIND_HINT))
         assertEquals("on", switchLabel())
         assertTrue(viewModel.listsByKind.value.busy)
         press(kindsSwitch())

@@ -10,7 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import cloud.nalet.chino.tv.data.api.QualityRung
-import cloud.nalet.chino.tv.ui.settings.LanguageMenu
+import cloud.nalet.chino.tv.ui.settings.SelectList
 import cloud.nalet.chino.tv.ui.settings.subtitleLanguageChoices
 import cloud.nalet.chino.tv.ui.theme.CHOICE_MENU_MAX_WIDTH
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
@@ -93,8 +93,8 @@ class MenuWidthTest {
     @Test
     fun `Settings' language menu holds its longest name whole`() {
         show {
-            LanguageMenu(
-                header = "subtitle language",
+            SelectList(
+                header = "subtitles",
                 choices = subtitleLanguageChoices(listOf("en", "zh-Hant-TW", "es-419"), "zh-Hant-TW"),
                 value = "zh-Hant-TW",
                 onPick = {},

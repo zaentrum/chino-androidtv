@@ -43,10 +43,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Settings with the remote, down to its last control and back: a focused
- * control brings the text under it into view along with itself - change
- * server its "Connected to media.test.", the page's last line, whole and a
- * gutter clear of the screen's bottom edge, never cut at it - and the focus
+ * Settings with the remote, down to its last control and back: the last row
+ * comes into view whole, a gutter clear of the screen's bottom edge, never
+ * cut at it, and the focus
  * back on the first control scrolls the page back to its top, its
  * "settings" heading shown; UP there shows it too. In the TV's dp: 960 ×
  * 540, 2 px each; the shell's gutter 12 dp at the bottom.
@@ -84,9 +83,7 @@ class SettingsScrollTest {
                 ShellScreen {
                     SettingsScreen(
                         viewModel = viewModel,
-                        onSwitchAccount = {},
                         onProfile = {},
-                        onDeleteAccount = {},
                         onChangeServer = {},
                         serverHost = "media.test",
                         onZapNav = {},
@@ -117,8 +114,8 @@ class SettingsScrollTest {
 
     private val clearBottom = 540f - 12f
 
-    /** The page's first control: the first setting's on/off button. */
-    private fun firstControl() = compose.onAllNodes((hasText("on") or hasText("off")) and hasClickAction())[0]
+    /** The page's first control here: the row of who is signed in. */
+    private fun firstControl() = compose.onNode(hasText("account", substring = true) and hasClickAction())
 
     /** Onto the page's first control. */
     private fun toFirstControl() {
@@ -136,26 +133,25 @@ class SettingsScrollTest {
     }
 
     @Test
-    fun `change server brings the page's last line into view whole, a gutter clear of the bottom edge`() {
+    fun `the page's last row comes into view whole, a gutter clear of the bottom edge`() {
         show(takesReports = false)
         toFirstControl()
-        downTo("change server")
-        val (top, bottom) = place("Connected to media.test.")
-        assertTrue("the last line at $top..$bottom dp", top >= 0f && bottom <= clearBottom + 0.5f)
+        downTo("Privacy policy")
+        val (top, bottom) = place("Privacy policy")
+        assertTrue("the last row at $top..$bottom dp", top >= 0f && bottom <= clearBottom + 0.5f)
         assertTrue("scrolled down to it", scrolled() > 0f)
     }
 
     @Test
-    fun `with feedback after it, change server still shows its own line whole, and the last control its own`() {
+    fun `16_C36 no line explains a setting or a group`() {
         show(takesReports = true)
-        toFirstControl()
-        downTo("change server")
-        val (_, bottom) = place("Connected to media.test.")
-        assertTrue("its line ends at $bottom dp", bottom <= clearBottom + 0.5f)
-        press(Key.DirectionDown)
-        compose.onNode(isFocused()).assert(hasText("report a problem"))
-        val (_, last) = place("Tell the people who run this server. The app's and the device's details go with your report.")
-        assertTrue("the last line ends at $last dp", last <= clearBottom + 0.5f)
+        listOf(
+            "Skip recurring parts", "Skips the", "Starts the next episode", "Seconds the countdown",
+            "Titles play with audio", "Subtitles in the language", "See your account", "Tell the people",
+            "Connected to media.test.",
+        ).forEach {
+            assertEquals(it, 0, compose.onAllNodes(hasText(it, substring = true)).fetchSemanticsNodes().size)
+        }
     }
 
     @Test
@@ -163,7 +159,7 @@ class SettingsScrollTest {
         show(takesReports = true)
         toFirstControl()
         assertEquals(0f, scrolled())
-        downTo("report a problem")
+        downTo("Privacy policy")
         assertTrue("scrolled down", scrolled() > 0f)
         // UP, back to the first control.
         val first = firstControl().fetchSemanticsNode().id

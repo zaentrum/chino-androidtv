@@ -28,14 +28,23 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** Lifecycle of the manual "Report a problem" submit — drives the inline
+internal const val REPORT_NOT_SENT = "Couldn't send the report."
+
+internal const val REPORTING_OFF =
+    "Bug reporting is switched off on this server, so this report can't be sent."
+
+/** Lifecycle of the manual "report a bug" submit — drives the inline
  *  panel body: category rows (Idle/Failed), a sending line, or the filed-
  *  ticket confirmation with the server-side ticket id. */
 sealed interface BugReportState {
     data object Idle : BugReportState
     data object Sending : BugReportState
     data class Filed(val id: Long, val duplicate: Boolean) : BugReportState
-    data class Failed(val message: String) : BugReportState
+    data class Failed(
+        val message: String,
+        /** Why, where a sentence by cause follows [message]. */
+        val failure: LoadFailure? = null,
+    ) : BugReportState
 }
 
 /**
@@ -309,9 +318,9 @@ class SettingsViewModel(
     /**
      * Files a canned-category manual report through BugReporter.reportManual
      * (errors PROPAGATE there, unlike auto reports) and maps the outcome onto
-     * [bugReport]: Filed carries the ticket id + duplicate flag, Failed a
-     * plain-language line (429 rate limit / 503 reporting unconfigured /
-     * anything else → connection wording). No free text on TV — the category
+     * [bugReport]: Filed carries the ticket id + duplicate flag, Failed what
+     * to say: a server that has stopped taking reports (503), else that it
+     * couldn't be sent and the cause. No free text on TV - the category
      * doubles as the ticket title.
      */
     fun fileBugReport(category: String) {
@@ -327,13 +336,8 @@ class SettingsViewModel(
                 )
                 BugReportState.Filed(id = resp.id, duplicate = resp.duplicate)
             } catch (e: Exception) {
-                BugReportState.Failed(
-                    when ((e as? retrofit2.HttpException)?.code()) {
-                        429 -> "Too many reports right now — try again in a few minutes."
-                        503 -> "Bug reporting isn't set up on this server."
-                        else -> "Couldn't send the report. Check your connection and try again."
-                    },
-                )
+                if ((e as? retrofit2.HttpException)?.code() == 503) BugReportState.Failed(REPORTING_OFF)
+                else BugReportState.Failed(REPORT_NOT_SENT, loadFailureOf(e))
             }
         }
     }
@@ -345,10 +349,6 @@ class SettingsViewModel(
     fun setAutoSkipIntro(v: Boolean) {
         telemetry.event("setting_change", extra = mapOf("key" to "autoSkipIntro", "value" to v.toString()))
         keep(PlaybackChoices(skipIntro = v)) { store.setAutoSkipIntro(v) }
-    }
-    fun setAutoSkipCredits(v: Boolean) {
-        telemetry.event("setting_change", extra = mapOf("key" to "autoSkipCredits", "value" to v.toString()))
-        viewModelScope.launch { store.setAutoSkipCredits(v) }
     }
     fun setAutoPlayNext(v: Boolean) {
         telemetry.event("setting_change", extra = mapOf("key" to "autoPlayNext", "value" to v.toString()))

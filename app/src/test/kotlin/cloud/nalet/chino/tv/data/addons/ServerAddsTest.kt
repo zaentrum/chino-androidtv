@@ -17,7 +17,6 @@ class ServerAddsTest {
     @Test
     fun theGroupsWordsAreTheChapters() {
         assertEquals("addons", ADDONS)
-        assertEquals("What the people who run this server added to the app.", ADDONS_SENTENCE)
         assertEquals(listOf("search", "a title's page", "pages"), Adds.entries.map { it.words })
     }
 
@@ -75,7 +74,7 @@ class ServerAddsTest {
 
     @Test
     fun whatAnAddonAddsIsSaidInOneLine() {
-        assertEquals("search · a title's page · pages", addsText(listOf(Adds.Search, Adds.TitlePage, Adds.Pages)))
+        assertEquals("search, a title's page, pages", addsText(listOf(Adds.Search, Adds.TitlePage, Adds.Pages)))
         assertEquals("pages", addsText(listOf(Adds.Pages)))
         assertEquals("", addsText(emptyList()))
     }

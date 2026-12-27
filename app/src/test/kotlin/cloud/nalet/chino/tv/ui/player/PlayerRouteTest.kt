@@ -110,8 +110,8 @@ class PlayerRouteTest {
             player.seekTo(6_050_000)
         }
         compose.mainClock.autoAdvance = false
-        screen.waitFor("the countdown") { shown("Up next in 5s") }
-        compose.mainClock.advanceTimeBy(4_600)
+        screen.waitFor("the countdown") { shown("Up next in 3s") }
+        compose.mainClock.advanceTimeBy(2_600)
         assertTrue(shown("Up next in 1s"))
     }
 
@@ -125,8 +125,8 @@ class PlayerRouteTest {
         val player = screen.player()
         compose.runOnIdle { player.seekTo(3_050_000) }
         compose.mainClock.autoAdvance = false
-        screen.waitFor("the countdown") { shown("Skipping intro in 5s") }
-        compose.mainClock.advanceTimeBy(4_600)
+        screen.waitFor("the countdown") { shown("Skipping intro in 3s") }
+        compose.mainClock.advanceTimeBy(2_600)
         assertTrue(shown("Skipping intro in 1s"))
         return player
     }
@@ -140,6 +140,31 @@ class PlayerRouteTest {
         screen.waitFor("the player gone") { !screen.playerIsUp }
         screen.waitFor("the place saved") { screen.saved.isNotEmpty() }
         assertEquals(3_050, screen.saved.last())
+    }
+
+    @Test
+    fun `16_C4 the credits are never skipped by themselves`() {
+        val own = cloud.nalet.chino.tv.data.SettingsStore(compose.activity)
+        // Without up next taking their place: the setting the app no longer
+        // has is kept as it was, on, and ignored.
+        kotlinx.coroutines.runBlocking { own.setAutoPlayNext(false) }
+        try {
+            screen.segments = listOf(Segment(kind = "credits", startMs = 6_000_000, endMs = 7_100_000))
+            open()
+            val player = screen.player()
+            compose.runOnIdle { player.seekTo(6_050_000) }
+            compose.mainClock.autoAdvance = false
+            repeat(20) {
+                compose.mainClock.advanceTimeBy(500)
+                Thread.sleep(20)
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                assertEquals(0, compose.onAllNodesWithText("Skipping", substring = true).fetchSemanticsNodes().size)
+            }
+            compose.mainClock.autoAdvance = true
+            assertEquals(6_050_000L, compose.runOnIdle { player.currentPosition })
+        } finally {
+            kotlinx.coroutines.runBlocking { own.setAutoPlayNext(true) }
+        }
     }
 
     @Test

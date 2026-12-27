@@ -230,10 +230,8 @@ class HistoryScreen16C29Test {
                 ShellScreen {
                     SettingsScreen(
                         viewModel = settingsVm,
-                        onSwitchAccount = {},
                         onProfile = {},
                         onHistory = if (withRow) ({ historyOpened++ }) else null,
-                        onDeleteAccount = {},
                         onZapNav = {},
                     )
                 }
@@ -243,14 +241,13 @@ class HistoryScreen16C29Test {
     }
 
     @Test
-    fun `16C29 settings' account group has watch history beside the account row, and OK opens it`() {
+    fun `16C29 settings' account group has watch history under the account row, and OK opens it`() {
         showSettings(withRow = true)
-        compose.onNode(hasText("see your account") and hasClickAction()).assertExists()
+        val account = compose.onNode(hasText("account", substring = true) and hasClickAction())
         compose.onNode(hasText("watch history") and hasClickAction()).assertExists()
-        // Right of the account row, before switch account.
-        compose.onNode(hasText("see your account") and hasClickAction()).performSemanticsAction(SemanticsActions.RequestFocus)
+        account.performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
-        press(Key.DirectionRight)
+        press(Key.DirectionDown)
         compose.onNode(hasText("watch history") and hasClickAction()).assertIsFocused()
         press(Key.DirectionCenter)
         assertEquals(1, historyOpened)

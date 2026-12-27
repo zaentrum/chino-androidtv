@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.ui.settings
 
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -56,14 +57,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Settings' group **addons** on a TV (19.10, figure 19.21, 19.12, 19.13):
- * last on the page, after feedback, there while the person's list names a
- * contribution - each addon by its name, what it adds under it in the app's
- * words. It holds nothing to press: the focus passes it by, and the page's
- * last controls bring it into view along with themselves, DOWN on them the
- * page's end where it is taller than that room. It follows the list as it
- * is read again. In the TV's dp: 960 × 540, 2 px each; the shell's gutter
- * 12 dp at the bottom.
+ * Settings' group **addons** on a TV (19.10): before about, there while the
+ * person's list names a contribution - each addon by its name and, as its
+ * value, what it adds, in the app's words. It holds nothing to press: the
+ * focus passes it by. It follows the list as it is read again. In the TV's
+ * dp: 960 x 540, 2 px each; the shell's gutter 12 dp at the bottom.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w960dp-h540dp-xhdpi")
@@ -108,9 +106,7 @@ class SettingsAddonsTest {
                     ShellScreen {
                         SettingsScreen(
                             viewModel = viewModel,
-                            onSwitchAccount = if (account) ({}) else null,
                             onProfile = if (account) ({}) else null,
-                            onDeleteAccount = if (account) ({}) else null,
                             onChangeServer = if (changeServer) ({}) else null,
                             serverHost = "media.test",
                             onZapNav = {},
@@ -140,7 +136,7 @@ class SettingsAddonsTest {
 
     private val clearBottom = 540f - 12f
 
-    private fun firstControl() = compose.onAllNodes((hasText("on") or hasText("off")) and hasClickAction())[0]
+    private fun firstControl() = compose.onNode(hasContentDescription("Audio"))
 
     private fun downTo(label: String) {
         firstControl().performSemanticsAction(SemanticsActions.RequestFocus)
@@ -149,18 +145,6 @@ class SettingsAddonsTest {
         while (compose.onAllNodes(isFocused() and hasText(label)).fetchSemanticsNodes().isEmpty()) {
             press(Key.DirectionDown)
             assertTrue("never came down to $label", ++downs < 20)
-        }
-    }
-
-    /** DOWN from the first control until the focus is in the section [title],
-     *  on whichever of its controls it comes to. */
-    private fun downIntoSection(title: String) {
-        firstControl().performSemanticsAction(SemanticsActions.RequestFocus)
-        compose.waitForIdle()
-        var downs = 0
-        while (compose.onNode(isFocused()).fetchSemanticsNode().positionInRoot.y / 2f < place(title).first) {
-            press(Key.DirectionDown)
-            assertTrue("never came down into $title", ++downs < 20)
         }
     }
 
@@ -180,29 +164,29 @@ class SettingsAddonsTest {
     )
 
     @Test
-    fun theGroupIsLastWithItsSentenceAndEachAddonByItsNameWithWhatItAdds() {
+    fun theGroupIsBeforeAboutAndEachAddonByItsNameWithWhatItAdds() {
         show(ListedReads(sample))
         assertTrue(shows("addons"))
-        assertTrue(shows("What the people who run this server added to the app."))
+        assertTrue(!shows("What the people who run this server added to the app."))
         assertEquals(
             "each addon once, in the list's order, a row each",
-            listOf(listOf("Sample addon", "search · a title's page · pages"), listOf("requests", "pages")),
+            listOf(listOf("Sample addon", "search, a title's page, pages"), listOf("requests", "pages")),
             rows(),
         )
-        // After feedback, the page's last group.
-        downTo("report a problem")
-        val (_, feedbackEnd) = place("Tell the people who run this server. The app's and the device's details go with your report.")
+        // After feedback, before about.
+        downTo("Privacy policy")
+        val (_, feedbackEnd) = place("report a bug")
         val (top, _) = place("addons")
-        assertTrue("after feedback: $top dp below $feedbackEnd dp", top > feedbackEnd)
+        val (about, _) = place("about")
+        assertTrue("after feedback and before about: $feedbackEnd, $top, $about dp", top > feedbackEnd && about > top)
     }
 
     @Test
     fun theGroupHoldsNothingToPressAndTheFocusPassesItBy() {
         show(ListedReads(sample))
-        downTo("report a problem")
+        downTo("report a bug")
         press(Key.DirectionDown)
-        press(Key.DirectionDown)
-        compose.onNode(isFocused()).assert(hasText("report a problem"))
+        compose.onNode(isFocused()).assert(hasText("Privacy policy"))
         val group = compose.onAllNodes(hasText("Sample addon") or hasText("addons") or hasText("requests"))
             .fetchSemanticsNodes()
         assertTrue("nothing of it can be pressed or focused", group.none {
@@ -211,70 +195,12 @@ class SettingsAddonsTest {
     }
 
     @Test
-    fun theLastControlBringsTheGroupIntoViewWithItself() {
+    fun theLastRowBringsTheGroupsEndIntoViewWithItself() {
         show(ListedReads(sample))
-        downTo("report a problem")
-        val (_, bottom) = place("pages")
+        downTo("Privacy policy")
+        val (_, bottom) = place("requests")
         assertTrue("the group's last line at $bottom dp", bottom <= clearBottom + 0.5f)
         compose.onRoot().captureRoboImage("src/test/screenshots/settings_addons_group.png", roborazziOptions = options)
-    }
-
-    @Test
-    fun changeServerLastBringsTheGroupIntoViewWithItself() {
-        show(ListedReads(sample), takesReports = false)
-        downTo("change server")
-        val (_, bottom) = place("pages")
-        assertTrue("the group's last line at $bottom dp", bottom <= clearBottom + 0.5f)
-    }
-
-    @Test
-    fun theAccountsButtonsLastBringTheGroupIntoViewWithThemselves() {
-        show(ListedReads(sample), takesReports = false, changeServer = false)
-        downIntoSection("account")
-        val (_, bottom) = place("pages")
-        assertTrue("the group's last line at $bottom dp", bottom <= clearBottom + 0.5f)
-    }
-
-    @Test
-    fun theSubtitlesSettingLastBringsTheGroupIntoViewWithItself() {
-        show(ListedReads(sample), takesReports = false, changeServer = false, account = false)
-        downIntoSection("subtitles")
-        val (_, bottom) = place("pages")
-        assertTrue("the group's last line at $bottom dp", bottom <= clearBottom + 0.5f)
-    }
-
-    /** Only the last section ends the page: a control before it brings its
-     *  own section's end into view, the page scrolled no further. */
-    @Test
-    fun aControlBeforeTheLastSectionScrollsNoFurtherThanItsOwnEnd() {
-        show(ListedReads(sample))
-        downTo("change server")
-        val (_, own) = place("Connected to media.test.")
-        assertEquals("change server's own line ends the view", clearBottom, own, 1f)
-    }
-
-    /** And where the group is taller than the room, whose end DOWN on the
-     *  last control alone goes to. */
-    @Test
-    fun aControlBeforeTheLastSectionScrollsNoFurtherWhereTheGroupIsTallerThanTheRoom() {
-        val many = (1..9).map { c("addon-$it", "Addon $it", "find", Slot.SearchGroup) }
-        show(ListedReads(many))
-        downTo("change server")
-        val (_, own) = place("Connected to media.test.")
-        assertEquals("change server's own line ends the view", clearBottom, own, 1f)
-    }
-
-    @Test
-    fun aGroupTallerThanTheRoomIsSeenWholeByDownOnTheLastControl() {
-        val many = (1..9).map { c("addon-$it", "Addon $it", "find", Slot.SearchGroup) }
-        show(ListedReads(many))
-        downTo("report a problem")
-        val (_, before) = place("Addon 9")
-        assertTrue("not in view with the last control alone: $before dp", before > clearBottom)
-        press(Key.DirectionDown)
-        compose.onNode(isFocused()).assert(hasText("report a problem"))
-        val (_, after) = place("Addon 9")
-        assertTrue("the page's end in view: $after dp", after <= 540f + 0.5f)
     }
 
     @Test

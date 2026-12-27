@@ -84,9 +84,8 @@ class SettingsFocusTest {
                 ShellScreen {
                     SettingsScreen(
                         viewModel = viewModel,
-                        onSwitchAccount = {},
                         onProfile = {},
-                        onDeleteAccount = {},
+                        onHistory = {},
                         onChangeServer = {},
                         serverHost = "media.test",
                         onZapNav = { zapOpened++ },
@@ -115,9 +114,8 @@ class SettingsFocusTest {
         compose.waitForIdle()
     }
 
-    /** The audio language's row, then the subtitle language's. */
-    private fun languageRow(index: Int) =
-        compose.onAllNodes(hasText("Language", substring = true) and SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))[index]
+    /** The audio select, then the subtitle select. */
+    private fun languageRow(index: Int) = compose.onNode(hasContentDescription(listOf("Audio", "Subtitles")[index]))
 
     @Test
     fun `a language picked in the menu leaves the focus on its row`() {
@@ -127,7 +125,7 @@ class SettingsFocusTest {
         // The menu opens on the language set (Off); one down is the next.
         press(Key.DirectionDown)
         press(Key.DirectionCenter)
-        compose.onNode(hasText("subtitle language")).assertDoesNotExist()
+        compose.onNode(hasText("subtitles")).assertDoesNotExist()
         languageRow(1).assertIsFocused()
     }
 
@@ -136,9 +134,9 @@ class SettingsFocusTest {
         languageRow(0).performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
         press(Key.DirectionCenter)
-        compose.onNode(hasText("audio language")).assertExists()
+        compose.onNode(hasText("audio")).assertExists()
         back()
-        compose.onNode(hasText("audio language")).assertDoesNotExist()
+        compose.onNode(hasText("audio")).assertDoesNotExist()
         languageRow(0).assertIsFocused()
     }
 
@@ -157,9 +155,9 @@ class SettingsFocusTest {
         languageRow(1).performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
         press(Key.DirectionCenter)
-        compose.onNode(hasText("subtitle language")).assertExists()
+        compose.onNode(hasText("subtitles")).assertExists()
         remoteBack()
-        compose.onNode(hasText("subtitle language")).assertDoesNotExist()
+        compose.onNode(hasText("subtitles")).assertDoesNotExist()
         languageRow(1).assertIsFocused()
     }
 
@@ -173,86 +171,66 @@ class SettingsFocusTest {
 
     private fun button(label: String) = compose.onNode(hasText(label) and hasClickAction())
 
+    private fun switch(label: String) = compose.onNode(hasText(label) and hasRole(Role.Switch))
+
     private fun hasRole(role: Role) = SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, role)
+
+    private fun row(text: String) = compose.onNode(hasText(text, substring = true) and hasClickAction())
 
     @Test
     fun `opened from the rail, the focus is on the rail's Settings, never Home`() {
         compose.onNode(hasContentDescription("Settings")).assertIsFocused()
     }
 
+    /** The page's controls in reading order (section 16.3). */
+    private fun controls() = listOf(
+        row("account"),
+        button("watch history"),
+        languageRow(0),
+        languageRow(1),
+        switch("Auto-skip intros"),
+        switch("Auto-play next episode"),
+        compose.onNode(hasContentDescription(COUNTDOWN)),
+    )
+
     @Test
-    fun `RIGHT from the rail lands on the first control, the binge-watching toggle at the top`() {
+    fun `RIGHT from the rail lands on the first control, then goes to the next in reading order, LEFT back to the rail`() {
         compose.onNode(hasContentDescription("Settings")).assertIsFocused()
-        press(Key.DirectionRight)
-        // The toggles' on/off buttons in the page's order, the top one first.
-        val toggles = compose.onAllNodes((hasText("on") or hasText("off")) and hasClickAction() and hasRole(Role.Button))
-            .fetchSemanticsNodes()
-        val focused = compose.onNode(isFocused()).fetchSemanticsNode()
-        assertEquals(toggles.first().id, focused.id)
-        // RIGHT from a toggle at a row's end: the next one, below it.
-        press(Key.DirectionRight)
-        assertEquals(toggles[1].id, compose.onNode(isFocused()).fetchSemanticsNode().id)
+        controls().forEach {
+            press(Key.DirectionRight)
+            it.assertIsFocused()
+        }
+        controls().dropLast(1).asReversed().forEach {
+            press(Key.DirectionLeft)
+            it.assertIsFocused()
+        }
+        press(Key.DirectionLeft)
+        compose.onNode(hasContentDescription("Settings")).assertIsFocused()
     }
 
     @Test
-    fun `RIGHT goes to the next control in reading order, nothing past the last, and DOWN from the last stays on the page`() {
-        button("delete account").performSemanticsAction(SemanticsActions.RequestFocus)
-        compose.waitForIdle()
-        press(Key.DirectionRight)
-        button("change server").assertIsFocused()
-        press(Key.DirectionRight)
-        button("report a problem").assertIsFocused()
-        press(Key.DirectionRight)
-        button("report a problem").assertIsFocused()
-        press(Key.DirectionDown)
-        button("report a problem").assertIsFocused()
-        // Within a row, the one beside it.
-        button("see your account").performSemanticsAction(SemanticsActions.RequestFocus)
-        compose.waitForIdle()
-        press(Key.DirectionRight)
-        button("switch account").assertIsFocused()
-    }
-
-    @Test
-    fun `LEFT goes to the control before in reading order, from the first to the rail's Settings - never a jump to what lies nearest`() {
-        val toggles = compose.onAllNodes((hasText("on") or hasText("off")) and hasClickAction() and hasRole(Role.Button))
-            .fetchSemanticsNodes()
-        fun focusedId() = compose.onNode(isFocused()).fetchSemanticsNode().id
-        // The stepper's + to its −, then up to the toggle before it, at the
-        // row's other end; nothing lies to the −'s left on the page.
-        button("+").performSemanticsAction(SemanticsActions.RequestFocus)
-        compose.waitForIdle()
-        press(Key.DirectionLeft)
-        button("−").assertIsFocused()
-        press(Key.DirectionLeft)
-        assertEquals(toggles[2].id, focusedId())
-        press(Key.DirectionLeft)
-        assertEquals(toggles[1].id, focusedId())
-        press(Key.DirectionLeft)
-        assertEquals(toggles[0].id, focusedId())
-        // The first: the rail, at the screen's item.
-        press(Key.DirectionLeft)
-        compose.onNode(hasContentDescription("Settings")).assertIsFocused()
-        // The first button of a row: the language row before it.
-        button("see your account").performSemanticsAction(SemanticsActions.RequestFocus)
-        compose.waitForIdle()
-        press(Key.DirectionLeft)
-        languageRow(1).assertIsFocused()
+    fun `16_C35 nothing past the last control, and DOWN from the last stays on the page`() {
         button("change server").performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
-        press(Key.DirectionLeft)
-        button("delete account").assertIsFocused()
+        press(Key.DirectionRight)
+        button("report a bug").assertIsFocused()
+        press(Key.DirectionRight)
+        button("Privacy policy").assertIsFocused()
+        press(Key.DirectionRight)
+        button("Privacy policy").assertIsFocused()
+        press(Key.DirectionDown)
+        button("Privacy policy").assertIsFocused()
     }
 
     @Test
     fun `BACK from the report dialog leaves the focus on its button`() {
-        val button = compose.onNode(hasText("report a problem") and hasClickAction())
+        val button = compose.onNode(hasText("report a bug") and hasClickAction())
         button.performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
         press(Key.DirectionCenter)
-        compose.onNode(hasText("Something else")).assertExists()
+        compose.onNode(hasText("something else")).assertExists()
         back()
-        compose.onNode(hasText("Something else")).assertDoesNotExist()
+        compose.onNode(hasText("something else")).assertDoesNotExist()
         button.assertIsFocused()
     }
 }

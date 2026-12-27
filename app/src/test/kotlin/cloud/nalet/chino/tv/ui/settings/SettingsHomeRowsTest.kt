@@ -51,8 +51,7 @@ import org.robolectric.annotation.Config
 
 /**
  * The home group of settings (change 16.C28 of the specification): after the
- * watchlist group, a switch for each row of home named as the row is, its
- * line under it, all on at first; the rows switched off are the account's,
+ * watchlist group, a switch for each row of home named as the row is, all on at first; the rows switched off are the account's,
  * kept by the server as home_rows_hidden next to the other settings.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -166,7 +165,8 @@ class SettingsHomeRowsTest {
         done()
     }
 
-    private fun exists(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+    private fun exists(text: String, substring: Boolean = false) =
+        compose.onAllNodes(hasText(text, substring = substring)).fetchSemanticsNodes().isNotEmpty()
 
     private fun textOf(node: SemanticsNode): String? =
         node.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }
@@ -183,11 +183,20 @@ class SettingsHomeRowsTest {
         return out
     }
 
-    /** The on/off buttons of the page in its order; the last five are the
-     *  home group's. */
+    /** A switch's state as the tests read it: "on" or "off". */
+    private fun stateOf(node: SemanticsNode): String = when (node.config[SemanticsProperties.ToggleableState]) {
+        androidx.compose.ui.state.ToggleableState.On -> "on"
+        else -> "off"
+    }
+
+    /** The switches of the page in its order; the last five are the home
+     *  group's. */
     private fun homeSwitches(): List<SemanticsNode> =
-        compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()
-            .filter { textOf(it) == "on" || textOf(it) == "off" }
+        compose.onAllNodes(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Switch))
+            .fetchSemanticsNodes()
+            // By their place on the page: a focused row is drawn over the
+            // others, and so comes last in the tree.
+            .sortedBy { it.positionInRoot.y + it.size.height / 2 }
             .takeLast(5)
 
     private fun switchOf(row: String): SemanticsNodeInteraction {
@@ -195,7 +204,7 @@ class SettingsHomeRowsTest {
         return compose.onNode(SemanticsMatcher("the switch of $row") { it.id == id })
     }
 
-    private fun label(row: String) = textOf(switchOf(row).fetchSemanticsNode())
+    private fun label(row: String) = stateOf(switchOf(row).fetchSemanticsNode())
 
     private fun press(node: SemanticsNodeInteraction) {
         node.performSemanticsAction(SemanticsActions.OnClick)
@@ -205,12 +214,11 @@ class SettingsHomeRowsTest {
     @Test
     fun `16_C28 the home group comes after watchlist, a switch for each row named as it is, all on at first`() {
         show()
-        assertTrue(exists("home"))
-        val order = textsInOrder().filter { it == "watchlist" || it == "home" || it == "audio" || it in rows }
-        assertEquals(listOf("watchlist", "home") + rows + "audio", order)
-        // One line for the group, none under a switch.
-        assertEquals(1, compose.onAllNodes(hasText(HOME_GROUP_LINE)).fetchSemanticsNodes().size)
-        assertEquals("Choose which rows home shows. Your choice goes with your account, to every device you sign in on.", HOME_GROUP_LINE)
+        assertTrue(exists("home rows"))
+        val order = textsInOrder().filter { it == "watchlist" || it == "home rows" || it == "language" || it in rows }
+        assertEquals(listOf("language", "watchlist", "home rows") + rows, order)
+        // No line under the group or a switch (16.C36).
+        assertTrue(!exists("Choose which rows home shows.", substring = true))
         assertTrue(!exists("Shows this row on home."))
         assertEquals(List(5) { "on" }, rows.map(::label))
     }
@@ -313,7 +321,7 @@ class SettingsHomeRowsTest {
     fun `16_C28 where the server doesn't say features home_rows the group is left out, and nothing is read for it`() {
         reads = 0
         show(watchlistKinds = false, homeRows = false)
-        assertTrue(!exists("home"))
+        assertTrue(!exists("home rows"))
         assertTrue(!exists("recently added movies"))
         assertEquals(0, reads)
     }
@@ -322,7 +330,7 @@ class SettingsHomeRowsTest {
     fun `16_C28 where only lists by kind are offered the watchlist group shows and the home group does not`() {
         show(watchlistKinds = true, homeRows = false)
         assertTrue(exists("watchlist"))
-        assertTrue(!exists("home"))
+        assertTrue(!exists("home rows"))
         assertTrue(!exists("recently added movies"))
     }
 

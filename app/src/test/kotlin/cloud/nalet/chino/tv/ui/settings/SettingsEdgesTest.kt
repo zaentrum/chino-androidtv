@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.ui.settings
 
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -83,9 +84,7 @@ class SettingsEdgesTest {
                 ShellScreen {
                     SettingsScreen(
                         viewModel = viewModel,
-                        onSwitchAccount = {},
                         onProfile = {},
-                        onDeleteAccount = {},
                         onChangeServer = {},
                         serverHost = "media.test",
                         onZapNav = {},
@@ -109,7 +108,8 @@ class SettingsEdgesTest {
         val node = compose.onNode(isFocused()).fetchSemanticsNode()
         val b = dp(node.boundsInRoot)
         val button = node.config.getOrNull(SemanticsProperties.Role) == androidx.compose.ui.semantics.Role.Button
-        val ring = if (button) 2f + 3f else 0f
+        // A row that opens a page is a button too, as wide as its group.
+        val ring = if (button && b.width < 300f) 2f + 3f else 0f
         return Rect(b.left - ring, b.top - ring, b.right + ring, b.bottom + ring)
     }
 
@@ -119,24 +119,27 @@ class SettingsEdgesTest {
         val page = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .fetchSemanticsNode().boundsInRoot.let(::dp)
         assertTrue("the page ends at ${page.right}, ${page.bottom} dp", page.right >= 959.5f && page.bottom >= 539.5f)
-        // Down the page with the remote, to its last control: every focused
-        // one below the top bar and a gutter clear of the edges, and what
-        // scrolls by below it shown in the gutter, down to the bottom edge -
-        // where a focused control brings its setting's text into view, that
-        // text rests at the gutter and the next setting's start shows below.
-        compose.onAllNodes(hasText("Language", substring = true) and SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))[0]
-            .performSemanticsAction(SemanticsActions.RequestFocus)
+        // What scrolls by shows down to the bottom edge: a little further down,
+        // the next group's start is in the gutter.
+        val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 40f) }
         compose.waitForIdle()
-        var crossed = false
-        repeat(8) {
+        val shown = compose.onAllNodes(hasText("", substring = true)).fetchSemanticsNodes().map { dp(it.boundsInRoot) }
+        assertTrue("nothing shown in the bottom gutter while scrolled", shown.any {
+            it.top < 539.5f && it.bottom > 529f && it.bottom <= 540.5f
+        })
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -40f) }
+        compose.waitForIdle()
+        // Down the page with the remote, to its last control: every focused
+        // one below the top bar and a gutter clear of the edges.
+        compose.onNode(hasContentDescription("Audio")).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.waitForIdle()
+        repeat(9) {
             val r = focusedReach()
             assertTrue("focused control reaches $r", r.bottom <= 528.5f && r.top >= 47.5f && r.right <= 948.5f)
-            val shown = compose.onAllNodes(hasText("", substring = true)).fetchSemanticsNodes().map { dp(it.boundsInRoot) }
-            if (shown.any { it.top < 539.5f && it.bottom > 529f && it.bottom <= 540.5f }) crossed = true
             press(Key.DirectionDown)
         }
-        assertTrue("nothing shown in the bottom gutter while scrolled", crossed)
-        compose.onNode(isFocused()).assert(hasText("report a problem") and hasClickAction())
+        compose.onNode(isFocused()).assert(hasText("Privacy policy") and hasClickAction())
     }
 
     /** The remote's input: a TV is in keyboard mode. */

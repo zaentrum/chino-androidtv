@@ -140,28 +140,28 @@ class SettingsPlaybackTest {
     @Test
     fun `opened, it shows what the account has, and another account chosen brings its own`() {
         show()
-        waitFor { exists("9s") }
+        waitFor { exists("9 s") }
         // A language the server's list lacks shows as set.
         assertEquals(true, exists("Japanese"))
         assertEquals(true, exists("French"))
         active.value = "ben"
         // The app reads an account as it is chosen (PlaybackSettingsWiringTest).
         playback.refresh()
-        waitFor { exists("11s") }
+        waitFor { exists("11 s") }
     }
 
     @Test
     fun `a change is sent for the account shown, and a refused one goes back and is said`() {
         show()
-        waitFor { exists("9s") }
+        waitFor { exists("9 s") }
         compose.runOnIdle { viewModel.setCountdownSec(10) }
-        waitFor { exists("10s") }
+        waitFor { exists("10 s") }
         assertEquals(listOf("anna" to AccountSettingsChange(countdownSeconds = 10)), patches)
         assertEquals(false, exists(LISTS_BY_KIND_SAVE_FAILED, substring = true))
         refuse = true
         compose.runOnIdle { viewModel.setCountdownSec(4) }
         waitFor { exists(LISTS_BY_KIND_SAVE_FAILED, substring = true) }
-        waitFor { exists("10s") }
+        waitFor { exists("10 s") }
     }
 
     @Test

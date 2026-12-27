@@ -19,7 +19,7 @@ data class AppSettings(
     val autoSkipIntro: Boolean = true,
     val autoSkipCredits: Boolean = true,
     val autoPlayNext: Boolean = true,
-    val countdownSec: Int = 5,
+    val countdownSec: Int = 3,
     /** ISO 639-1 code (en, de, …) or "off" to disable subtitle auto-pick. */
     val preferredSubLang: String = "off",
     /** ISO 639-1 code (en, de, …) or "orig" to keep the source default audio.
@@ -43,7 +43,6 @@ class SettingsStore(context: Context) {
     val flow: Flow<AppSettings> = kept.map { it.settings }
 
     suspend fun setAutoSkipIntro(v: Boolean) = ds.edit { it[KEY_SKIP_INTRO] = v }
-    suspend fun setAutoSkipCredits(v: Boolean) = ds.edit { it[KEY_SKIP_CREDITS] = v }
     suspend fun setAutoPlayNext(v: Boolean) = ds.edit { it[KEY_AUTOPLAY_NEXT] = v }
     suspend fun setCountdownSec(v: Int) = ds.edit { it[KEY_COUNTDOWN_SEC] = v.coerceIn(1, 15) }
     suspend fun setPreferredSubLang(v: String) = ds.edit { it[KEY_SUB_LANG] = v }
@@ -57,7 +56,7 @@ class SettingsStore(context: Context) {
                 autoSkipIntro = p[KEY_SKIP_INTRO] ?: true,
                 autoSkipCredits = p[KEY_SKIP_CREDITS] ?: true,
                 autoPlayNext = p[KEY_AUTOPLAY_NEXT] ?: true,
-                countdownSec = p[KEY_COUNTDOWN_SEC] ?: 5,
+                countdownSec = p[KEY_COUNTDOWN_SEC] ?: 3,
                 preferredSubLang = p[KEY_SUB_LANG] ?: "off",
                 preferredAudioLang = p[KEY_AUDIO_LANG] ?: "en",
             ),
