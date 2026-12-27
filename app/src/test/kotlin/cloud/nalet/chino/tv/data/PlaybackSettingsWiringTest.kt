@@ -28,10 +28,15 @@ import org.robolectric.annotation.Config
 class PlaybackSettingsWiringTest {
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
 
+    /** The server is rolled back to one without the settings. */
+    @Volatile private var rolledBack = false
+
     private val server = HeaderServer { seen ->
         when (seen.path) {
-            "/api/config" -> Reply(200, """{"features":{"playback_settings":true}}""")
-            "/api/v1/me/settings" -> {
+            "/api/config" -> Reply(200, """{"features":{"playback_settings":${!rolledBack}}}""")
+            "/api/v1/me/settings" -> if (rolledBack) {
+                Reply(200, """{"language":null,"watchlist_by_kind":false,"home_rows_hidden":[]}""")
+            } else {
                 val countdown = if (seen.headers["authorization"] == "Bearer ben-token") 9 else 7
                 Reply(
                     200,
@@ -90,6 +95,27 @@ class PlaybackSettingsWiringTest {
         c.forgetAccount("anna")
         assertEquals(3, countdown(c, "anna"))
         assertEquals(9, countdown(c, "ben"))
+    }
+
+    @Test
+    fun `home opened reads the account's settings`() {
+        val c = AppContainer(ctx, accounts)
+        c.warmListsByKind()
+        waitFor("anna's read") { countdown(c, "anna") == 7 }
+    }
+
+    @Test
+    fun `a server rolled back while the app runs is asked again, and what was known is kept`() {
+        val c = AppContainer(ctx, accounts)
+        c.refreshPlaybackSettings()
+        waitFor("anna's read") { countdown(c, "anna") == 7 }
+        rolledBack = true
+        c.refreshPlaybackSettings()
+        waitFor("the no heard") { !c.serverFeatures.playbackSettingsNow.value }
+        assertEquals(
+            7,
+            KeptPlayback(ctx.getSharedPreferences("playback_settings", Context.MODE_PRIVATE)).known("anna").countdown,
+        )
     }
 
     @Test

@@ -71,7 +71,7 @@ class SettingsPlaybackTest {
                 val change = args!![0] as AccountSettingsChange
                 val account = (args[1] as RequestAccount).accountId
                 patches += account to change
-                if (refuse) throw HttpException(Response.error<Any>(400, "{}".toResponseBody()))
+                if (refuse) throw HttpException(Response.error<Any>(400, """{"error":"countdown_seconds_invalid"}""".toResponseBody()))
                 change.countdownSeconds?.let { countdowns[account] = it }
                 answer(account)
             }

@@ -49,8 +49,24 @@ class PlaybackSettingsTest {
     /** The status a change is refused with. */
     private var refuse: Int? = null
 
+    /** The body of that refusal. */
+    private var refusal = "{}"
+
     /** Every change sent: the account and the request's body. */
     private val patches = mutableListOf<Pair<String, String>>()
+
+    /** While true, a change waits for [answerChange]; the server has it then. */
+    private var holdChanges = false
+    private val held = mutableListOf<() -> Unit>()
+
+    /** Rolled back: its answers lack the five settings. */
+    private var rolledBack = false
+
+    /** How often it was asked anew whether it keeps them. */
+    private var askedAgain = 0
+
+    /** Asked anew, the server says no. */
+    private var noWhenAsked = false
 
     /** The accounts read. */
     private val reads = mutableListOf<String>()
@@ -101,13 +117,23 @@ class PlaybackSettingsTest {
                 val account = (args[1] as RequestAccount).accountId
                 if (offline) throw IOException("no route")
                 patches += account to RetrofitFactory.json.encodeToString(AccountSettingsChange.serializer(), change)
-                refuse?.let { throw HttpException(Response.error<Any>(it, "{}".toResponseBody())) }
+                refuse?.let { throw HttpException(Response.error<Any>(it, refusal.toResponseBody())) }
                 val sent = PlaybackChoices(
                     change.audioLanguage, change.subtitleLanguage, change.autoSkipIntro,
                     change.autoPlayNext, change.countdownSeconds,
                 )
-                server[account] = sent.or(server[account] ?: PlaybackChoices())
-                answerFor(account)
+                fun keep(): AccountSettingsResponse {
+                    server[account] = sent.or(server[account] ?: PlaybackChoices())
+                    return answerFor(account)
+                }
+                if (holdChanges) {
+                    @Suppress("UNCHECKED_CAST")
+                    val continuation = args.last() as Continuation<Any?>
+                    held += { continuation.resume(keep()) }
+                    COROUTINE_SUSPENDED
+                } else {
+                    keep()
+                }
             }
             "hashCode" -> 0
             "equals" -> false
@@ -116,7 +142,10 @@ class PlaybackSettingsTest {
         }
     } as ChinoApi
 
+    private fun answerChange() = held.removeAt(0).invoke()
+
     private fun answerFor(account: String): AccountSettingsResponse {
+        if (rolledBack) return AccountSettingsResponse(keepsPlayback = false)
         val kept = server[account] ?: PlaybackChoices()
         return AccountSettingsResponse(
             audioLanguage = kept.audio,
@@ -133,6 +162,10 @@ class PlaybackSettingsTest {
         device = device,
         scope = CoroutineScope(Dispatchers.Unconfined),
         offered = { offers },
+        askAgain = {
+            askedAgain++
+            if (noWhenAsked) offeredNow.value = false
+        },
         offeredNow = offeredNow,
         accounts = { onTv to active.value },
         activeAccounts = active,
@@ -164,9 +197,12 @@ class PlaybackSettingsTest {
         assertEquals(3, s.countdownSec)
         serverSubtitles = listOf("en")
         assertEquals("off", now().preferredSubLang)
-        // It names none: every language is offered.
+        // An empty list, or none read: not offered, never a guess.
         serverSubtitles = emptyList()
-        assertEquals("de", now().preferredSubLang)
+        assertEquals("off", now().preferredSubLang)
+        playback.change("anna", PlaybackChoices(subtitles = "de"))
+        assertEquals("a choice stays", "de", now().preferredSubLang)
+        patches.clear()
         assertEquals("a first value is never sent", emptyList<Any>(), patches)
     }
 
@@ -285,6 +321,7 @@ class PlaybackSettingsTest {
         server["anna"] = PlaybackChoices(countdown = 9)
         refresh()
         refuse = 400
+        refusal = """{"error":"countdown_seconds_invalid"}"""
         playback.change("anna", PlaybackChoices(countdown = 4))
         assertEquals(9, now().countdownSec)
         assertEquals(PlaybackField.Countdown, playback.refused.value["anna"]?.field)
@@ -431,6 +468,293 @@ class PlaybackSettingsTest {
             PlaybackChoices(audio = "original", subtitles = "off", playNext = true, countdown = 5),
             SettingsStore.deviceSettings(held).chosen,
         )
+    }
+
+    @Test
+    fun `probe rollback in a running session, an account not yet taken over`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refresh()
+        patches.clear()
+        // The server is rolled back: v0.6.9 answers none of the fields and
+        // refuses them (400 setting_unknown). The session's yes still holds.
+        server.clear()
+        refuse = 400
+        active.value = "ben"
+        refresh()
+        // The server is updated again.
+        refuse = null
+        patches.clear()
+        refresh(settings())
+        assertEquals("ben's earlier choice reaches the account", listOf("ben" to """{"audio_language":"en"}"""), patches)
+    }
+
+    @Test
+    fun `probe the earlier choice sent late over a choice the account has since`() {
+        device.value = deviceWith(PlaybackChoices(countdown = 8))
+        refuse = 503
+        refresh()
+        // Another device chooses meanwhile.
+        server["anna"] = PlaybackChoices(countdown = 12)
+        refuse = null
+        refresh()
+        assertEquals("the account's own choice stays", 12, server["anna"]!!.countdown)
+    }
+
+    @Test
+    fun `an earlier choice whose request failed is sent after a new read, while the account still has none`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en", countdown = 8))
+        refuse = 503
+        refresh()
+        assertEquals(8, now().countdownSec)
+        refuse = null
+        patches.clear()
+        reads.clear()
+        offline = true
+        refresh()
+        assertEquals("no read, no send", emptyList<Any>(), patches)
+        offline = false
+        server["anna"] = PlaybackChoices(audio = "ja")
+        refresh()
+        assertEquals(listOf("anna"), reads)
+        assertEquals(listOf("anna" to """{"countdown_seconds":8}"""), patches)
+    }
+
+    @Test
+    fun `an earlier choice the server refuses is left out without a word`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en", countdown = 8))
+        refuse = 400
+        refusal = """{"error":"audio_language_invalid"}"""
+        holdChanges = false
+        refresh()
+        // The second is refused as the first's field, which is not its own:
+        // a server that says so does not keep the settings.
+        assertEquals(listOf("audio_language", "countdown_seconds"), patches.map { it.second.substringAfter('"').substringBefore('"') })
+        assertNull(playback.refused.value["anna"])
+        refuse = null
+        patches.clear()
+        refresh()
+        assertEquals(listOf("anna" to """{"countdown_seconds":8}"""), patches)
+        assertEquals("orig", now().preferredAudioLang)
+    }
+
+    @Test
+    fun `a change made while the earlier choice is out is the newer one`() {
+        device.value = deviceWith(PlaybackChoices(countdown = 8))
+        holdChanges = true
+        playback.refresh()
+        waitFor { held.size == 1 }
+        playback.change("anna", PlaybackChoices(countdown = 6))
+        holdChanges = false
+        answerChange()
+        assertEquals(6, server["anna"]!!.countdown)
+        assertEquals(6, now().countdownSec)
+    }
+
+    @Test
+    fun `each change is sent with the token of the account it was made on`() {
+        refresh()
+        // Another account is chosen before the change goes out.
+        playback.change("ben", PlaybackChoices(countdown = 4))
+        assertEquals(listOf("ben" to """{"countdown_seconds":4}"""), patches)
+    }
+
+    @Test
+    fun `requests of one account take turns, and a later change stays while the earlier is out`() {
+        refresh()
+        holdChanges = true
+        playback.change("anna", PlaybackChoices(countdown = 4))
+        playback.change("anna", PlaybackChoices(countdown = 6))
+        assertEquals("one request at a time", 1, patches.size)
+        holdChanges = false
+        answerChange()
+        assertEquals(6, now().countdownSec)
+        assertEquals(6, server["anna"]!!.countdown)
+        assertEquals(
+            listOf("anna" to """{"countdown_seconds":4}""", "anna" to """{"countdown_seconds":6}"""),
+            patches,
+        )
+    }
+
+    @Test
+    fun `a change's answer for an account signed out meanwhile is not kept`() {
+        refresh()
+        holdChanges = true
+        playback.change("anna", PlaybackChoices(countdown = 4))
+        playback.forget("anna")
+        holdChanges = false
+        answerChange()
+        assertEquals(3, now().countdownSec)
+        assertEquals(PlaybackChoices(), KeptPlayback(prefs).known("anna"))
+    }
+
+    @Test
+    fun `a read without the five settings means rolled back, and nothing is overwritten`() {
+        server["anna"] = PlaybackChoices(countdown = 9)
+        refresh()
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        rolledBack = true
+        active.value = "ben"
+        refresh()
+        active.value = "anna"
+        refresh()
+        assertEquals(9, now().countdownSec)
+        assertEquals(2, askedAgain)
+        assertTrue(KeptPlayback(prefs).mayTakeOver("ben"))
+        assertEquals(emptyList<Any>(), patches.filter { it.first == "ben" })
+    }
+
+    @Test
+    fun `a change to a rolled back server waits, without an error`() {
+        refresh()
+        refuse = 400
+        refusal = """{"error":"setting_unknown"}"""
+        reads.clear()
+        playback.change("anna", PlaybackChoices(countdown = 4))
+        assertEquals(4, KeptPlayback(prefs).waiting("anna").countdown)
+        assertNull(playback.refused.value["anna"])
+        assertEquals(1, askedAgain)
+        assertEquals("nothing read over what is known", emptyList<Any>(), reads)
+        refuse = null
+        refresh()
+        assertEquals(4, server["anna"]!!.countdown)
+    }
+
+    @Test
+    fun `an answer that names the five settings is told from one that does not`() {
+        fun read(body: String) = RetrofitFactory.json.decodeFromString(AccountSettingsResponse.serializer(), body)
+        val older = read("""{"language":null,"watchlist_by_kind":true,"home_rows_hidden":[]}""")
+        assertEquals(false, older.keepsPlayback)
+        assertEquals(true, older.watchlistByKind)
+        val newer = read(
+            """{"watchlist_by_kind":false,"audio_language":null,"subtitle_language":null,"auto_skip_intro":null,""" +
+                """"auto_play_next":null,"countdown_seconds":7}""",
+        )
+        assertEquals(true, newer.keepsPlayback)
+        assertEquals(7, newer.countdownSeconds)
+    }
+
+    private fun without() {
+        offers = false
+        offeredNow.value = false
+    }
+
+    private fun keeping() {
+        offers = true
+        offeredNow.value = true
+    }
+
+    private fun signOut(account: String, deleted: Boolean = false) {
+        onTv = onTv - account
+        active.value = onTv.firstOrNull()
+        playback.forget(account, deleted)
+    }
+
+    @Test
+    fun `a sign-out from a server without the settings uses the earlier choice up for nobody`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refresh()
+        // The claim of anna and ben is made; the server is rolled back, and
+        // both sign out.
+        server.clear()
+        patches.clear()
+        without()
+        signOut("anna")
+        signOut("ben")
+        onTv = listOf("cleo", "dora")
+        active.value = "cleo"
+        refresh()
+        keeping()
+        refresh()
+        active.value = "dora"
+        refresh()
+        assertEquals("those signed in once it keeps them", listOf("cleo", "dora"), patches.map { it.first })
+    }
+
+    @Test
+    fun `the earlier choice is for those signed in once the server keeps them, not when the app first ran`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        without()
+        refresh()
+        onTv = listOf("anna", "ben", "cleo")
+        active.value = "cleo"
+        refresh()
+        keeping()
+        refresh()
+        assertEquals(listOf("cleo"), patches.map { it.first })
+    }
+
+    @Test
+    fun `with nobody signed in once the server keeps them, the first to sign in has the earlier choice`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        without()
+        refresh()
+        signOut("anna")
+        signOut("ben")
+        keeping()
+        refresh()
+        onTv = listOf("cleo")
+        active.value = "cleo"
+        refresh()
+        assertEquals(listOf("cleo"), patches.map { it.first })
+    }
+
+    @Test
+    fun `deleting an account ends only its own claim, and so does a sign-out from a server that keeps them`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refuse = 503
+        refresh()
+        refuse = null
+        patches.clear()
+        without()
+        signOut("anna", deleted = true)
+        onTv = listOf("ben", "cleo")
+        keeping()
+        refresh()
+        active.value = "cleo"
+        refresh()
+        assertEquals("ben keeps the claim; cleo came after it was made", listOf("ben"), patches.map { it.first })
+    }
+
+    @Test
+    fun `a sign-out from a server that keeps them ends the account's claim`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refresh()
+        patches.clear()
+        signOut("ben")
+        onTv = listOf("anna", "ben")
+        active.value = "ben"
+        refresh()
+        assertEquals(emptyList<Any>(), patches)
+    }
+
+    @Test
+    fun `a press is never swallowed by a server that stopped keeping the settings`() {
+        refresh()
+        refuse = 400
+        refusal = """{"error":"setting_unknown"}"""
+        noWhenAsked = true
+        assertTrue(playback.change("anna", PlaybackChoices(countdown = 4)))
+        assertEquals("shown although the server has none", 4, now().countdownSec)
+        // The next press is the TV's own, and replaces the one waiting.
+        offers = false
+        assertEquals(false, playback.change("anna", PlaybackChoices(countdown = 6)))
+        device.value = deviceWith(PlaybackChoices(countdown = 6))
+        assertEquals(6, now().countdownSec)
+        refuse = null
+        noWhenAsked = false
+        keeping()
+        refresh()
+        assertEquals(6, server["anna"]!!.countdown)
+    }
+
+    @Test
+    fun `a press for an account signed out meanwhile is the TV's own, and shows`() {
+        refresh()
+        onTv = listOf("ben")
+        assertEquals(false, playback.change("anna", PlaybackChoices(countdown = 4)))
+        device.value = deviceWith(PlaybackChoices(countdown = 4))
+        assertEquals(4, now(null).countdownSec)
+        assertEquals(emptyList<Any>(), patches)
     }
 
     private fun waitFor(done: () -> Boolean) {

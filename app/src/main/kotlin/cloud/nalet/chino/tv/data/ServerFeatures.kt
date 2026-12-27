@@ -135,6 +135,21 @@ class ServerFeatures(
         return answer.playbackSettings
     }
 
+    /** Asks anew whether the server keeps the playback settings: it answered
+     *  as one that doesn't, so a yes held for the session may be out of date.
+     *  Nothing changes where this ask fails too. */
+    suspend fun askPlaybackSettingsAgain() {
+        val answer = try {
+            fetch()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        mutex.withLock { features = features?.copy(playbackSettings = answer.playbackSettings) }
+        keepPlaybackSaid(answer.playbackSettings)
+    }
+
     private suspend fun keepPlaybackSaid(on: Boolean) {
         _playbackSettingsNow.value = on
         if (keptPlaybackSettings == on) return

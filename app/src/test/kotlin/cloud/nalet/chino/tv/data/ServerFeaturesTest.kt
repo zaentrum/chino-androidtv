@@ -123,4 +123,21 @@ class ServerFeaturesTest {
         assertTrue(failed.homeRowsNow())
         assertTrue(failed.homeRows())
     }
+
+    @Test
+    fun `a server updated or rolled back while the app runs is heard of`() = kotlinx.coroutines.runBlocking {
+        var keeps = false
+        val features = ServerFeatures(kept = null, keep = {}) {
+            cloud.nalet.chino.tv.data.api.ServerConfigResponse.Features(playbackSettings = keeps)
+        }
+        org.junit.Assert.assertEquals(false, features.playbackSettings())
+        keeps = true
+        org.junit.Assert.assertEquals("a no is asked again", true, features.playbackSettings())
+        org.junit.Assert.assertEquals(true, features.playbackSettingsNow.value)
+        keeps = false
+        org.junit.Assert.assertEquals("a yes holds", true, features.playbackSettings())
+        features.askPlaybackSettingsAgain()
+        org.junit.Assert.assertEquals(false, features.playbackSettingsNow.value)
+        org.junit.Assert.assertEquals(false, features.playbackSettings())
+    }
 }

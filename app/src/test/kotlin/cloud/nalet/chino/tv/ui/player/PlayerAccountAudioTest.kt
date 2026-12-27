@@ -106,6 +106,33 @@ class PlayerAccountAudioTest {
     }
 
     @Test
+    fun `a reload whose play info fails keeps the original's audio`() {
+        val vm = play("original", germanOriginal)
+        val player = screen.player()
+        screen.waitFor("German") { player.audioLanguage() == "de" }
+        screen.infoFails = true
+        val before = (vm.state.value as PlayerUiState.Ready).reloadKey
+        compose.runOnIdle { vm.recoverFromError(2_400_000, httpStatus = 401) }
+        val again = screen.player(after = player)
+        screen.waitFor("the new load") { (vm.state.value as? PlayerUiState.Ready)?.reloadKey != before }
+        screen.waitFor("German again") { again.audioLanguage() == "de" }
+        assertEquals("ger", (vm.state.value as PlayerUiState.Ready).originalLanguage)
+    }
+
+    @Test
+    fun `a subtitle list that arrives after the title started changes nothing for it`() {
+        val vm = play("original", germanOriginal)
+        val player = screen.player()
+        assertEquals("off", (vm.state.value as PlayerUiState.Ready).subtitlePreference)
+        screen.subtitleLanguages = listOf("en")
+        val before = (vm.state.value as PlayerUiState.Ready).reloadKey
+        compose.runOnIdle { vm.recoverFromError(2_400_000, httpStatus = 401) }
+        screen.player(after = player)
+        screen.waitFor("the new load") { (vm.state.value as? PlayerUiState.Ready)?.reloadKey != before }
+        assertEquals("off", (vm.state.value as PlayerUiState.Ready).subtitlePreference)
+    }
+
+    @Test
     fun `a playing title keeps its audio and subtitles when another answer comes`() {
         val vm = play("de", emptyList())
         val player = screen.player()

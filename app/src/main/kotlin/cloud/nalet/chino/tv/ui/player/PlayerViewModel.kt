@@ -222,6 +222,16 @@ class PlayerViewModel(
      *  prepare on. */
     private var trackSettings: AppSettings? = null
 
+    /** The title's original language as its first load's play info marked it,
+     *  held for the loads after: a reload must not change the audio because
+     *  its play info failed, or came late. */
+    private var originalLanguage: Lazy<String?>? = null
+
+    private fun originalLanguage(info: PlayInfo?): String? = (
+        originalLanguage
+            ?: lazyOf(info?.audioTracks?.firstOrNull { it.original }?.language).also { originalLanguage = it }
+        ).value
+
     private suspend fun trackSettings(serverLanguages: List<String>): AppSettings = trackSettings ?: (
         runCatching {
             playbackSettings?.now(playsForAccount.account()?.accountId, serverLanguages)
@@ -559,7 +569,7 @@ class PlayerViewModel(
                     sideLoadedSubtitles = sideLoaded,
                     subtitlePreference = trackPrefs.preferredSubLang,
                     audioPreference = trackPrefs.preferredAudioLang,
-                    originalLanguage = info?.audioTracks?.firstOrNull { it.original }?.language,
+                    originalLanguage = originalLanguage(info),
                     serverSubtitleLanguages = serverLanguages,
                     parentSeriesId = parentSeriesId,
                     playInfo = info,

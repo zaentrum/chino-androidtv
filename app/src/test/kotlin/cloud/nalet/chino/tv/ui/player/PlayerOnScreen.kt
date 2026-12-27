@@ -96,6 +96,12 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** The audio tracks /play/info lists. */
     @Volatile var infoAudio = emptyList<InfoAudio>()
 
+    /** The server's subtitle languages, as the player is given them. */
+    @Volatile var subtitleLanguages = emptyList<String>()
+
+    /** /play/info fails. */
+    @Volatile var infoFails = false
+
     /** The account's settings; null plays by the TV's own. */
     var playbackSettings: PlaybackSettings? = null
 
@@ -143,7 +149,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                 saved += (args[1] as ProgressBody).positionSec
                 Unit
             }
-            "playInfo" -> PlayInfo(
+            "playInfo" -> if (infoFails) throw java.io.IOException("no play info") else PlayInfo(
                 durationMs = 7_200_000,
                 mode = servedMode,
                 qualities = listOf(
@@ -231,6 +237,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         playsFor = { "viewer" },
         clock = { 1_000_000L },
         playbackSettings = playbackSettings,
+        subtitleLanguages = { subtitleLanguages },
     )
 
     /** Shows [content] in the app's theme. */

@@ -211,10 +211,11 @@ class AppContainer internal constructor(
 
     /** [accountId] has left this TV - removed on who's watching, deleted, or
      *  cleared by Change server: what the TV keeps of its settings goes with
-     *  it. Builds no API client where nothing has asked for one yet. */
-    fun forgetAccount(accountId: String) {
-        keptPlayback.forget(accountId)
-        if (playbackSettingsLazy.isInitialized()) playbackSettings.forget(accountId)
+     *  it. Builds no API client where nothing has asked for one yet.
+     *  [deleted]: the account itself is gone, not only signed out here. */
+    fun forgetAccount(accountId: String, deleted: Boolean = false) {
+        keptPlayback.forget(accountId, keeping = serverFeatures.playbackSettingsNow.value, deleted = deleted)
+        if (playbackSettingsLazy.isInitialized()) playbackSettings.forget(accountId, deleted)
         if (accountSettingsLazy.isInitialized()) accountSettings.forget(accountId)
         else lastKnownChoices.forget(accountId)
         // The reports kept for it.
@@ -246,7 +247,7 @@ class AppContainer internal constructor(
     private suspend fun signOutDeleted(accountId: String): Boolean {
         val removal = accountStore.remove(accountId, nextActive = false)
         if (removal == Removal.NOT_HERE) return false
-        forgetAccount(accountId)
+        forgetAccount(accountId, deleted = true)
         if (removal == Removal.ACTIVE) {
             streamTokenManager.clear()
             if (userFlagsLazy.isInitialized()) userFlags.clear()
@@ -429,6 +430,7 @@ class AppContainer internal constructor(
             device = settings.kept,
             scope = appScope,
             offered = { serverFeatures.playbackSettings() },
+            askAgain = { serverFeatures.askPlaybackSettingsAgain() },
             offeredNow = serverFeatures.playbackSettingsNow,
             accounts = {
                 val now = accountStore.snapshotBlocking()
@@ -463,7 +465,7 @@ class AppContainer internal constructor(
      *  first play and settings go by the account's values. Blocking. */
     fun holdPlaybackSettings() {
         serverFeatures.playbackSettingsNow
-        playbackSettings.noteAccounts()
+        playbackSettings.noteAtStart()
     }
 
     /** Process-wide telemetry funnel — auto-attaches device/app/session/network context.

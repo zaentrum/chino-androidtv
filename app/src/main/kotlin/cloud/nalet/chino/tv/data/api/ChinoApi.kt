@@ -3,10 +3,15 @@ package cloud.nalet.chino.tv.data.api
 import cloud.nalet.chino.tv.data.model.FileMember
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
@@ -685,7 +690,9 @@ data class ServerConfigResponse(val features: Features = Features()) {
 }
 
 /** GET and PATCH /v1/me/settings: what the account keeps. */
-@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = AccountSettingsAnswer::class)
 data class AccountSettingsResponse(
     /** Every list shows its movies and its shows apart; false while nothing
      *  is set. */
@@ -699,7 +706,25 @@ data class AccountSettingsResponse(
     @SerialName("auto_skip_intro") val autoSkipIntro: Boolean? = null,
     @SerialName("auto_play_next") val autoPlayNext: Boolean? = null,
     @SerialName("countdown_seconds") val countdownSeconds: Int? = null,
+    /** False where the answer lacks any of the five above, which a server
+     *  that keeps them always names: it does not (any more). */
+    @SerialName(KEEPS_PLAYBACK) val keepsPlayback: Boolean = true,
 )
+
+private const val KEEPS_PLAYBACK = "keeps_playback"
+private val PLAYBACK_FIELDS = listOf(
+    "audio_language", "subtitle_language", "auto_skip_intro", "auto_play_next", "countdown_seconds",
+)
+
+/** Tells a field answered null from one not answered at all. */
+@OptIn(ExperimentalSerializationApi::class)
+object AccountSettingsAnswer :
+    JsonTransformingSerializer<AccountSettingsResponse>(AccountSettingsResponse.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val answer = element as? JsonObject ?: return element
+        return JsonObject(answer + (KEEPS_PLAYBACK to JsonPrimitive(PLAYBACK_FIELDS.all { it in answer })))
+    }
+}
 
 /** PATCH /v1/me/settings: the field a switch sets; a field left null is
  *  not sent, so the server keeps what it holds. */

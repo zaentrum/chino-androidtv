@@ -30,6 +30,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import retrofit2.HttpException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -104,7 +106,14 @@ data class PlaybackChoices(
     )
 }
 
-enum class PlaybackField { Audio, Subtitles, SkipIntro, PlayNext, Countdown }
+/** One of the five settings, under the name the server takes it by. */
+enum class PlaybackField(val wire: String) {
+    Audio("audio_language"),
+    Subtitles("subtitle_language"),
+    SkipIntro("auto_skip_intro"),
+    PlayNext("auto_play_next"),
+    Countdown("countdown_seconds"),
+}
 
 internal fun AccountSettingsResponse.playbackChoices() =
     PlaybackChoices(audioLanguage, subtitleLanguage, autoSkipIntro, autoPlayNext, countdownSeconds)
@@ -128,11 +137,11 @@ private fun sentLanguage(code: String): String? =
     languageTag(code).takeIf { it.isNotEmpty() && it.length <= 35 }
 
 /** The first subtitle setting on a server that keeps the settings (change
- *  16.C18): [tv]'s language where the server offers it - it names it, or it
- *  names none and every language is offered - else off. */
+ *  16.C18): [tv]'s language where the server names it, else off - also where
+ *  its list is empty or could not be read: never a guess. */
 fun firstSubtitles(tv: String, serverLanguages: List<String>): String = when {
     tv.isEmpty() -> OFF
-    serverLanguages.isEmpty() || serverLanguages.any { languageMatch(tv, languageTag(it)) != null } -> tv
+    serverLanguages.any { languageMatch(tv, languageTag(it)) != null } -> tv
     else -> OFF
 }
 
@@ -161,17 +170,40 @@ class KeptPlayback(private val prefs: SharedPreferences) {
     fun waiting(accountId: String): PlaybackChoices = read("waiting." + digest(accountId))
     fun keepWaiting(accountId: String, choices: PlaybackChoices) = write("waiting." + digest(accountId), choices)
 
-    /** The accounts on the TV, [active] among them. The first time this is
-     *  heard of, they are the ones that may take over the TV's earlier choice;
-     *  where there is none then, the first to sign in is. */
-    fun noteAccounts(ids: List<String>, active: String?) {
+    /** The fields of the earlier choice that are settled for [accountId]:
+     *  sent, or replaced by a change the person made since. */
+    fun settled(accountId: String): Set<PlaybackField> =
+        prefs.getStringSet("settled." + digest(accountId), null).orEmpty()
+            .mapNotNull { name -> PlaybackField.entries.firstOrNull { it.wire == name } }.toSet()
+
+    fun settle(accountId: String, fields: Collection<PlaybackField>) {
+        val all = settled(accountId) + fields
+        prefs.edit().putStringSet("settled." + digest(accountId), all.map { it.wire }.toSet()).apply()
+    }
+
+    /** Accounts whose claim on the earlier choice has ended. */
+    private fun done(): Set<String> = prefs.getStringSet(DONE, null).orEmpty()
+
+    /** Whether it is still open who may take over the TV's earlier choice. */
+    fun toNote(): Boolean = prefs.getStringSet(TAKE_OVER, null)?.contains(FIRST) != false
+
+    /**
+     * The accounts on the TV, [active] among them, heard of while the server
+     * keeps the settings: the first time, they are the ones that may take over
+     * the TV's earlier choice; where there is none then, the first to sign in
+     * is. True where this decided something.
+     */
+    fun noteAccounts(ids: List<String>, active: String?): Boolean {
         val now = prefs.getStringSet(TAKE_OVER, null)
+        val open = ids.map(::digest) - done()
         val next = when {
-            now == null -> if (ids.isEmpty()) setOf(FIRST) else ids.map(::digest).toSet()
-            FIRST in now && ids.isNotEmpty() -> setOf(digest(active ?: ids.first()))
-            else -> return
+            now == null -> if (open.isEmpty()) setOf(FIRST) else open.toSet()
+            FIRST in now && open.isNotEmpty() ->
+                setOf(active?.let(::digest)?.takeIf { it in open } ?: open.first())
+            else -> return false
         }
         prefs.edit().putStringSet(TAKE_OVER, next).apply()
+        return true
     }
 
     fun mayTakeOver(accountId: String): Boolean =
@@ -179,21 +211,57 @@ class KeptPlayback(private val prefs: SharedPreferences) {
 
     /** [accountId] has taken over, or never will. */
     fun tookOver(accountId: String) {
-        val now = prefs.getStringSet(TAKE_OVER, null) ?: return
-        if (digest(accountId) !in now) return
-        prefs.edit().putStringSet(TAKE_OVER, now - digest(accountId)).apply()
+        val edit = prefs.edit().putStringSet(DONE, done() + digest(accountId))
+        prefs.getStringSet(TAKE_OVER, null)?.let { edit.putStringSet(TAKE_OVER, it - digest(accountId)) }
+        edit.apply()
     }
 
-    fun forget(accountId: String) {
-        tookOver(accountId)
-        prefs.edit().remove("known." + digest(accountId)).remove("waiting." + digest(accountId)).apply()
+    /**
+     * [accountId] has left the TV: its values go. Its claim on the earlier
+     * choice ends where the server keeps the settings ([keeping]) or the
+     * account was [deleted]. A sign-out from a server that doesn't uses
+     * nothing up: who may take over is open again, for the accounts signed in
+     * when a server next keeps them.
+     */
+    fun forget(accountId: String, keeping: Boolean, deleted: Boolean) {
+        val edit = prefs.edit()
+        if (keeping || deleted) tookOver(accountId)
+        else if (mayTakeOver(accountId)) edit.remove(TAKE_OVER)
+        edit.remove("known." + digest(accountId)).remove("waiting." + digest(accountId))
+            .remove("settled." + digest(accountId)).apply()
     }
 
     private companion object {
         const val TAKE_OVER = "take_over"
+        const val DONE = "take_over_done"
         const val FIRST = "first-to-sign-in"
     }
 }
+
+/** What became of one field sent. */
+private sealed interface Sent {
+    /** Kept: what the server answers it keeps now. */
+    data class Kept(val values: PlaybackChoices) : Sent
+
+    /** 400 `<field>_invalid`: this value is refused. */
+    data class Refused(val why: LoadFailure) : Sent
+
+    /** This server does not keep the settings: it was rolled back. */
+    data object NotKept : Sent
+
+    /** No answer, or a failure that says neither: another time. */
+    data object Unsent : Sent
+}
+
+/** A 4xx that says nothing about whether the route is there: sign-in, a
+ *  timeout, a busy server. */
+private val PASSING = setOf(401, 408, 429)
+
+/** The `error` of a refusal's body; null where it has none. */
+private fun errorCode(e: HttpException): String? = runCatching {
+    Json.parseToJsonElement(e.response()?.errorBody()?.string().orEmpty())
+        .jsonObject["error"]?.jsonPrimitive?.content
+}.getOrNull()
 
 /** A change the server refused: the field's setting went back. */
 data class RefusedChange(val field: PlaybackField, val failure: LoadFailure)
@@ -206,7 +274,13 @@ data class RefusedChange(val field: PlaybackField, val failure: LoadFailure)
  *
  * An account's value is the change still waiting to be sent, else what the
  * server last answered, else - for an account that may still take it over -
- * the choice made on this TV before, else the first value. Nothing waits for
+ * the choice made on this TV before, else the first value. That earlier
+ * choice is no change of the person's: it is sent only right after a read
+ * that has none of its field, and after a failure it is read again first.
+ *
+ * A server that answers without the five settings, or refuses one as anything
+ * but `<field>_invalid`, was rolled back: nothing is dropped or overwritten,
+ * and it is asked again whether it keeps them. Nothing waits for
  * the server: a change applies at once and is sent after, and every request
  * carries the account it is of ([RequestAccount]), so two accounts never mix.
  */
@@ -220,6 +294,9 @@ class PlaybackSettings(
     private val scope: CoroutineScope,
     /** Whether the server keeps the settings, asked where need be. */
     private val offered: suspend () -> Boolean,
+    /** Asks the server anew whether it keeps them: it answered as one that
+     *  doesn't. */
+    private val askAgain: suspend () -> Unit = {},
     /** The same as far as is known, and as it changes. */
     private val offeredNow: StateFlow<Boolean>,
     /** The accounts on the TV and the active one; blocking. */
@@ -275,25 +352,42 @@ class PlaybackSettings(
         offers: Boolean,
         languages: List<String>,
     ): AppSettings {
-        if (!offers) return own.settings
-        val values = if (accountId == null) PlaybackChoices() else synchronized(lock) {
-            val older = if (kept.mayTakeOver(accountId)) own.chosen else PlaybackChoices()
-            kept.waiting(accountId).or(kept.known(accountId)).or(older)
+        // Nobody's: the TV's own, so that a press shows.
+        if (accountId == null) return own.settings
+        // A server that stopped keeping them: a change still waiting for it
+        // stays on screen.
+        if (!offers) return own.settings.with(synchronized(lock) { kept.waiting(accountId) })
+        val values = synchronized(lock) {
+            kept.waiting(accountId).or(kept.known(accountId)).or(earlier(accountId, own.chosen))
         }
+        // The first values, under what is chosen. Auto-skip credits stays the
+        // TV's (change 16.C4): no server field.
         return AppSettings(
-            autoSkipIntro = values.skipIntro ?: true,
-            // Kept on the TV until it goes (change 16.C4): no server field.
+            autoSkipIntro = true,
             autoSkipCredits = own.settings.autoSkipCredits,
-            autoPlayNext = values.playNext ?: true,
-            countdownSec = (values.countdown ?: 3).coerceIn(1, 15),
-            preferredSubLang = values.subtitles
-                ?.let { sentSubtitles(it) }
-                ?: firstSubtitles(tvLanguage(), languages),
-            preferredAudioLang = values.audio
-                ?.let { if (it == ORIGINAL) APP_ORIGINAL else languageTag(it).ifEmpty { it } }
-                ?: APP_ORIGINAL,
-        )
+            autoPlayNext = true,
+            countdownSec = 3,
+            preferredSubLang = firstSubtitles(tvLanguage(), languages),
+            preferredAudioLang = APP_ORIGINAL,
+        ).with(values)
     }
+
+    /** These, with what [values] chooses, as this app keeps it. */
+    private fun AppSettings.with(values: PlaybackChoices) = copy(
+        autoSkipIntro = values.skipIntro ?: autoSkipIntro,
+        autoPlayNext = values.playNext ?: autoPlayNext,
+        countdownSec = values.countdown?.coerceIn(1, 15) ?: countdownSec,
+        preferredSubLang = values.subtitles?.let { sentSubtitles(it) } ?: preferredSubLang,
+        preferredAudioLang = values.audio
+            ?.let { if (it == ORIGINAL) APP_ORIGINAL else languageTag(it).ifEmpty { it } }
+            ?: preferredAudioLang,
+    )
+
+    /** What [accountId] may still take over of [chosen], the choice made on
+     *  this TV before. */
+    private fun earlier(accountId: String, chosen: PlaybackChoices): PlaybackChoices =
+        if (!kept.mayTakeOver(accountId)) PlaybackChoices()
+        else kept.settled(accountId).fold(chosen) { left, field -> left.without(field) }
 
     /**
      * [change], made on the screen of [accountId]: kept for that account and
@@ -301,9 +395,29 @@ class PlaybackSettings(
      * nobody is signed in: the change is then the TV's own.
      */
     fun change(accountId: String?, change: PlaybackChoices): Boolean {
-        if (accountId == null || !offeredNow.value) return false
+        // Signed out meanwhile: the press is the TV's.
+        if (accountId == null || accountId !in accounts().first) return false
+        if (!offeredNow.value) {
+            synchronized(lock) {
+                // A change still waiting for this account: the newer press is
+                // the one to send, and the one shown.
+                val waiting = kept.waiting(accountId)
+                val replaced = PlaybackField.entries
+                    .filter { waiting.value(it) == null }
+                    .fold(change) { left, field -> left.without(field) }
+                if (replaced != PlaybackChoices()) {
+                    kept.keepWaiting(accountId, replaced.or(waiting))
+                    changed.update { it + 1 }
+                }
+            }
+            return false
+        }
         synchronized(lock) {
             kept.keepWaiting(accountId, change.or(kept.waiting(accountId)))
+            // Newer than what was chosen on this TV before.
+            if (kept.mayTakeOver(accountId)) {
+                kept.settle(accountId, PlaybackField.entries.filter { change.value(it) != null })
+            }
             _refused.update { it - accountId }
             changed.update { it + 1 }
         }
@@ -314,91 +428,151 @@ class PlaybackSettings(
     /** Reads the active account's settings again, after sending what waits
      *  for it. */
     fun refresh(): Job = scope.launch {
-        val (ids, active) = withContext(Dispatchers.IO) { accounts() }
-        synchronized(lock) { kept.noteAccounts(ids, active) }
+        val (_, active) = withContext(Dispatchers.IO) { accounts() }
+        if (offered()) note()
         if (active == null) return@launch
         launch { subtitleLanguages.value = runCatching { serverSubtitles() }.getOrDefault(emptyList()) }
         sync(active).join()
     }
 
-    /** Notes who is on the TV ([KeptPlayback.noteAccounts]), asking nothing;
-     *  blocking. */
-    fun noteAccounts() {
+    /** The app started: who is on the TV is noted, at once where the server
+     *  is known to keep the settings, else once it says so. Blocking. */
+    fun noteAtStart() {
+        if (offeredNow.value) note() else scope.launch { if (offered()) note() }
+    }
+
+    /** [KeptPlayback.noteAccounts], where it is still open who may take over. */
+    private fun note() {
+        if (!synchronized(lock) { kept.toNote() }) return
         val (ids, active) = accounts()
-        synchronized(lock) { kept.noteAccounts(ids, active) }
+        synchronized(lock) { if (kept.noteAccounts(ids, active)) changed.update { it + 1 } }
     }
 
     private fun sync(accountId: String): Job = scope.launch {
         turns.getOrPut(accountId) { Mutex() }.withLock {
             if (!offered()) return@withLock
+            note()
             // What waits goes before the server's answer is taken up.
-            send(accountId)
+            if (!send(accountId)) return@withLock
             val ask = asks.incrementAndGet()
             val answer = try {
                 api.accountSettings(RequestAccount(accountId))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (meansNotKept(e)) askAgain()
                 return@withLock
             }
-            val own = device.first()
+            // Without the five: what was last known stays.
+            if (!answer.keepsPlayback) {
+                askAgain()
+                return@withLock
+            }
             synchronized(lock) {
                 if (forgotten(accountId, ask)) return@withLock
-                val known = answer.playbackChoices()
-                kept.keepKnown(accountId, known)
-                if (kept.mayTakeOver(accountId)) {
-                    // The TV's earlier choice, once, for what the account has
-                    // none of; a change made meanwhile is newer and stays.
-                    val waiting = kept.waiting(accountId)
-                    kept.keepWaiting(accountId, waiting.or(own.chosen.whereNone(known)))
-                    kept.tookOver(accountId)
-                }
+                kept.keepKnown(accountId, answer.playbackChoices())
                 changed.update { it + 1 }
             }
-            send(accountId)
+            if (takeOver(accountId)) send(accountId)
         }
     }
 
     /** Sends what waits for [accountId], a field a request, until nothing
-     *  does or the server doesn't answer. */
-    private suspend fun send(accountId: String) {
+     *  does or the server doesn't answer. False where the server does not
+     *  keep the settings. */
+    private suspend fun send(accountId: String): Boolean {
         while (true) {
             val waiting = synchronized(lock) { kept.waiting(accountId) }
-            val field = waiting.first() ?: return
+            val field = waiting.first() ?: return true
             val sent = waiting.only(field)
             val ask = asks.incrementAndGet()
-            var refusal: LoadFailure? = null
-            val answer = try {
-                api.changeAccountSettings(sent.toChange(), RequestAccount(accountId))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Refused: dropped, and said. Anything else waits.
-                if (e !is HttpException || e.code() != 400) return
-                refusal = loadFailureOf(e)
-                null
+            val outcome = patch(accountId, field, sent)
+            if (outcome == Sent.Unsent) return true
+            if (outcome == Sent.NotKept) {
+                askAgain()
+                return false
             }
             synchronized(lock) {
-                if (forgotten(accountId, ask)) return
-                answer?.let { kept.keepKnown(accountId, it.playbackChoices()) }
+                if (forgotten(accountId, ask)) return false
+                if (outcome is Sent.Kept) kept.keepKnown(accountId, outcome.values)
                 val now = kept.waiting(accountId)
                 // A later change of the field stays waiting.
                 if (now.value(field) == sent.value(field)) {
                     kept.keepWaiting(accountId, now.without(field))
-                    refusal?.let { why -> _refused.update { it + (accountId to RefusedChange(field, why)) } }
+                    // Refused: dropped, and said.
+                    if (outcome is Sent.Refused) {
+                        _refused.update { it + (accountId to RefusedChange(field, outcome.why)) }
+                    }
                 }
                 changed.update { it + 1 }
             }
         }
     }
 
+    /**
+     * The choice made on this TV before, for what the account was just read
+     * to have none of, a field a request. It is not kept as a change waiting:
+     * a request that fails ends it until the account has been read again. A
+     * value refused is left out, without a word: nobody pressed anything.
+     * False where it did not get to the end.
+     */
+    private suspend fun takeOver(accountId: String): Boolean {
+        val chosen = device.first().chosen
+        while (true) {
+            var field: PlaybackField? = null
+            var offer = PlaybackChoices()
+            synchronized(lock) {
+                if (!kept.mayTakeOver(accountId)) return true
+                offer = earlier(accountId, chosen).whereNone(kept.known(accountId))
+                field = offer.first()
+                if (field == null) {
+                    kept.tookOver(accountId)
+                    changed.update { it + 1 }
+                }
+            }
+            val next = field ?: return true
+            val ask = asks.incrementAndGet()
+            val outcome = patch(accountId, next, offer.only(next))
+            if (outcome == Sent.Unsent) return false
+            if (outcome == Sent.NotKept) {
+                askAgain()
+                return false
+            }
+            synchronized(lock) {
+                if (forgotten(accountId, ask)) return false
+                if (outcome is Sent.Kept) kept.keepKnown(accountId, outcome.values)
+                kept.settle(accountId, listOf(next))
+                changed.update { it + 1 }
+            }
+        }
+    }
+
+    /** One field, [sent], with the bearer of [accountId]. */
+    private suspend fun patch(accountId: String, field: PlaybackField, sent: PlaybackChoices): Sent = try {
+        val answer = api.changeAccountSettings(sent.toChange(), RequestAccount(accountId))
+        if (answer.keepsPlayback) Sent.Kept(answer.playbackChoices()) else Sent.NotKept
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        when {
+            e is HttpException && e.code() == 400 && errorCode(e) == "${field.wire}_invalid" ->
+                Sent.Refused(loadFailureOf(e))
+            meansNotKept(e) -> Sent.NotKept
+            else -> Sent.Unsent
+        }
+    }
+
+    private fun meansNotKept(e: Exception): Boolean =
+        e is HttpException && e.code() in 400..499 && e.code() !in PASSING
+
     private fun forgotten(accountId: String, ask: Long): Boolean = ask <= (forgottenAt[accountId] ?: 0L)
 
-    /** [accountId] has left this TV: its values and what waits go. */
-    fun forget(accountId: String) {
+    /** [accountId] has left this TV, signed out or [deleted]: its values and
+     *  what waits go. */
+    fun forget(accountId: String, deleted: Boolean = false) {
         synchronized(lock) {
             forgottenAt[accountId] = asks.incrementAndGet()
-            kept.forget(accountId)
+            kept.forget(accountId, keeping = offeredNow.value, deleted = deleted)
             _refused.update { it - accountId }
             changed.update { it + 1 }
         }

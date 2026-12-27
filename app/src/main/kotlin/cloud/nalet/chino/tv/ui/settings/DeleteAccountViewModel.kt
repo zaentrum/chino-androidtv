@@ -106,7 +106,7 @@ class DeleteAccountViewModel(
                     streamTokens = container.streamTokenManager,
                     userFlags = container.userFlags,
                     notices = container.notices,
-                    forgetAccount = container::forgetAccount,
+                    forgetAccount = { container.forgetAccount(it, deleted = true) },
                     appScope = container.appScope,
                     account = container.accountStore.snapshotBlocking().activeAccount,
                     // Same host derivation the NavHost uses for the Server row.
