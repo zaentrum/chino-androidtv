@@ -244,10 +244,19 @@ class AppContainer internal constructor(
      *  starts over, send nothing more as another account - and the stream
      *  token, lists, likes and notices held for it go too. False where it
      *  was not signed in here (any more). */
-    private suspend fun signOutDeleted(accountId: String): Boolean {
+    private suspend fun signOutDeleted(accountId: String): Boolean = takeOff(accountId, deleted = true)
+
+    /** **sign out** on the account page (change 16.C13): [accountId] leaves
+     *  this TV as remove account takes one off it, and nobody is active
+     *  after it, so the app opens who's watching where other accounts are
+     *  signed in and sign in where none is (section 16.5.5). On the app's
+     *  own scope: the page it was pressed on goes while it runs. */
+    fun signOut(accountId: String): kotlinx.coroutines.Job = appScope.launch { takeOff(accountId, deleted = false) }
+
+    private suspend fun takeOff(accountId: String, deleted: Boolean): Boolean {
         val removal = accountStore.remove(accountId, nextActive = false)
         if (removal == Removal.NOT_HERE) return false
-        forgetAccount(accountId, deleted = true)
+        forgetAccount(accountId, deleted = deleted)
         if (removal == Removal.ACTIVE) {
             streamTokenManager.clear()
             if (userFlagsLazy.isInitialized()) userFlags.clear()

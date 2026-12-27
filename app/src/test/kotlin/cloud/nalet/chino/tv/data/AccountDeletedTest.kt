@@ -194,6 +194,24 @@ class AccountDeletedTest {
 
     private val active get() = store.snapshotBlocking().activeAccount?.id
 
+    @Test
+    fun `16_C13 sign out takes the active account off this TV, and nobody is active after it`() {
+        runBlocking { store.setActive("parent") }
+        runBlocking { withTimeout(5_000) { container.signOut("parent").join() } }
+        assertEquals(listOf("child"), signedIn())
+        assertNull(active)
+        // Not said as a deletion.
+        assertEquals(emptyList<String>(), signedOut.toList())
+    }
+
+    @Test
+    fun `16_C13 sign out of the only account leaves none`() {
+        runBlocking { store.remove("child") }
+        runBlocking { store.setActive("parent") }
+        runBlocking { withTimeout(5_000) { container.signOut("parent").join() } }
+        assertEquals(emptyList<String>(), signedIn())
+    }
+
     private fun waitFor(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000
         while (!done()) {
