@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.map
 /**
  * The playback settings as this TV keeps them: the binge group and the
  * languages. They apply on a server that keeps none of them with the account
- * ([PlaybackSettings]); auto-skip credits applies always.
+ * ([PlaybackSettings]). Auto-skip credits is kept as it was chosen and no
+ * longer read: there is no switch for it, and credits are not skipped.
  */
 data class AppSettings(
     val autoSkipIntro: Boolean = true,
