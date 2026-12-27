@@ -216,17 +216,28 @@ class KeptPlayback(private val prefs: SharedPreferences) {
         edit.apply()
     }
 
+    /** An account has taken the earlier choice over: the server kept a value
+     *  of it, or the account was read and left with nothing to be sent. */
+    fun markTaken() {
+        prefs.edit().putBoolean(TAKEN, true).apply()
+    }
+
     /**
      * [accountId] has left the TV: its values go. Its claim on the earlier
-     * choice ends where the server keeps the settings ([keeping]) or the
-     * account was [deleted]. A sign-out from a server that doesn't uses
-     * nothing up: who may take over is open again, for the accounts signed in
-     * when a server next keeps them.
+     * choice ends, and no other account's. While no account has taken the
+     * choice over, a sign-out from a server that doesn't keep the settings
+     * ([keeping] false, not [deleted]) uses nothing up: who may take over is
+     * open again, for the accounts signed in when a server next keeps them.
      */
     fun forget(accountId: String, keeping: Boolean, deleted: Boolean) {
         val edit = prefs.edit()
         if (keeping || deleted) tookOver(accountId)
-        else if (mayTakeOver(accountId)) edit.remove(TAKE_OVER)
+        else if (mayTakeOver(accountId)) {
+            if (prefs.getBoolean(TAKEN, false)) {
+                val others = prefs.getStringSet(TAKE_OVER, null).orEmpty() - digest(accountId)
+                edit.putStringSet(TAKE_OVER, others)
+            } else edit.remove(TAKE_OVER)
+        }
         edit.remove("known." + digest(accountId)).remove("waiting." + digest(accountId))
             .remove("settled." + digest(accountId)).apply()
     }
@@ -234,6 +245,7 @@ class KeptPlayback(private val prefs: SharedPreferences) {
     private companion object {
         const val TAKE_OVER = "take_over"
         const val DONE = "take_over_done"
+        const val TAKEN = "take_over_taken"
         const val FIRST = "first-to-sign-in"
     }
 }
@@ -526,6 +538,7 @@ class PlaybackSettings(
                 offer = earlier(accountId, chosen).whereNone(kept.known(accountId))
                 field = offer.first()
                 if (field == null) {
+                    kept.markTaken()
                     kept.tookOver(accountId)
                     changed.update { it + 1 }
                 }
@@ -539,6 +552,8 @@ class PlaybackSettings(
                 return false
             }
             synchronized(lock) {
+                // Kept by the server, also where the account has left since.
+                if (outcome is Sent.Kept) kept.markTaken()
                 if (forgotten(accountId, ask)) return false
                 if (outcome is Sent.Kept) kept.keepKnown(accountId, outcome.values)
                 kept.settle(accountId, listOf(next))

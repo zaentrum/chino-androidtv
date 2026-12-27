@@ -652,10 +652,11 @@ class PlaybackSettingsTest {
     @Test
     fun `a sign-out from a server without the settings uses the earlier choice up for nobody`() {
         device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refuse = 503
         refresh()
-        // The claim of anna and ben is made; the server is rolled back, and
-        // both sign out.
-        server.clear()
+        // The claim of anna and ben is made, nothing is taken yet; the server
+        // is rolled back, and both sign out.
+        refuse = null
         patches.clear()
         without()
         signOut("anna")
@@ -713,6 +714,102 @@ class PlaybackSettingsTest {
         active.value = "cleo"
         refresh()
         assertEquals("ben keeps the claim; cleo came after it was made", listOf("ben"), patches.map { it.first })
+    }
+
+    /** ben, never read, signs out from a server without the settings, and
+     *  cleo, added before that, is read once it keeps them again. What cleo
+     *  was sent. */
+    private fun benSignsOutAndCleoIsRead(): List<String> {
+        onTv = onTv + "cleo"
+        patches.clear()
+        without()
+        signOut("ben")
+        keeping()
+        active.value = "cleo"
+        refresh()
+        return patches.filter { it.first == "cleo" }.map { it.second }
+    }
+
+    private val earlierAudio = listOf("""{"audio_language":"en"}""")
+
+    @Test
+    fun `once an account has taken the earlier choice, an account added later is sent nothing`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refresh()
+        assertEquals(emptyList<String>(), benSignsOutAndCleoIsRead())
+        assertEquals("orig", now("cleo").preferredAudioLang)
+    }
+
+    @Test
+    fun `an account that had the server keep one value of it has taken the choice`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en", countdown = 8))
+        holdChanges = true
+        playback.refresh()
+        waitFor { held.size == 1 }
+        // The first is kept, the second fails.
+        refuse = 503
+        answerChange()
+        refuse = null
+        holdChanges = false
+        assertEquals(emptyList<String>(), benSignsOutAndCleoIsRead())
+    }
+
+    @Test
+    fun `a value kept for an account that left meanwhile has been taken`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        holdChanges = true
+        playback.refresh()
+        waitFor { held.size == 1 }
+        signOut("anna")
+        holdChanges = false
+        answerChange()
+        assertEquals(emptyList<String>(), benSignsOutAndCleoIsRead())
+    }
+
+    @Test
+    fun `an account read with nothing to be sent has had its turn at the choice`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        server["anna"] = PlaybackChoices(audio = "ja")
+        refresh()
+        assertEquals(emptyList<String>(), benSignsOutAndCleoIsRead())
+    }
+
+    @Test
+    fun `a deleted account that took nothing leaves the choice open`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refuse = 503
+        refresh()
+        refuse = null
+        signOut("anna", deleted = true)
+        assertEquals(earlierAudio, benSignsOutAndCleoIsRead())
+    }
+
+    @Test
+    fun `an account that took nothing and signed out from a server that keeps them leaves it open`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refuse = 503
+        refresh()
+        refuse = null
+        signOut("anna")
+        assertEquals(earlierAudio, benSignsOutAndCleoIsRead())
+    }
+
+    @Test
+    fun `with nobody having taken it, the first to sign in after the last account left has it`() {
+        device.value = deviceWith(PlaybackChoices(audio = "en"))
+        refuse = 503
+        refresh()
+        refuse = null
+        patches.clear()
+        without()
+        signOut("anna")
+        signOut("ben")
+        keeping()
+        refresh()
+        onTv = listOf("cleo")
+        active.value = "cleo"
+        refresh()
+        assertEquals(listOf("cleo"), patches.map { it.first })
     }
 
     @Test
