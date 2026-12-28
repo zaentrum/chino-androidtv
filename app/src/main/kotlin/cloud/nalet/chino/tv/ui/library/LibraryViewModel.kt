@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import cloud.nalet.chino.tv.data.AppContainer
+import cloud.nalet.chino.tv.data.CountedMarks
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.UserFlagsRepository
 import cloud.nalet.chino.tv.data.api.ChinoApi
@@ -67,7 +68,7 @@ sealed interface LibraryUiState {
 }
 
 class LibraryViewModel(
-    private val api: ChinoApi,
+    api: ChinoApi,
     private val streamTokens: StreamTokenManager,
     private val telemetry: Telemetry,
     private val baseUrl: String,
@@ -105,6 +106,10 @@ class LibraryViewModel(
     /** The ids in the Watchlist, the shared cache every screen marks its
      *  cards from: Home is the first screen, so it warms it itself. */
     val watchlist: StateFlow<Set<String>> = userFlags.watchlist
+
+    /** The server, a card's mark counted as a save until answered: the shelf
+     *  is read after it ([CountedMarks]). Declared above [init], which reads. */
+    private val api: ChinoApi = CountedMarks(api, progressSaves)
 
     // Monotonic "user just (re)entered Home" signal. LibraryContent's
     // focus/align effect is keyed on this so it re-fires on EVERY home entry —
@@ -380,12 +385,9 @@ class LibraryViewModel(
         viewModelScope.launch {
             removal.join()
             // Reconcile from server truth — chino-api may surface a substituted
-            // "Next Up" episode once the in-progress row leaves.
-            val read = ++continueWatchingRead
-            val cw = runCatching { api.continueWatching().items }.getOrNull() ?: return@launch
-            if (read != continueWatchingRead) return@launch
-            val current = _state.value as? LibraryUiState.Ready ?: return@launch
-            _state.value = current.copy(continueWatching = cw)
+            // "Next Up" episode once the in-progress row leaves. Read once any
+            // other removal or mark still out is answered too.
+            refreshContinueWatching()
         }
     }
 
