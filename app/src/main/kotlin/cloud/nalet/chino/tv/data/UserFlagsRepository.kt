@@ -351,28 +351,39 @@ class UserFlagsRepository(
     /** A write of [flag] for [accountId], counted in [writes], was answered. */
     private fun count(flag: Flag, writes: Out, accountId: String?, present: Boolean, taken: Boolean) {
         synchronized(out) {
-            val current = out[flag] ?: return
-            // Also one pressed under an earlier choice of the account: it is
-            // what the server has now.
-            if (taken && (current === writes || current.accountId == accountId)) {
-                current.server = present
-                current.taken = true
+            if (taken) {
+                // Also for those of another choice of the account: it is what
+                // the server has now.
+                for (w in listOfNotNull(writes, out[flag]?.takeIf { it !== writes && it.accountId == accountId })) {
+                    w.server = present
+                    w.taken = true
+                }
             }
-            if (current === writes) writes.count--
+            writes.count--
         }
     }
 
     /** Once all of [writes] are answered, [flag] shows what the server has,
-     *  where the choice they were pressed under is still the active one: never
-     *  into another's. Must hold [mutex], so that a read in flight has been
-     *  shown by now. */
+     *  where the choice they were pressed under is still the active one. After
+     *  another choice it does so where the cache is the same account's again
+     *  and one of them was taken: never into another account's. Must hold
+     *  [mutex], so that a read in flight has been shown by now. */
     private fun settle(flag: Flag, writes: Out) {
         synchronized(out) {
-            if (out[flag] !== writes || writes.count > 0) return
-            out.remove(flag)
+            if (writes.count > 0) return
+            val current = out[flag]
+            if (current === writes) out.remove(flag)
+            // Pressed again by the account under a later choice: that one shows.
+            else if (current != null && current.accountId == writes.accountId) return
             val cached = cachedFor
-            if (writes.changes != changesNow() || (cached != null && cached.changes != writes.changes)) return
-            if (shows(flag) != writes.server) show(flag, writes.server)
+            val changes = changesNow()
+            val shown = if (writes.changes == changes) {
+                cached == null || cached.changes == changes
+            } else {
+                // Refused alone says nothing newer than what was read since.
+                writes.taken && cached?.changes == changes && cached.accountId == writes.accountId
+            }
+            if (shown && shows(flag) != writes.server) show(flag, writes.server)
         }
     }
 
