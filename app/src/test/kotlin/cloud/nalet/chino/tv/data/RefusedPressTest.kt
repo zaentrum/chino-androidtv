@@ -314,4 +314,108 @@ class RefusedPressTest {
     @Test
     fun `issue 113 a press before any load does not wait for another account's write`() =
         childPressesWhileTheParentsWriteHangs(loaded = false)
+
+    /** Another account chosen and then the parent again, each loading its own,
+     *  as the screens do. */
+    private fun awayAndBack() {
+        choose("child")
+        warm()
+        choose("parent")
+        warm()
+    }
+
+    /** Presses each flag, from off and from on, and switches away and back
+     *  while the write waits; [then] runs before it is [taken] or refused. */
+    private fun pressAndSwitchBack(taken: Boolean, then: (Flag) -> Unit, expected: (had: Boolean) -> Boolean) {
+        val wrong = mutableListOf<String>()
+        for (had in listOf(false, true)) {
+            for (flag in flags()) {
+                verdicts.clear()
+                asked.clear()
+                if (had) server += flag.name else server -= flag.name
+                runBlocking { repo.clear() }
+                warm()
+                flag.press(!had)
+                await("the press never went out") { asked.size == 1 }
+                awayAndBack()
+                then(flag)
+                verdict(flag.name, !had).complete(taken)
+                settle()
+                if (flag.shows() != expected(had)) wrong += "${flag.name} had=$had shows=${flag.shows()}"
+            }
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `issue 116 a press taken after a switch away and back shows`() =
+        pressAndSwitchBack(taken = true, then = {}) { had -> !had }
+
+    @Test
+    fun `issue 116 a press refused after a switch back leaves what was read since`() = pressAndSwitchBack(
+        taken = false,
+        // Changed on another device meanwhile, and read again.
+        then = { flag ->
+            if (flag.name in server) server -= flag.name else server += flag.name
+            runBlocking { repo.clear() }
+            warm()
+        },
+    ) { had -> !had }
+
+    /** A press, a switch away and back, and a press of the same flag again,
+     *  its answer there before the first one's: the server is asked in the
+     *  order pressed, and what it then has shows. */
+    private fun pressAgainAfterSwitchingBack(takes: Pair<Boolean, Boolean>, expected: Boolean) {
+        warm()
+        repo.setLike("title", true)
+        await("the press never went out") { asked.size == 1 }
+        awayAndBack()
+        // The heart is off: the server has not taken the first press yet.
+        repo.setLike("title", true)
+        repo.setLike("title", false)
+        verdict("like", false).complete(takes.second)
+        verdict("like", true).complete(takes.first)
+        settle()
+        assertEquals(expected, "like" in server)
+        assertEquals(if (expected) setOf("title") else emptySet<String>(), repo.likes.value)
+    }
+
+    @Test
+    fun `issue 116 a later press after the switch back is what shows`() =
+        pressAgainAfterSwitchingBack(true to true, expected = false)
+
+    @Test
+    fun `issue 116 a refused later press leaves the one taken from before the switch`() =
+        pressAgainAfterSwitchingBack(true to false, expected = true)
+
+    @Test
+    fun `issue 116 a press taken after the other account pressed the same title shows after the switch back`() {
+        warm()
+        repo.setLike("title", true)
+        await("the press never went out") { asked.size == 1 }
+        choose("child")
+        warm()
+        repo.setLike("title", false)
+        verdict("like", false).complete(true)
+        awaitOut(1)
+        choose("parent")
+        warm()
+        verdict("like", true).complete(true)
+        settle()
+        assertEquals(setOf("title"), repo.likes.value)
+    }
+
+    @Test
+    fun `issue 116 a press taken after a switch is never shown to the other account`() {
+        warm()
+        repo.setLike("title", true)
+        repo.setWatchlist("title", true)
+        repo.setItemInList("later", "title", true)
+        await("the presses never went out") { asked.size == 3 }
+        choose("child")
+        warm()
+        for (flag in listOf("like", "main", "later")) verdict(flag, true).complete(true)
+        settle()
+        assertEquals(emptyList<Boolean>(), flags().map { it.shows() }.filter { it })
+    }
 }
