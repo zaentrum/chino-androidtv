@@ -22,8 +22,8 @@ import coil.compose.AsyncImage
  * token on it), else their initials. The portrait is laid over the initials,
  * so they show while it loads and stay when it fails — chino-api answers 404
  * for a person without a portrait. The caller sizes the box (2:3 on the
- * person screen, square on a search chip); faces sit in the upper part of a
- * portrait, so a crop keeps the top.
+ * person screen, square on a search chip and a title's starring card); faces
+ * sit in the upper part of a portrait, so a crop keeps the top.
  */
 @Composable
 fun PersonPortrait(

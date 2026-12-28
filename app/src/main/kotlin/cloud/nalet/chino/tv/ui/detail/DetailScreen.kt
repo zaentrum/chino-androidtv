@@ -1,5 +1,8 @@
 package cloud.nalet.chino.tv.ui.detail
 
+import android.net.Uri
+import cloud.nalet.chino.tv.data.streamArtworkUrl
+import cloud.nalet.chino.tv.ui.person.PersonPortrait
 import cloud.nalet.chino.tv.ui.theme.CardPlace
 import cloud.nalet.chino.tv.ui.theme.cardWords
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
@@ -547,6 +550,8 @@ private fun DetailContent(
             Column(Modifier.factsComeAlong(trailingFacts, room)) {
             CreditsSection(
                 cast = s.item.cast,
+                baseUrl = s.baseUrl,
+                streamToken = s.streamToken,
                 onPersonSelected = onPersonSelected,
                 back = back,
                 below = afterCredits.takeIf { followsCredits },
@@ -1672,12 +1677,16 @@ internal fun SimilarCard(
  * Starring row through the crew lines, LEFT/RIGHT along one. A credit with a
  * person id opens the Person / Filmography surface on OK; one without stays
  * display-only but still holds focus, so a row stays browsable with the
- * remote. The cast carries no portrait flag (only a person does), so the
- * cards show initials, as the web shows names only.
+ * remote. The cast carries no portrait flag (only a person does), so a card
+ * with a person id asks for that person's portrait and keeps the initials
+ * where the server has none.
  */
 @Composable
 private fun CreditsSection(
     cast: List<CastMember>,
+    /** The API base and the stream token the portraits load with. */
+    baseUrl: String,
+    streamToken: String,
     onPersonSelected: (String) -> Unit,
     /** Where the focus comes back to: the card or the name that opened a
      *  person's page. */
@@ -1717,6 +1726,9 @@ private fun CreditsSection(
                     val key = "cast/${creditKey(actor)}"
                     ActorCard(
                         actor = actor,
+                        portraitUrl = actor.personId?.let { id ->
+                            streamArtworkUrl(baseUrl, "/api/v1/people/${Uri.encode(id)}/profile", streamToken)
+                        },
                         onClick = actor.personId?.let { id -> { back?.opens(key); onPersonSelected(id) } },
                         modifier = (back?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier)
                             .focusProperties { down = starringDown },
@@ -1738,11 +1750,16 @@ private fun CreditsSection(
     }
 }
 
-/** An actor: initials, name, and the character beneath it ("Old Thom /
- *  Narrator" when the catalog credits two). */
+/** An actor: the photo, or the initials where there is none, the name, and the
+ *  character beneath it ("Old Thom / Narrator" when the catalog credits two). */
 @Composable
-private fun ActorCard(actor: CastMember, onClick: (() -> Unit)?, modifier: Modifier = Modifier) {
-    // A card: a person, the initials for their artwork.
+private fun ActorCard(
+    actor: CastMember,
+    portraitUrl: String?,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    // A card: a person, their portrait for its artwork.
     val focus = rememberItemFocus()
     Column(
         modifier = modifier
@@ -1753,19 +1770,12 @@ private fun ActorCard(actor: CastMember, onClick: (() -> Unit)?, modifier: Modif
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(72.dp)
-                .background(ChinoSurface),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = initialsOf(actor.name),
-                color = ChinoText,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 22.sp,
-            )
-        }
+        PersonPortrait(
+            name = actor.name,
+            url = portraitUrl,
+            initialsSize = 22.sp,
+            modifier = Modifier.size(72.dp),
+        )
         Text(
             text = actor.name,
             color = ChinoFg,
@@ -1860,15 +1870,6 @@ private fun CrewName(name: String, onClick: (() -> Unit)?, modifier: Modifier = 
  *  holds focus without reacting to OK. */
 private fun Modifier.creditTarget(onClick: (() -> Unit)?): Modifier =
     if (onClick != null) clickable(onClick = onClick) else focusable()
-
-/** Up to two initials from a person's name, e.g. "Greta Gerwig" -> "GG". */
-private fun initialsOf(name: String): String {
-    val parts = name.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-    if (parts.isEmpty()) return "?"
-    val first = parts.first().firstOrNull()?.uppercaseChar()?.toString().orEmpty()
-    val last = if (parts.size > 1) parts.last().firstOrNull()?.uppercaseChar()?.toString().orEmpty() else ""
-    return (first + last).ifBlank { "?" }
-}
 
 @Composable
 private fun Centered(text: String) {
