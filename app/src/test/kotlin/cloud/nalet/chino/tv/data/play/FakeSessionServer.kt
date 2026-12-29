@@ -90,6 +90,8 @@ internal fun TestScope.playSession(
     kind: String = "play",
     /** The server has kept sessions before. */
     known: Boolean = false,
+    /** The server has `features.devices`. */
+    tellsMore: Boolean = false,
 ) = PlaySession(
     port = server,
     kind = kind,
@@ -101,4 +103,5 @@ internal fun TestScope.playSession(
     serverKeeps = { keeps += it },
     known = { known },
     itemId = "t1",
+    tellsMore = { tellsMore },
 )

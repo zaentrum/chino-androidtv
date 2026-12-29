@@ -60,7 +60,14 @@ internal class SessionApi(private val other: (method: String, args: Array<Any?>)
 
     private var keptServer: String? = null
 
-    fun sessions(scope: kotlinx.coroutines.CoroutineScope) = PlaySessions(
+    /** The server has `features.devices`. */
+    @Volatile var devices = false
+
+    fun sessions(
+        scope: kotlinx.coroutines.CoroutineScope,
+        clock: () -> Long = { System.nanoTime() / 1_000_000 },
+    ) = PlaySessions(
+        devices = { devices },
         api = api,
         scope = scope,
         device = { PlayDevice("installation-1", "Living room TV", "tv") },
@@ -72,6 +79,6 @@ internal class SessionApi(private val other: (method: String, args: Array<Any?>)
                 keptServer = server
             }
         },
-        now = { System.nanoTime() / 1_000_000 },
+        now = clock,
     )
 }

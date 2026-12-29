@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.data.play
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 /*
  * What chino-api's play-session routes take and answer (the specification's
@@ -34,9 +35,11 @@ data class OpenedPlaySession(
     val maxHeight: Int? = null,
 )
 
-/** POST /v1/play/sessions/{id}/beat. [state] is "playing" or "paused"; the
- *  title is named only where it changed, and what is left out stays as it
- *  was. */
+/** POST /v1/play/sessions/{id}/beat. [state] is "playing", "paused" or - for
+ *  a server with `features.devices`, which alone takes it and everything from
+ *  [durationSec] on - "loading". The title is named only where it changed, and
+ *  what is left out stays as it was; [subtitle] and [part] say "none" with a
+ *  null that is written (kotlinx's JsonNull). */
 @Serializable
 data class PlayBeat(
     val state: String,
@@ -44,6 +47,11 @@ data class PlayBeat(
     val extraId: String? = null,
     val positionSec: Int? = null,
     val height: Int? = null,
+    val durationSec: Int? = null,
+    val rate: Float? = null,
+    val audio: String? = null,
+    val subtitle: JsonElement? = null,
+    val part: JsonElement? = null,
 )
 
 /** One of the streams in the way of an opening (409 `too_many_streams`). */

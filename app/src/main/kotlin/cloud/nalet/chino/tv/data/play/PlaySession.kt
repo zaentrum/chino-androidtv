@@ -5,6 +5,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +18,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import retrofit2.HttpException
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
@@ -53,8 +56,36 @@ private const val RETRY_AFTER_MAX_SEC = 10
  *  within this of its waking. */
 private const val TICK_MS = 1_000L
 
+/** The shortest time between two beats that a change asks for. */
+internal const val PLAY_CHANGE_MS = 500L
+
+/** A track's name as the server takes it: a beat with another is refused
+ *  whole. */
+private val PLAY_TRACK = Regex("[A-Za-z0-9._:/-]{1,64}")
+
 /** What the player says of itself in a beat. */
-data class PlayReport(val paused: Boolean = false, val positionSec: Int? = null, val height: Int? = null)
+data class PlayReport(
+    val paused: Boolean = false,
+    val positionSec: Int? = null,
+    val height: Int? = null,
+    /** Waiting for the stream, and about to play. */
+    val loading: Boolean = false,
+    val durationSec: Int? = null,
+    val rate: Float? = null,
+    /** The audio track that plays, as the title's master names it. */
+    val audio: String? = null,
+    /** The player knows its tracks: a [subtitle] of none then says none is on. */
+    val tracksKnown: Boolean = false,
+    val subtitle: String? = null,
+    /** "intro", "recap" or "credits" where the player stands in one it can
+     *  skip. */
+    val part: String? = null,
+) {
+    /** Whether this is another [before] than what moves by itself: the
+     *  position, and the height that follows the network. */
+    internal fun isAChangeFrom(before: PlayReport): Boolean =
+        copy(positionSec = before.positionSec, height = before.height) != before
+}
 
 /** Where a play session stands. */
 sealed interface SessionState {
@@ -127,6 +158,10 @@ class PlaySession internal constructor(
     extraId: String? = null,
     /** Made for a player that is not shown: opened only as it is. */
     startParked: Boolean = false,
+    /** Whether the server is told more of what plays - its `devices` feature:
+     *  what the person's other devices show, at each change. An older server
+     *  refuses some of it. */
+    private val tellsMore: () -> Boolean = { false },
 ) {
     private data class Title(val itemId: String, val extraId: String?)
 
@@ -147,6 +182,13 @@ class PlaySession internal constructor(
 
     @Volatile
     private var reported = PlayReport()
+
+    /** Something changed since the last beat: the next one is due at once. */
+    @Volatile
+    private var changed = false
+
+    /** Wakes the beat's wait as something changes. */
+    private val changes = Channel<Unit>(Channel.CONFLATED)
 
     /** The player is left, the app in the background too: nothing is opened. */
     @Volatile
@@ -195,10 +237,12 @@ class PlaySession internal constructor(
             val open = held is SessionState.Open
             // A session is asked for again only for a player that plays.
             val resting = !open && (parked || reported.paused)
-            val due = (if (open) sentAt + waitMs else reopenAt) - now()
+            // A change is said at once, but not while beats go unanswered.
+            val wait = if (changed && unanswered == 0) minOf(PLAY_CHANGE_MS, waitMs) else waitMs
+            val due = (if (open) sentAt + wait else reopenAt) - now()
             when {
                 resting -> delay(TICK_MS)
-                due > 0 -> delay(due.coerceAtMost(TICK_MS))
+                due > 0 -> withTimeoutOrNull(due.coerceAtMost(TICK_MS)) { changes.receive() }
                 open -> beat()
                 else -> reopen()
             }
@@ -214,10 +258,17 @@ class PlaySession internal constructor(
     suspend fun settled(): SessionState =
         state.first { it != SessionState.Opening && it !is SessionState.Busy && it != SessionState.Parked }
 
-    /** What the player does now; the next beat says it. A parked player that
-     *  plays takes its place again. */
-    fun report(report: PlayReport) {
+    /** What the player does now; the next beat says it - one sent at once
+     *  where something changed and the server is told more, as where the
+     *  player [moved] to another place. A parked player that plays takes its
+     *  place again. */
+    fun report(report: PlayReport, moved: Boolean = false) {
+        val before = reported
         reported = report
+        if (tellsMore() && (moved || report.isAChangeFrom(before))) {
+            changed = true
+            changes.trySend(Unit)
+        }
         if (!report.paused) resume()
     }
 
@@ -433,16 +484,12 @@ class PlaySession internal constructor(
         beatLock.withLock {
             val open = _state.value as? SessionState.Open ?: return
             val playing = title
+            // Before the report is read: a change after that is said again.
+            changed = false
             val report = reported
-            val changed = playing != told
+            val another = playing != told
             sentAt = now()
-            val body = PlayBeat(
-                state = if (report.paused) "paused" else "playing",
-                itemId = playing.itemId.takeIf { changed },
-                extraId = playing.extraId.takeIf { changed },
-                positionSec = report.positionSec,
-                height = report.height,
-            )
+            val body = beatOf(report, playing.takeIf { another })
             val failure = try {
                 val answered = withTimeoutOrNull(PLAY_ANSWER_LIMIT_MS) { port.beat(open.id, body) }
                 if (answered == null) IOException("no answer") else null
@@ -484,6 +531,35 @@ class PlaySession internal constructor(
                 }
             }
         }
+    }
+
+    /** The beat that says [report], naming [another] title where it changed. */
+    private fun beatOf(report: PlayReport, another: Title?): PlayBeat {
+        val more = tellsMore()
+        fun named(value: String?) = value?.takeIf(PLAY_TRACK::matches)
+        return PlayBeat(
+            state = when {
+                report.paused -> "paused"
+                more && report.loading -> "loading"
+                else -> "playing"
+            },
+            itemId = another?.itemId,
+            extraId = another?.extraId,
+            positionSec = report.positionSec,
+            height = report.height,
+            durationSec = report.durationSec.takeIf { more },
+            rate = report.rate.takeIf { more },
+            audio = named(report.audio).takeIf { more },
+            subtitle = when {
+                !more || !report.tracksKnown -> null
+                report.subtitle == null -> JsonNull
+                else -> named(report.subtitle)?.let(::JsonPrimitive)
+            },
+            part = when {
+                !more || report.positionSec == null -> null
+                else -> report.part?.let(::JsonPrimitive) ?: JsonNull
+            },
+        )
     }
 
     private fun stoppedByAdmin(answer: PlayAnswer) =

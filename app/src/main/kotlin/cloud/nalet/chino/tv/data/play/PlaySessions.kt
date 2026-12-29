@@ -53,6 +53,8 @@ class PlaySessions(
     private val kept: KeptSessionServer,
     /** A clock that runs on while the TV sleeps. */
     private val now: () -> Long,
+    /** Whether the server has `features.devices`, as far as is known. */
+    private val devices: () -> Boolean = { false },
 ) {
     private val openings = PlayOpenings()
 
@@ -99,6 +101,9 @@ class PlaySessions(
         itemId = itemId,
         extraId = extraId,
         startParked = hidden,
+        // Zap is not among what the other devices show or steer (14.7): it
+        // says what it always did.
+        tellsMore = if (kind == "play") devices else { { false } },
     )
 
     private fun keeps(yes: Boolean) {
