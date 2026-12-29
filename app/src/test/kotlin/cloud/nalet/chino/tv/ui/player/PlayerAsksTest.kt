@@ -158,9 +158,9 @@ class PlayerAsksTest {
         assertFalse(onMain { player.playWhenReady })
 
         // Shown again by the TV's own remote, they say nothing of the phone.
-        key(KeyEvent.KEYCODE_MEDIA_PLAY)
+        key(KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK)
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("Pause").assertExists()
+        compose.onNodeWithContentDescription("Play").assertExists()
         compose.onNodeWithText("from Alex's phone").assertDoesNotExist()
     }
 

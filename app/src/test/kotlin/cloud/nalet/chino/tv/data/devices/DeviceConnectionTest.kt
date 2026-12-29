@@ -1,13 +1,13 @@
 package cloud.nalet.chino.tv.data.devices
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -64,6 +64,19 @@ class DeviceConnectionTest {
     }
 
     private val asked get() = done.map { it.second.id }
+
+    /** A main thread that runs nothing until it is free. */
+    private class HeldThread : CoroutineDispatcher() {
+        private val waiting = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            waiting.add(block)
+        }
+
+        fun free() {
+            while (waiting.isNotEmpty()) waiting.removeFirst().run()
+        }
+    }
 
     @Test
     fun `an ask is done and answered with the state after it`() = runTest {
@@ -281,7 +294,7 @@ class DeviceConnectionTest {
     fun `an ask whose time passes while the main thread is held is neither done nor answered`() = runTest {
         val server = server()
         player()
-        val held = StandardTestDispatcher(TestCoroutineScheduler())
+        val held = HeldThread()
         connection(server, main = held)
         server.hear(hello(), this)
 
@@ -289,7 +302,7 @@ class DeviceConnectionTest {
         // free until long after.
         server.hear(ask("q1", """"do":"play""""), this)
         advanceTimeBy(30_000)
-        held.scheduler.runCurrent()
+        held.free()
         runCurrent()
 
         assertEquals(emptyList<String>(), asked)
