@@ -923,17 +923,43 @@ private fun ExoPlayback(
         }
     }
 
+    // A jump out of the part takes its card away, whoever jumps - the remote
+    // or another device. It isn't handled: a jump back counts anew. The title
+    // playing on past the part is no jump.
+    DisposableEffect(player, ready.masterUrl, ready.segments) {
+        val listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                val key = pendingSkip?.key ?: return
+                val inPart = ready.segments.any { seg ->
+                    "${seg.kind}:${seg.startMs}" == key && newPosition.positionMs in seg.startMs until seg.endMs
+                }
+                if (!inPart) pendingSkip = null
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
     // Countdown ticker + action firing. KEY is pendingSkip?.key (stable for
     // the same segment-instance) so updates to secLeft don't cancel-and-
     // restart the coroutine on every tick — the previous LaunchedEffect-on-
     // pendingSkip version never reached the fire-the-action branch because
     // each setState reset the loop. A null key (skip cancelled / completed)
     // tears the coroutine down cleanly.
+    // While the title is paused, by the person or another device, it stands
+    // and goes on from the second it stood at; a title that loads is still set
+    // to play. The player of the moment: a rebuild runs under the count.
+    val countingPlayer by rememberUpdatedState(player)
     LaunchedEffect(pendingSkip?.key) {
         val initial = pendingSkip ?: return@LaunchedEffect
         var remaining = initial.secLeft
         while (remaining > 0) {
             delay(1_000)
+            if (!countingPlayer.playWhenReady) continue
             remaining -= 1
             pendingSkip = pendingSkip?.withSecLeft(remaining) ?: return@LaunchedEffect
         }
@@ -943,11 +969,11 @@ private fun ExoPlayback(
         handledKeys += initial.key
         when (initial) {
             is PendingSkip.SkipIntro -> {
-                player.seekTo(initial.endMs)
+                countingPlayer.seekTo(initial.endMs)
                 viewModel.reportTelemetry("auto_skip_intro")
             }
             is PendingSkip.SkipRecap -> {
-                player.seekTo(initial.endMs)
+                countingPlayer.seekTo(initial.endMs)
                 viewModel.reportTelemetry("auto_skip_recap")
             }
             is PendingSkip.PlayNext -> {
