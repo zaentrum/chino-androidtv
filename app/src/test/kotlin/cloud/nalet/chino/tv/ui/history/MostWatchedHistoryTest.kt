@@ -86,9 +86,15 @@ class MostWatchedHistoryTest {
 
     private fun chip(label: String) = compose.onNode(hasText(label) and hasClickAction())
 
+    /** As the remote presses a chip: the focus goes to it, then OK. A press
+     *  that leaves the focus on a row keeps it there when the next list is
+     *  answered before a frame is drawn: focusing that row again would then
+     *  be no change, and no next page would be asked for. */
     private fun press(label: String) {
-        chip(label).performSemanticsAction(SemanticsActions.OnClick)
+        chip(label).performSemanticsAction(SemanticsActions.RequestFocus)
         compose.waitForIdle()
+        chip(label).assertIsFocused()
+        ok()
     }
 
     private fun mostWatched() {
