@@ -362,6 +362,43 @@ class RefusedPressTest {
         },
     ) { had -> !had }
 
+    /** Presses each flag on and off again; the server takes the first before a
+     *  switch away and back, or between two of them, and refuses the second
+     *  after the flag was taken off elsewhere and read anew. */
+    private fun takenBeforeTheLastSwitch(switchedBeforeTaken: Boolean) {
+        val wrong = mutableListOf<String>()
+        for (flag in flags()) {
+            verdicts.clear()
+            asked.clear()
+            server -= flag.name
+            runBlocking { repo.clear() }
+            warm()
+            flag.press(true)
+            flag.press(false)
+            await("the first press never went out") { asked.size == 1 }
+            if (switchedBeforeTaken) awayAndBack()
+            verdict(flag.name, true).complete(true)
+            await("the second press never went out") { asked.size == 2 }
+            choose("child")
+            warm()
+            server -= flag.name
+            choose("parent")
+            warm()
+            verdict(flag.name, false).complete(false)
+            settle()
+            if (flag.shows()) wrong += flag.name
+        }
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun `issue 116 a press taken before the switch does not undo what was read since`() =
+        takenBeforeTheLastSwitch(switchedBeforeTaken = false)
+
+    @Test
+    fun `issue 116 a press taken between two switches does not undo what was read since`() =
+        takenBeforeTheLastSwitch(switchedBeforeTaken = true)
+
     /** A press, a switch away and back, and a press of the same flag again,
      *  its answer there before the first one's: the server is asked in the
      *  order pressed, and what it then has shows. */

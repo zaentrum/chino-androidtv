@@ -80,9 +80,10 @@ class UserFlagsRepository(
         /** How many are not answered yet. */
         var count = 0
 
-        /** One was taken: from then on a read, which may have been asked
-         *  before it, says nothing newer. */
-        var taken = false
+        /** How often the active account had changed as the last of them was
+         *  taken; null while none was. From then on a read of their choice,
+         *  which may have been asked before it, says nothing newer. */
+        var takenAt: Long? = null
     }
 
     /** The flags with writes out; also the lock under which they and the flows
@@ -240,7 +241,7 @@ class UserFlagsRepository(
     private fun keepPressedLocked(read: (Flag) -> Boolean?) {
         for ((flag, writes) in out) {
             if (writes.changes != cachedFor?.changes) continue
-            if (!writes.taken) read(flag)?.let { writes.server = it }
+            if (writes.takenAt == null) read(flag)?.let { writes.server = it }
             show(flag, if (writes.count > 0) writes.pressed else writes.server)
         }
     }
@@ -356,7 +357,7 @@ class UserFlagsRepository(
                 // the server has now.
                 for (w in listOfNotNull(writes, out[flag]?.takeIf { it !== writes && it.accountId == accountId })) {
                     w.server = present
-                    w.taken = true
+                    w.takenAt = changesNow()
                 }
             }
             writes.count--
@@ -366,7 +367,8 @@ class UserFlagsRepository(
     /** Once all of [writes] are answered, [flag] shows what the server has,
      *  where the choice they were pressed under is still the active one. After
      *  another choice it does so where the cache is the same account's again
-     *  and one of them was taken: never into another account's. Must hold
+     *  and one of them was taken since that choice: never into another
+     *  account's. Must hold
      *  [mutex], so that a read in flight has been shown by now. */
     private fun settle(flag: Flag, writes: Out) {
         synchronized(out) {
@@ -380,8 +382,9 @@ class UserFlagsRepository(
             val shown = if (writes.changes == changes) {
                 cached == null || cached.changes == changes
             } else {
-                // Refused alone says nothing newer than what was read since.
-                writes.taken && cached?.changes == changes && cached.accountId == writes.accountId
+                // One taken before the switch, like one refused, says nothing
+                // newer than what was read since.
+                writes.takenAt == changes && cached?.changes == changes && cached.accountId == writes.accountId
             }
             if (shown && shows(flag) != writes.server) show(flag, writes.server)
         }
