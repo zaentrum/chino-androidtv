@@ -4,6 +4,7 @@ import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.RetrofitFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -12,6 +13,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
 import okhttp3.EventListener
+import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,11 +23,25 @@ import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** The server did not take a device's request. */
-internal class DeviceRefused(val status: Int) : IOException("refused: $status")
+/** What a refusal that names no wait is waited for. */
+internal const val REFUSED_PAUSE_MS = 60_000L
+
+/** The longest a refusal's own Retry-After is followed. */
+private const val REFUSED_PAUSE_MAX_SEC = 300L
+
+/** The server did not take a device's request: it is not asked again for
+ *  [pauseMs]. */
+internal class DeviceRefused(val status: Int, val pauseMs: Long = REFUSED_PAUSE_MS) : IOException("refused: $status")
+
+/** The wait [headers] ask for with Retry-After, in seconds or as an HTTP
+ *  date: at most five minutes, and a minute where they name none. */
+private fun refusalPauseMs(headers: Headers): Long {
+    val seconds = headers["Retry-After"]?.trim()?.toLongOrNull()
+        ?: headers.getDate("Retry-After")?.let { (it.time - System.currentTimeMillis()) / 1000L }
+    return seconds?.takeIf { it > 0 }?.coerceAtMost(REFUSED_PAUSE_MAX_SEC)?.times(1000L) ?: REFUSED_PAUSE_MS
+}
 
 /** Longer than the silence a connection is given up after, which is what
  *  ends a dead one; this only frees a read nobody waits for. */
@@ -69,7 +85,7 @@ internal class HttpDeviceTransport(
         val response = call.answer()
         if (!response.isSuccessful) {
             response.close()
-            throw DeviceRefused(response.code)
+            throw DeviceRefused(response.code, refusalPauseMs(response.headers))
         }
         val lines = Channel<String>(LINES_HELD)
         scope.launch(Dispatchers.IO) {
@@ -106,11 +122,14 @@ internal class HttpDeviceTransport(
             .build()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun Call.answer(): Response = suspendCancellableCoroutine { waiting ->
         waiting.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
-                if (waiting.isActive) waiting.resume(response) else response.close()
+                // Closed where nobody takes it any more: given up before it
+                // came, or between its coming and its being taken.
+                waiting.resume(response) { _, _, _ -> response.close() }
             }
 
             override fun onFailure(call: Call, e: IOException) {

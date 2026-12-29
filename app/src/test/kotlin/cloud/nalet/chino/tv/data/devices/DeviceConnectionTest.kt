@@ -140,16 +140,18 @@ class DeviceConnectionTest {
     }
 
     @Test
-    fun `a full account is tried again`() = runTest {
+    fun `a refusal is waited for as long as it says, not the pauses of a cut line`() = runTest {
         val server = server()
-        server.refusals.add(DeviceRefused(429))
-        server.refusals.add(DeviceRefused(429))
+        server.refusals.add(DeviceRefused(429, 90_000))
+        server.refusals.add(DeviceRefused(404))
         player()
-        connection(server)
+        connection(server, spread = 1.0)
 
-        advanceTimeBy(3_001)
+        advanceTimeBy(89_999)
+        assertEquals(listOf(0L), server.connects.map { it.first })
+        advanceTimeBy(60_002)
 
-        assertEquals(3, server.connects.size)
+        assertEquals(listOf(0L, 90_000L, 150_000L), server.connects.map { it.first })
         server.hear(hello(), this)
         server.hear(ask("q1"), this)
         assertEquals(listOf("q1"), asked)

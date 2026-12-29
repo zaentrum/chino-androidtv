@@ -80,8 +80,8 @@ internal class StreamServer {
         val body: String,
     ) {
         /** A whole answer, and the connection is closed. */
-        fun answer(status: Int, body: String = "") {
-            write("HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
+        fun answer(status: Int, body: String = "", headers: String = "") {
+            write("HTTP/1.1 $status X\r\n${headers}Content-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
             conn.close()
         }
 

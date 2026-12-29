@@ -19,8 +19,8 @@ import kotlin.coroutines.CoroutineContext
  *  connection is taken for dead. */
 internal const val DEVICE_SILENCE_MS = 45_000L
 
-/** The pause before the next connection: the first, the second, ... and the
- *  last for every one after. */
+/** The pause before the next connection after one that was cut or got no
+ *  answer: the first, the second, ... and the last for every one after. */
 internal val DEVICE_PAUSES_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L)
 
 /** How much longer a pause may be, so that the apps a server that stopped
@@ -103,6 +103,10 @@ internal class DeviceConnection(
                 transport.connect(body)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: DeviceRefused) {
+                // An answer, and it says no: not the pauses of a cut line.
+                delay(e.pauseMs)
+                continue
             } catch (e: Exception) {
                 null
             }

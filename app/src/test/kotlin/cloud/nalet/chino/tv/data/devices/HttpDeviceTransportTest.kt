@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.data.devices
 
 import cloud.nalet.chino.tv.data.api.AccountBearers
 import cloud.nalet.chino.tv.data.api.RetrofitFactory
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +16,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 
 /** A device's two requests as they go over the wire. */
 class HttpDeviceTransportTest {
@@ -130,6 +134,72 @@ class HttpDeviceTransportTest {
 
             assertEquals(status, (asked.await() as DeviceRefused).status)
         }
+    }
+
+    @Test
+    fun `a refusal is waited for as its Retry-After says, at most five minutes, and a minute without one`() = run {
+        val inTwoMinutes = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+            java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC).plusSeconds(120),
+        )
+        val waits = listOf("30", "900", "99999999999", null, "0", "soon", inTwoMinutes).map { named ->
+            val asked = async(Dispatchers.IO) { runCatching { transport.connect(TV) }.exceptionOrNull() }
+            server.next().answer(429, headers = named?.let { "Retry-After: $it\r\n" }.orEmpty())
+            (asked.await() as DeviceRefused).pauseMs
+        }
+
+        assertEquals(listOf(30_000L, 300_000L, 300_000L, 60_000L, 60_000L, 60_000L), waits.dropLast(1))
+        assertTrue("${waits.last()}", waits.last() in 100_000L..120_000L)
+    }
+
+    @Test
+    fun `a 401 that a new bearer doesn't mend is a refusal`() = run {
+        val asked = async(Dispatchers.IO) { runCatching { transport.connect(TV) }.exceptionOrNull() }
+        server.next().answer(401)
+        val again = server.next()
+        again.answer(401)
+
+        val refused = asked.await() as DeviceRefused
+        assertEquals("Bearer bearer-2", again.headers["authorization"])
+        assertEquals(401 to 60_000L, refused.status to refused.pauseMs)
+        assertEquals(1, renewals)
+    }
+
+    /** The server says something every 20 s; the app's own calls give up after
+     *  20 s of nothing, the stream must not. */
+    @Test
+    fun `the stream is read for longer than the app's calls wait`() = run {
+        val impatient = client.newBuilder().readTimeout(300, TimeUnit.MILLISECONDS).build()
+        val transport = HttpDeviceTransport(impatient, server.base, "viewer", { clock }, scope)
+        val asked = async(Dispatchers.IO) { transport.connect(TV) }
+        val request = server.next()
+        request.stream()
+        val link = asked.await()
+
+        kotlinx.coroutines.delay(1_200)
+        request.say(": hb\n")
+
+        assertEquals(": hb", link.lines.receive())
+        link.close()
+    }
+
+    @Test
+    fun `a connect given up as its answer arrives leaves no connection open`() {
+        // A thread that runs what is queued only when the test says.
+        val queued = LinkedBlockingQueue<Runnable>()
+        val stepped = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = queued.put(block)
+        }
+        fun next() = checkNotNull(queued.poll(10, TimeUnit.SECONDS)) { "nothing queued in 10 s" }
+        val job = CoroutineScope(stepped).launch { transport.connect(TV) }
+        next().run()
+        val request = server.next()
+        request.stream()
+        // The answer is there, and not yet taken as the app is put away.
+        val taking = next()
+        job.cancel()
+        taking.run()
+
+        assertTrue(request.closedByTheApp())
     }
 
     @Test
