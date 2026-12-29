@@ -39,12 +39,18 @@ internal class Devices(
      *  another one took its place on the server. */
     private val keep: suspend (account: String, shown: Boolean) -> Unit,
 ) {
-    /** The accounts whose connection here was replaced: not opened again. */
+    /** The accounts whose connection here was replaced: not opened again until
+     *  the app was put away and comes to the front anew. Two connections
+     *  opened one right after the other can reach the server in the wrong
+     *  order, and the one told so is then the one that lives. */
     private val replaced = mutableSetOf<String>()
 
     suspend fun run() {
         inFront.distinctUntilChanged().collectLatest { front ->
-            if (!front) return@collectLatest
+            if (!front) {
+                replaced.clear()
+                return@collectLatest
+            }
             combine(account(), shown(), ::Pair).distinctUntilChanged().collectLatest { (id, shown) ->
                 if (id != null && id !in replaced && isOffered()) {
                     keep(id, shown)

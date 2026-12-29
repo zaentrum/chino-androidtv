@@ -2,6 +2,8 @@ package cloud.nalet.chino.tv.data.devices
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -9,6 +11,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** When the app's connection stands, and when it is closed. */
@@ -29,10 +32,10 @@ class DevicesTest {
     /** The accounts whose connection the server replaces. */
     private val replaces = mutableSetOf<String>()
 
-    private fun TestScope.devices() {
+    private fun TestScope.devices(accounts: Flow<String?> = account) {
         val devices = Devices(
             inFront = inFront,
-            account = { account },
+            account = { accounts },
             shown = { shown },
             offered = {
                 asked++
@@ -134,17 +137,53 @@ class DevicesTest {
     }
 
     @Test
-    fun `a connection that was replaced is not opened again for that account`() = runTest {
+    fun `a connection that was replaced is not opened again while the app stays in front`() = runTest {
+        replaces += "ada"
+        devices()
+
+        set(shown, false)
+        set(shown, true)
+        set(account, "bea")
+        set(account, "ada")
+
+        assertEquals(listOf("open ada", "open bea", "close bea"), said)
+    }
+
+    @Test
+    fun `it is opened again once the app was put away and comes to the front anew`() = runTest {
         replaces += "ada"
         devices()
 
         set(inFront, false)
         set(inFront, true)
-        set(shown, false)
-        assertEquals(listOf("open ada"), said)
-        set(account, "bea")
 
-        assertEquals(listOf("open ada", "open bea, not shown"), said)
+        assertEquals(listOf("open ada", "open ada"), said)
+    }
+
+    @Test
+    fun `a change of the account store that keeps the account connects nothing anew`() = runTest {
+        // Every renewed bearer is such a change.
+        val store = MutableSharedFlow<String?>(replay = 1)
+        store.tryEmit("ada")
+        devices(store)
+
+        repeat(3) {
+            store.tryEmit("ada")
+            runCurrent()
+        }
+
+        assertEquals(listOf("open ada"), said)
+    }
+
+    @Test
+    fun `a server that stays out of reach is asked about once a minute, not every second`() = runTest {
+        answers.clear()
+        answers += listOf<Boolean?>(null)
+        devices()
+
+        advanceTimeBy(600_000)
+
+        assertTrue("asked $asked times in ten minutes", asked in 12..18)
     }
 
     @Test
