@@ -4,7 +4,6 @@ import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.RetrofitFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -23,6 +22,7 @@ import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** What a refusal that names no wait is waited for. */
@@ -122,14 +122,12 @@ internal class HttpDeviceTransport(
             .build()
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private suspend fun Call.answer(): Response = suspendCancellableCoroutine { waiting ->
+        // Ends the call, also one whose answer came and was not yet taken.
         waiting.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onResponse(call: Call, response: Response) {
-                // Closed where nobody takes it any more: given up before it
-                // came, or between its coming and its being taken.
-                waiting.resume(response) { _, _, _ -> response.close() }
+                if (waiting.isActive) waiting.resume(response) else response.close()
             }
 
             override fun onFailure(call: Call, e: IOException) {
