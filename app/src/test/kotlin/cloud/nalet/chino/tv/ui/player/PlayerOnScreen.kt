@@ -64,6 +64,7 @@ import org.robolectric.shadows.MediaCodecInfoBuilder
 import org.robolectric.shadows.ShadowMediaCodecList
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 
 internal typealias PlayerRule = AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>
 
@@ -140,9 +141,15 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** The places saved, in seconds. */
     val saved = CopyOnWriteArrayList<Int>()
 
+    /** What the master's answer waits for; null while it doesn't. */
+    @Volatile var masterHeld: CountDownLatch? = null
+
     val server = LocalServer { _, path ->
         when {
-            path.contains("master.m3u8") -> masterStatus to master
+            path.contains("master.m3u8") -> {
+                masterHeld?.await()
+                masterStatus to master
+            }
             path.contains(".m3u8") -> 200 to MEDIA
             else -> null
         }
@@ -255,6 +262,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         itemId: String = "t1",
         sessions: PlaySessions? = null,
         mode: PlayMode = PlayMode.Title(itemId),
+        account: String = "viewer",
     ) = PlayerViewModel(
         sessions = sessions,
         api = api,
@@ -269,7 +277,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         baseUrl = server.origin,
         playCaps = { PlayCaps(query = "", surround = false) },
         takesReports = { true },
-        playsFor = { "viewer" },
+        playsFor = { account },
         clock = { 1_000_000L },
         playbackSettings = playbackSettings,
         subtitleLanguages = { subtitleLanguages },
@@ -344,6 +352,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
 
     fun stop() {
         tokenHeld?.complete(Unit)
+        masterHeld?.countDown()
         appScope.cancel()
         server.stop()
         ShadowMediaCodecList.reset()

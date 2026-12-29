@@ -3,13 +3,18 @@ package cloud.nalet.chino.tv.ui.player
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
 import androidx.media3.common.Player
 import cloud.nalet.chino.tv.ChinoTvApp
 import cloud.nalet.chino.tv.KeyEventBus
@@ -39,7 +44,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.IOException
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
 
 /** Two audio tracks, each in its own folder beside the master, as chino-stream
  *  lays a package out. */
@@ -77,8 +85,10 @@ class PlayerAsksTest {
     fun stop() {
         screen.stop()
         appScope.cancel()
-        // The TV's own settings are one for the whole run.
+        // The TV's own settings are one for the whole run, and so is who asked
+        // for a next or a previous title.
         autoSkip(true)
+        for (title in listOf("t0", "t2")) CarriedFrom.take(title, "viewer")
     }
 
     /** Auto-skip intros, the TV's own. Off where a test stands inside a part
@@ -90,18 +100,28 @@ class PlayerAsksTest {
     private var left = 0
     private val opened = mutableListOf<String>()
     private var onTop = true
-    private lateinit var vm: PlayerViewModel
+    private var onScreen by mutableStateOf<PlayerViewModel?>(null)
+
+    /** The view model of the player on the screen; another one is another
+     *  player's screen. */
+    private var vm: PlayerViewModel
+        get() = checkNotNull(onScreen)
+        set(value) {
+            onScreen = value
+        }
 
     private fun show(sessions: Boolean = false) {
         vm = screen.viewModel(sessions = if (sessions) routes.sessions(appScope) else null)
         screen.show {
             if (shown) {
-                PlayerScreen(
-                    viewModel = vm,
-                    onPlayNext = { opened += it },
-                    onClose = { left += 1; shown = false },
-                    isOnTop = { onTop },
-                )
+                key(vm) {
+                    PlayerScreen(
+                        viewModel = vm,
+                        onPlayNext = { opened += it },
+                        onClose = { left += 1; shown = false },
+                        isOnTop = { onTop },
+                    )
+                }
             }
         }
     }
@@ -174,14 +194,61 @@ class PlayerAsksTest {
     }
 
     @Test
-    fun `an ask that names nobody shows the controls without the line`() {
+    fun `an ask with no name, or one of spaces, is from another device`() {
         playing()
-        hidden()
 
-        ask("pause", from = null)
+        for (name in listOf(null, "", "   ")) {
+            hidden()
+            compose.onNodeWithText("from another device").assertDoesNotExist()
 
-        compose.onNodeWithContentDescription("Play").assertExists()
-        compose.onNodeWithText("from", substring = true).assertDoesNotExist()
+            ask("pause", from = name)
+
+            compose.onNodeWithText("from another device").assertExists()
+        }
+    }
+
+    @Test
+    fun `a key of the TV's own remote takes the line away, the controls stay`() {
+        val player = playing()
+
+        for (code in listOf(KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_DPAD_DOWN)) {
+            ask("pause")
+            showsFrom()
+
+            key(code)
+            compose.waitForIdle()
+
+            compose.onNodeWithText("from Alex's phone").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Playback speed").assertExists()
+        }
+        assertFalse(onMain { player.playWhenReady })
+    }
+
+    @Test
+    fun `a click in the player takes the line away, the controls stay`() {
+        playing()
+        ask("pause")
+        showsFrom()
+
+        compose.onRoot().performTouchInput { click(center) }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("from Alex's phone").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Playback speed").assertExists()
+    }
+
+    @Test
+    fun `an ask leaves the focus in a menu that is open`() {
+        val player = playing()
+        screen.ok("Audio track")
+        val row = compose.onNode(isFocused()).fetchSemanticsNode().id
+
+        ask("pause")
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+
+        assertEquals(row, compose.onNode(isFocused()).fetchSemanticsNode().id)
+        assertFalse(onMain { player.playWhenReady })
     }
 
     @Test
@@ -266,9 +333,23 @@ class PlayerAsksTest {
         assertEquals(true, ask("audio", track = "a0")?.done)
         screen.waitFor("English") { player.audioLanguage() == "en" }
 
-        assertEquals(AskAnswer.NOT_NOW, ask("audio", track = "a7"))
-        assertEquals(AskAnswer.NOT_NOW, ask("audio"))
+        assertEquals(AskAnswer.refused("cannot_play"), ask("audio", track = "a7"))
+        assertEquals(AskAnswer.refused("cannot_play"), ask("audio"))
         assertEquals("en", onMain { player.audioLanguage() })
+    }
+
+    @Test
+    fun `a track asked for before the player knows its tracks is not now`() {
+        screen.masterHeld = CountDownLatch(1)
+        show()
+        screen.waitFor("a player") { screen.playerIsUp }
+
+        assertEquals(AskAnswer.NOT_NOW, ask("audio", track = "a0"))
+        assertEquals(AskAnswer.NOT_NOW, ask("subtitles", track = "sub-7"))
+
+        screen.masterHeld?.countDown()
+        screen.player()
+        assertEquals(AskAnswer.refused("cannot_play"), ask("audio", track = "a7"))
     }
 
     @Test
@@ -284,8 +365,32 @@ class PlayerAsksTest {
         screen.waitFor("none on") { selectedSubtitle(player.currentTracks) == null }
         screen.waitFor("the beat says none") { routes.beats.last().second.subtitle?.toString() == "null" }
 
-        assertEquals(AskAnswer.NOT_NOW, ask("subtitles", track = "sub-9"))
+        assertEquals(AskAnswer.refused("cannot_play"), ask("subtitles", track = "sub-9"))
         assertNull(onMain { selectedSubtitle(player.currentTracks) })
+    }
+
+    @Test
+    fun `the beat says the speed the title plays at`() {
+        val player = playing(sessions = true)
+        screen.waitFor("the first beat") { routes.beats.any { it.second.rate == 1f } }
+
+        onMain { player.setPlaybackSpeed(1.5f) }
+
+        screen.waitFor("the speed") { routes.beats.last().second.rate == 1.5f }
+    }
+
+    @Test
+    fun `a title at its end is paused, and play there is not now`() {
+        val player = playing(sessions = true)
+        // The test's server has no picture to play to an end: a player with
+        // nothing left in it is at its end, still told to play.
+        onMain { player.clearMediaItems() }
+        screen.waitFor("the end") { player.playbackState == Player.STATE_ENDED }
+        assertTrue(onMain { player.playWhenReady })
+
+        screen.waitFor("the beat says it stands") { routes.beats.lastOrNull()?.second?.state == "paused" }
+        assertEquals(AskAnswer.NOT_NOW, ask("play"))
+        assertTrue(onMain { player.playWhenReady })
     }
 
     @Test
@@ -329,8 +434,40 @@ class PlayerAsksTest {
         assertEquals(listOf("t2"), opened)
         assertEquals(AskAnswer(true, "loading", 0), ask("previous"))
         assertEquals(listOf("t2", "t0"), opened)
-        // The player of the next one says who asked.
-        assertEquals("Alex's phone", CarriedFrom.take())
+        // The player of the one asked for says who asked.
+        assertEquals("Alex's phone", CarriedFrom.take("t0", "viewer"))
+    }
+
+    @Test
+    fun `who asked goes to the player of that title and that account, and to no other`() {
+        screen.episodes = listOf("t0", "t1", "t2")
+        val first = playing()
+        ask("next")
+
+        // Another title opened by hand, then the asked one for another account.
+        vm = screen.viewModel("t0")
+        val second = screen.player(after = first)
+        compose.onNodeWithText("from", substring = true).assertDoesNotExist()
+        vm = screen.viewModel("t2", account = "somebody")
+        val third = screen.player(after = second)
+        compose.onNodeWithText("from", substring = true).assertDoesNotExist()
+
+        vm = screen.viewModel("t2")
+        screen.player(after = third)
+        screen.waitFor("the line") {
+            compose.onAllNodesWithText("from Alex's phone").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun `who asked is carried for 20 seconds and no longer`() {
+        CarriedFrom.hold("Alex's phone", "t2", "viewer")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(19))
+        assertEquals("Alex's phone", CarriedFrom.take("t2", "viewer"))
+
+        CarriedFrom.hold("Alex's phone", "t2", "viewer")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(20))
+        assertNull(CarriedFrom.take("t2", "viewer"))
     }
 
     @Test
@@ -343,7 +480,7 @@ class PlayerAsksTest {
         assertNull(ask("next", late = { late }))
 
         assertEquals(emptyList<String>(), opened)
-        assertNull(CarriedFrom.take())
+        assertNull(CarriedFrom.take("t2", "viewer"))
     }
 
     @Test

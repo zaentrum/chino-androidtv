@@ -81,6 +81,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -603,7 +606,7 @@ private fun ExoPlayback(
         val listed = tracks.firstOrNull { track -> track.selected && subtitleMenu.all.any { it.id == track.id } }
         viewModel.reportPlay(
             cloud.nalet.chino.tv.data.play.PlayReport(
-                paused = !player.playWhenReady,
+                paused = stateOf(player) == "paused",
                 positionSec = (at / 1000L).toInt(),
                 height = player.videoFormat?.height?.takeIf { it > 0 },
                 loading = player.playbackState == Player.STATE_BUFFERING,
@@ -1092,19 +1095,26 @@ private fun ExoPlayback(
         viewModel.reportTelemetry("audio_select", mapOf("label" to label))
     }
 
-    // Who asked for what is on the screen, for as long as the controls show;
-    // and the asks that left the player paused, whose focus is play's.
-    var askedBy by remember { mutableStateOf(CarriedFrom.take()) }
+    // Who asked for what is on the screen, for as long as the controls show:
+    // null where nobody did, empty where the ask named nobody. And the asks
+    // that left the player paused, whose focus is play's.
+    var askedBy by remember { mutableStateOf<String?>(null) }
     var pausedByAsk by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        CarriedFrom.take(viewModel.mode.itemId, viewModel.accountId())?.let { askedBy = it }
+    }
 
     suspend fun episode(ask: DeviceAsk, late: () -> Boolean, resolve: suspend () -> String?): AskAnswer? {
         val play = onPlayNext.takeIf { ready.parentSeriesId != null } ?: return AskAnswer.NOT_NOW
+        val account = viewModel.accountId()
         var opened = false
-        playEpisode(resolve, play) {
-            val still = !late() && isOnTop()
-            if (still) CarriedFrom.hold(ask.from)
-            opened = still
-            still
+        val open: (String) -> Unit = { next ->
+            CarriedFrom.hold(ask.from.orEmpty(), next, account)
+            play(next)
+        }
+        playEpisode(resolve, open) {
+            opened = !late() && isOnTop()
+            opened
         }
         return when {
             opened -> AskAnswer.done("loading", 0)
@@ -1113,8 +1123,12 @@ private fun ExoPlayback(
         }
     }
     val obey by rememberUpdatedState<suspend (DeviceAsk, () -> Boolean) -> AskAnswer?> obey@{ ask, late ->
+        // A track the player doesn't have is refused; before it knows its
+        // tracks there is no telling, and it is not now.
+        fun noTrack() = if (player.currentTracks.isEmpty) AskAnswer.NOT_NOW else AskAnswer.refused("cannot_play")
         when (ask.what) {
-            "play" -> play()
+            // A title at its end has nothing left to play.
+            "play" -> if (player.playbackState == Player.STATE_ENDED) return@obey AskAnswer.NOT_NOW else play()
             "pause" -> pause()
             "seek" -> {
                 val to = ask.positionSec ?: return@obey AskAnswer.NOT_NOW
@@ -1134,19 +1148,19 @@ private fun ExoPlayback(
             "previous" -> return@obey episode(ask, late, viewModel::resolvePrevEpisode)
             "audio" -> pickAudio(
                 audioTracks.firstOrNull { ask.track != null && audioName(player, it) == ask.track }
-                    ?: return@obey AskAnswer.NOT_NOW,
+                    ?: return@obey noTrack(),
             )
             "subtitles" -> pickSubtitle(
                 ask.track?.let { wanted ->
                     subtitleMenu.all.firstOrNull { entry ->
                         tracks.firstOrNull { it.id == entry.id }?.let { subtitleName(player, it) } == wanted
-                    } ?: return@obey AskAnswer.NOT_NOW
+                    } ?: return@obey noTrack()
                 },
             )
             else -> return@obey AskAnswer.refused("cannot_play")
         }
         // The controls show for it, as for the TV's own remote.
-        askedBy = ask.from
+        askedBy = ask.from.orEmpty()
         noteInteraction()
         if (!player.playWhenReady) pausedByAsk++
         AskAnswer.done(stateOf(player), (player.currentPosition / 1000L).toInt())
@@ -1176,6 +1190,9 @@ private fun ExoPlayback(
                 "ChinoPlayKey",
                 "$phase $name (${e.keyCode}) chrome=$controllerVisible repeat=${e.repeatCount}",
             )
+            // From a key of the TV's own remote on, it is the person in front
+            // of it who steers: who asked before is no longer said.
+            if (e.action == android.view.KeyEvent.ACTION_DOWN) askedBy = null
             // Stop leaves the player whatever is open over it: a menu, the
             // info, a countdown, which BACK would close first.
             if (closesOnStop(e, close)) return@handler true
@@ -1395,7 +1412,15 @@ private fun ExoPlayback(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            // A tap or a click in the player says the same as a key.
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) askedBy = null
+                    }
+                }
+            },
     ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),

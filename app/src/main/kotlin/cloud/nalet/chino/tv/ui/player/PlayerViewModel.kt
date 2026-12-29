@@ -214,6 +214,9 @@ class PlayerViewModel(
      *  active as each is sent. */
     private val playsForAccount = OpenedFor(appScope, playsFor)
 
+    /** The id of the account the title plays for. */
+    suspend fun accountId(): String? = playsForAccount.account()?.accountId
+
     /** What the mode asks the server for: nothing is asked that it does not. */
     val requests: PlayRequests = mode.requests
 

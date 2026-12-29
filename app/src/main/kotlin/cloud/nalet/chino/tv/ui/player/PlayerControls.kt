@@ -332,7 +332,8 @@ internal fun PlayerTopChrome(
     // (chino-web parity). Null hides the button. Back is unchanged.
     onHome: (() -> Unit)? = null,
     // The device that asked for what just happened (section 14.7.6,
-    // figure 14.20); null where it wasn't another device, or gave no name.
+    // figure 14.20); null where it wasn't another device, blank where it
+    // gave no name.
     from: String? = null,
 ) {
     Row(
@@ -387,7 +388,11 @@ internal fun PlayerTopChrome(
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
-                    text = stringResource(R.string.player_from, shownName(from)),
+                    text = if (from.isBlank()) {
+                        stringResource(R.string.player_from_another)
+                    } else {
+                        stringResource(R.string.player_from, shownName(from))
+                    },
                     color = ChinoFg,
                     fontSize = 16.sp,
                     maxLines = 1,

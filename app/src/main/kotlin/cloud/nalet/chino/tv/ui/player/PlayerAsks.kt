@@ -69,9 +69,10 @@ private fun PlayerViewModel.whyNoPlayer(): String {
     }
 }
 
-/** The state a player is in, as a beat and an answer name it. */
+/** The state a player is in, as a beat and an answer name it. One at its end
+ *  stands: it is paused, whatever it was told to do. */
 internal fun stateOf(player: Player): String = when {
-    !player.playWhenReady -> "paused"
+    !player.playWhenReady || player.playbackState == Player.STATE_ENDED -> "paused"
     player.playbackState == Player.STATE_BUFFERING || player.playbackState == Player.STATE_IDLE -> "loading"
     else -> "playing"
 }
@@ -110,15 +111,22 @@ private const val NAME_SHOWN = 32
 private const val FROM_CARRIED_MS = 20_000L
 
 /** Who asked for the next or the previous title, held for the player that
- *  shows it. */
+ *  shows that title for that account. */
 internal object CarriedFrom {
-    private var from: String? = null
-    private var at = 0L
+    private class Held(val from: String, val itemId: String, val accountId: String?, val at: Long)
 
-    fun hold(name: String?) {
-        from = name
-        at = SystemClock.elapsedRealtime()
+    private var held: Held? = null
+
+    /** [from] is empty where the ask named nobody. */
+    fun hold(from: String, itemId: String, accountId: String?) {
+        held = Held(from, itemId, accountId, SystemClock.elapsedRealtime())
     }
 
-    fun take(): String? = from.takeIf { SystemClock.elapsedRealtime() - at < FROM_CARRIED_MS }.also { from = null }
+    /** Who asked for [itemId], played for [accountId]: taken once, and null
+     *  for any other title or account. */
+    fun take(itemId: String, accountId: String?): String? {
+        val mine = held?.takeIf { it.itemId == itemId && it.accountId == accountId } ?: return null
+        held = null
+        return mine.from.takeIf { SystemClock.elapsedRealtime() - mine.at < FROM_CARRIED_MS }
+    }
 }
