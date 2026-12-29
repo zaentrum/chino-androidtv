@@ -374,21 +374,27 @@ internal fun PlayerTopChrome(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        // The phone stands close to its line, not a control's gap apart.
         if (from != null) {
-            Icon(
-                imageVector = Lucide.Smartphone,
-                contentDescription = null,
-                tint = ChinoFg,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = stringResource(R.string.player_from, shownName(from)),
-                color = ChinoFg,
-                fontSize = 16.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 360.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Lucide.Smartphone,
+                    contentDescription = null,
+                    tint = ChinoFg,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = stringResource(R.string.player_from, shownName(from)),
+                    color = ChinoFg,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 360.dp),
+                )
+            }
         }
     }
 }
