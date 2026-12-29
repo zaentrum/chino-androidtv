@@ -4,9 +4,12 @@ import android.app.Application
 import android.content.Context
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.ChinoTvApp
+import cloud.nalet.chino.tv.MainActivity
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.ServerConfig
 import cloud.nalet.chino.tv.data.ServerConfigStore
+import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.addons.HeaderServer
 import cloud.nalet.chino.tv.data.addons.Reply
 import cloud.nalet.chino.tv.data.auth.Account
@@ -18,6 +21,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
@@ -67,7 +71,11 @@ class DevicesWiringTest {
     }
 
     @After
-    fun stop() = server.stop()
+    fun stop() {
+        // The TV's own settings are one for the whole run.
+        runBlocking { SettingsStore(ctx).setShownOnDevices(true) }
+        server.stop()
+    }
 
     private fun waitFor(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 10_000_000_000
@@ -124,7 +132,49 @@ class DevicesWiringTest {
         waitFor("the beat") {
             server.seen.any { it.path == "/api/v1/play/sessions/s1/beat" && """"durationSec":100""" in it.body }
         }
+        // The connection and the session name one device: what plays is shown
+        // at the device that is asked.
+        waitFor("connected") { connects().isNotEmpty() }
+        val opened = server.seen.first { it.path == "/api/v1/play/sessions" }.body
+        assertEquals(deviceOf(opened), deviceOf(connects().first().body))
         container.appIsInFront(false)
         session.close()
+    }
+
+    private fun deviceOf(body: String) =
+        checkNotNull(Regex(""""device":\{"id":"([^"]+)"""").find(body)) { body }.groupValues[1]
+
+    @Test
+    fun `Show on my other devices switched off is what the connection says`() {
+        runBlocking { SettingsStore(ctx).setShownOnDevices(false) }
+        val container = AppContainer(ctx, accounts)
+
+        container.appIsInFront(true)
+        waitFor("connected") { connects().isNotEmpty() }
+        container.appIsInFront(false)
+
+        val body = connects().first().body
+        assertTrue(body, """"shown":false""" in body)
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `MainActivity started is the app in front, stopped is the app put away`() {
+        val app = ctx as ChinoTvApp
+        ChinoTvApp::class.java.getDeclaredField("container").apply { isAccessible = true }
+            .set(app, AppContainer(ctx, accounts))
+        // Made and started, never shown: no screen is drawn for this.
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create()
+
+        activity.start()
+        waitFor("connected") { connects().isNotEmpty() }
+        activity.stop()
+        Thread.sleep(500)
+        val stood = connects().size
+        // Longer than the first pauses: none comes any more.
+        val end = System.nanoTime() + 2_500_000_000
+        waitFor("a while") { System.nanoTime() > end }
+
+        assertEquals(stood, connects().size)
     }
 }
