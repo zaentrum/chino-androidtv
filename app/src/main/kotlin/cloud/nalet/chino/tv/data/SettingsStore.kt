@@ -43,6 +43,12 @@ class SettingsStore(context: Context) {
 
     val flow: Flow<AppSettings> = kept.map { it.settings }
 
+    /** **Show on my other devices** (section 14.7): the TV's own, on at
+     *  first, and no account's. */
+    val shownOnDevices: Flow<Boolean> = ds.data.map { it[KEY_DEVICES_SHOWN] ?: true }
+
+    suspend fun setShownOnDevices(v: Boolean) = ds.edit { it[KEY_DEVICES_SHOWN] = v }
+
     suspend fun setAutoSkipIntro(v: Boolean) = ds.edit { it[KEY_SKIP_INTRO] = v }
     suspend fun setAutoPlayNext(v: Boolean) = ds.edit { it[KEY_AUTOPLAY_NEXT] = v }
     suspend fun setCountdownSec(v: Int) = ds.edit { it[KEY_COUNTDOWN_SEC] = v.coerceIn(1, 15) }
@@ -76,5 +82,6 @@ class SettingsStore(context: Context) {
         val KEY_COUNTDOWN_SEC = intPreferencesKey("binge_countdown_sec")
         val KEY_SUB_LANG = stringPreferencesKey("subtitles_preferred_lang")
         val KEY_AUDIO_LANG = stringPreferencesKey("audio_preferred_lang")
+        val KEY_DEVICES_SHOWN = booleanPreferencesKey("devices_shown")
     }
 }

@@ -181,7 +181,10 @@ class ServerFeatures(
             } catch (e: Exception) {
                 null
             }
-            answer?.let { keepKinds(it.watchlistKinds); keepRows(it.homeRows); keepPlaybackSaid(it.playbackSettings) }
+            answer?.let {
+                _devicesNow.value = it.devices
+                keepKinds(it.watchlistKinds); keepRows(it.homeRows); keepPlaybackSaid(it.playbackSettings)
+            }
             answer
         }
     }
@@ -254,6 +257,23 @@ class ServerFeatures(
         }
         // The rest of the session's first answer stays as it was.
         if (on) mutex.withLock { features = features?.let(keepYes) }
+        return on
+    }
+
+    private val _devicesNow = MutableStateFlow(false)
+
+    /** [devices] as far as is known now, and as it changes: off until the
+     *  server has said so, as an older one refuses what it brings. Nothing is
+     *  kept of it on this device. */
+    val devicesNow: StateFlow<Boolean> = _devicesNow.asStateFlow()
+
+    /** Whether the account's devices know each other (features.devices,
+     *  section 14.7), held and asked again as [mostWatched] is; null where
+     *  the server couldn't be asked at all. */
+    suspend fun devices(): Boolean? {
+        if (features == null) return features()?.devices
+        val on = yesHolds({ it.devices }) { it.copy(devices = true) }
+        if (on) _devicesNow.value = true
         return on
     }
 

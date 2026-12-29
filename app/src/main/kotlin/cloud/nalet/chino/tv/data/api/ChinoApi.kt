@@ -719,6 +719,9 @@ data class ServerConfigResponse(val features: Features = Features()) {
          *  title was watched (change 16.C32): without it the watch history
          *  offers no "most watched". */
         @SerialName("history_most_watched") val historyMostWatched: Boolean = false,
+        /** The account's devices know each other (section 14.7): the app
+         *  keeps a connection, and its play sessions' beats say more. */
+        val devices: Boolean = false,
     )
 }
 

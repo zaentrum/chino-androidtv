@@ -570,6 +570,70 @@ class AppContainer internal constructor(
             server = { baseUrl },
             kept = cloud.nalet.chino.tv.data.play.KeptSessionServerOnDevice(appCtx),
             now = android.os.SystemClock::elapsedRealtime,
+            devices = { serverFeatures.devicesNow.value },
+        )
+    }
+
+    /** The players on the screen that do what another device asks. */
+    val askedPlayers = cloud.nalet.chino.tv.data.devices.AskedPlayers()
+
+    /** Whether the app is in front: its connection stands only then. A player
+     *  left behind is paused, so nothing plays while it isn't. */
+    private val inFront = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /** The app's one connection to the person's other devices, started the
+     *  first time the app is in front and kept by [appScope] from then on. It
+     *  builds nothing until an account is signed in, and nothing waits for
+     *  it. */
+    private val devices: kotlinx.coroutines.Job by lazy {
+        appScope.launch {
+            cloud.nalet.chino.tv.data.devices.Devices(
+                inFront = inFront,
+                account = { accountStore.activeAccountId },
+                shown = { settings.shownOnDevices },
+                offered = { serverFeatures.devices() },
+                keep = ::keepDeviceConnection,
+            ).run()
+        }
+    }
+
+    /** The app's activity started, or stopped. */
+    fun appIsInFront(front: Boolean) {
+        inFront.value = front
+        if (front) devices
+    }
+
+    private suspend fun keepDeviceConnection(account: String, shown: Boolean) {
+        suspend fun expiresAt() =
+            accountStore.snapshotBlocking().accounts.firstOrNull { it.id == account }?.expiresAtEpochMillis
+        cloud.nalet.chino.tv.data.devices.DeviceConnection(
+            transport = cloud.nalet.chino.tv.data.devices.HttpDeviceTransport(
+                client = retrofit.callFactory() as okhttp3.OkHttpClient,
+                baseUrl = baseUrl,
+                account = account,
+                now = android.os.SystemClock::elapsedRealtime,
+                scope = appScope,
+            ),
+            players = askedPlayers,
+            now = android.os.SystemClock::elapsedRealtime,
+            main = kotlinx.coroutines.Dispatchers.Main.immediate,
+            awaitNewBearer = {
+                cloud.nalet.chino.tv.data.devices.awaitNewBearer(
+                    expiresAt = ::expiresAt,
+                    // Renews it: it is about to run out.
+                    renew = { tokenManager.tokenOf(account) },
+                    wallClock = System::currentTimeMillis,
+                )
+            },
+        ).run(
+            cloud.nalet.chino.tv.data.devices.ConnectDevice(
+                device = cloud.nalet.chino.tv.data.play.PlayDevice(
+                    installationId.value(), cloud.nalet.chino.tv.data.play.tvName(appCtx), "tv",
+                ),
+                client = "chino-androidtv ${BuildConfig.VERSION_NAME}",
+                shown = shown,
+                can = cloud.nalet.chino.tv.data.devices.DEVICE_CAN,
+            ),
         )
     }
 

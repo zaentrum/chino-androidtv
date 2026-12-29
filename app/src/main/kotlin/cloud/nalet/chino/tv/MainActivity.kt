@@ -34,6 +34,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // In front: the app's connection to the person's other devices stands.
+    override fun onStart() {
+        super.onStart()
+        (application as ChinoTvApp).container.appIsInFront(true)
+    }
+
+    override fun onStop() {
+        (application as ChinoTvApp).container.appIsInFront(false)
+        super.onStop()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         KeyEventBus.dispatch(event) || super.dispatchKeyEvent(event)
 }

@@ -140,4 +140,31 @@ class ServerFeaturesTest {
         org.junit.Assert.assertEquals(false, features.playbackSettingsNow.value)
         org.junit.Assert.assertEquals(false, features.playbackSettings())
     }
+
+    @Test
+    fun `devices are off until the server says so, a no is asked again and a yes holds`() = runBlocking {
+        var says: Boolean? = null
+        val features = featuresOf { ServerConfigResponse.Features(devices = says ?: throw IOException("no connection")) }
+        assertFalse(features.devicesNow.value)
+        assertEquals("not asked is not a no", null, features.devices())
+        assertFalse(features.devicesNow.value)
+
+        says = false
+        assertEquals(false, features.devices())
+        says = true
+        assertEquals(true, features.devices())
+        assertTrue(features.devicesNow.value)
+        says = false
+        assertEquals(true, features.devices())
+        assertTrue(features.devicesNow.value)
+    }
+
+    @Test
+    fun `devices are known from the first answer, whatever asked it`() = runBlocking {
+        val features = featuresOf { ServerConfigResponse.Features(devices = true) }
+
+        features.feedback()
+
+        assertTrue(features.devicesNow.value)
+    }
 }
