@@ -46,10 +46,10 @@ the pixels differ fails the run, with the images of the difference in
 `app/build/outputs/roborazzi`. No device or emulator takes part, and no server
 but the tests' own: the API tests decode JSON shaped as chino-api writes it, an
 OkHttp interceptor answers most requests a test sends, a few
-(`SupHttpTest`, `SignInLapseTest`, `HttpDeviceTransportTest`) send real HTTP to
-a socket they open on 127.0.0.1, and the screens render under Robolectric at
-the TV's 960 × 540 dp. Robolectric downloads its Android runtime on the first
-run.
+(`SupHttpTest`, `SignInLapseTest`, `HttpDeviceTransportTest`,
+`DevicesWiringTest`) send real HTTP to a socket they open on 127.0.0.1, and the
+screens render under Robolectric at the TV's 960 × 540 dp. Robolectric
+downloads its Android runtime on the first run.
 
 ## Run it
 

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.media3.common.Player
 import cloud.nalet.chino.tv.ChinoTvApp
 import cloud.nalet.chino.tv.KeyEventBus
+import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.api.SidecarSubtitle
 import cloud.nalet.chino.tv.data.devices.AskAnswer
@@ -26,6 +27,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,7 +77,14 @@ class PlayerAsksTest {
     fun stop() {
         screen.stop()
         appScope.cancel()
+        // The TV's own settings are one for the whole run.
+        autoSkip(true)
     }
+
+    /** Auto-skip intros, the TV's own. Off where a test stands inside a part
+     *  and is not about the countdown, which would move the player by itself
+     *  some seconds on. */
+    private fun autoSkip(on: Boolean) = runBlocking { SettingsStore(compose.activity).setAutoSkipIntro(on) }
 
     private var shown by mutableStateOf(true)
     private var left = 0
@@ -216,6 +225,7 @@ class PlayerAsksTest {
 
     @Test
     fun `skip skips the part it names, and no other`() {
+        autoSkip(false)
         screen.segments = listOf(
             Segment("intro", 590_000, 660_000),
             Segment("credits", 7_000_000, 7_200_000),
@@ -280,6 +290,7 @@ class PlayerAsksTest {
 
     @Test
     fun `the beat says what plays, and says at once what was done`() {
+        autoSkip(false)
         screen.segments = listOf(Segment("recap", 590_000, 660_000))
         playing(sessions = true)
 

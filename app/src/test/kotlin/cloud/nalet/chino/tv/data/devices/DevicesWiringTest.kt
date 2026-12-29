@@ -1,0 +1,130 @@
+package cloud.nalet.chino.tv.data.devices
+
+import android.app.Application
+import android.content.Context
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.AppContainer
+import cloud.nalet.chino.tv.data.ServerConfig
+import cloud.nalet.chino.tv.data.ServerConfigStore
+import cloud.nalet.chino.tv.data.addons.HeaderServer
+import cloud.nalet.chino.tv.data.addons.Reply
+import cloud.nalet.chino.tv.data.auth.Account
+import cloud.nalet.chino.tv.data.auth.AccountStore
+import cloud.nalet.chino.tv.data.play.PlayReport
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
+
+/**
+ * A person's own devices as the app's graph builds it (change 14.C16): the
+ * connection stands while the app is in front, for the account chosen and with
+ * its bearer, an ask on it reaches the player on the screen, and a play
+ * session says more to such a server.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class DevicesWiringTest {
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+    private val server = HeaderServer { seen ->
+        when {
+            seen.path == "/api/config" -> Reply(200, """{"features":{"devices":true}}""")
+            // A stream that says its piece and ends: the app comes again.
+            seen.path == "/api/v1/me/devices/connect" -> Reply(200, hello() + ask("q1", """"do":"pause""""))
+            seen.path.startsWith("/api/v1/me/devices/asks/") -> Reply(204, "")
+            seen.path == "/api/v1/play/sessions" -> Reply(201, """{"id":"s1","stream":"pass-1","beatSeconds":30}""")
+            seen.path == "/api/v1/play/sessions/s1/beat" -> Reply(204, "")
+            else -> Reply(404)
+        }
+    }
+
+    private val accounts = AccountStore(
+        ctx.getSharedPreferences("devices-wiring-accounts", Context.MODE_PRIVATE).also { it.edit().clear().commit() },
+    )
+
+    private fun account(id: String) = Account(
+        id = id, displayName = id, email = "", accessToken = "$id-token",
+        refreshToken = "refresh", expiresAtEpochMillis = Long.MAX_VALUE, lastUsedAt = 0,
+    )
+
+    init {
+        runBlocking {
+            ServerConfigStore(ctx).save(
+                ServerConfig(baseUrl = "${server.origin}/api/", issuer = "${server.origin}/realms/test", clientId = "chino-tv"),
+            )
+            accounts.addOrUpdate(account("ben"))
+            accounts.addOrUpdate(account("anna"), setActive = true)
+        }
+    }
+
+    @After
+    fun stop() = server.stop()
+
+    private fun waitFor(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + 10_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < end) { "$what: not done in 10 s, asked: ${server.seen.map { it.path }}" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+            // The TV's own clock runs on, as a real one does.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(10))
+        }
+    }
+
+    private fun connects() = server.seen.filter { it.path == "/api/v1/me/devices/connect" }
+
+    @Test
+    fun `in front it connects as the account chosen and does what is asked, put away it closes`() {
+        val container = AppContainer(ctx, accounts)
+        container.askedPlayers.take { _, _ -> AskAnswer.done("paused", 7) }
+        assertEquals(0, connects().size)
+
+        container.appIsInFront(true)
+        waitFor("connected") { connects().isNotEmpty() }
+        val first = connects().first()
+        assertEquals("Bearer anna-token", first.headers["authorization"])
+        assertTrue(first.body, """"client":"chino-androidtv """ in first.body)
+        assertTrue(first.body, """"kind":"tv"""" in first.body)
+        assertTrue(first.body, """"shown":true""" in first.body)
+
+        waitFor("the answer") { server.seen.any { it.path == "/api/v1/me/devices/asks/q1" } }
+        val answer = server.seen.first { it.path == "/api/v1/me/devices/asks/q1" }
+        assertEquals("""{"done":true,"state":"paused","positionSec":7}""", answer.body)
+
+        runBlocking { accounts.setActive("ben") }
+        waitFor("the other account's") { connects().any { it.headers["authorization"] == "Bearer ben-token" } }
+
+        container.appIsInFront(false)
+        Thread.sleep(500)
+        val stood = connects().size
+        // Longer than the first pauses: none comes any more.
+        Thread.sleep(2_500)
+        assertEquals(stood, connects().size)
+    }
+
+    @Test
+    fun `a play session says more to a server that has devices`() {
+        val container = AppContainer(ctx, accounts)
+        container.appIsInFront(true)
+        waitFor("the server's word") { container.serverFeatures.devicesNow.value }
+
+        val session = container.playSessions.play("t1", null) { null }
+        runBlocking { session.settled() }
+        session.report(PlayReport(paused = true, positionSec = 3, durationSec = 100))
+
+        waitFor("the beat") {
+            server.seen.any { it.path == "/api/v1/play/sessions/s1/beat" && """"durationSec":100""" in it.body }
+        }
+        container.appIsInFront(false)
+        session.close()
+    }
+}
