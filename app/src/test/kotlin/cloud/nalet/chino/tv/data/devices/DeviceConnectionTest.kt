@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
 
 /** The connection of a device: opened, heard, lost and opened again, and the
  *  asks on it done in turn - never late. */
@@ -30,12 +32,16 @@ class DeviceConnectionTest {
 
     private val bearers = Channel<Unit>(Channel.UNLIMITED)
 
-    private fun TestScope.connection(server: FakeDeviceServer, spread: Double = 0.0): Job {
+    private fun TestScope.connection(
+        server: FakeDeviceServer,
+        spread: Double = 0.0,
+        main: CoroutineContext = StandardTestDispatcher(testScheduler),
+    ): Job {
         val connection = DeviceConnection(
             transport = server,
             players = players,
             now = { testScheduler.currentTime },
-            main = StandardTestDispatcher(testScheduler),
+            main = main,
             awaitNewBearer = { bearers.receive() },
             spread = { spread },
         )
@@ -269,6 +275,39 @@ class DeviceConnectionTest {
 
         assertEquals(emptyList<String>(), asked)
         assertEquals(emptyList<String>(), server.answers.map { it.first })
+    }
+
+    @Test
+    fun `an ask whose time passes while the main thread is held is neither done nor answered`() = runTest {
+        val server = server()
+        player()
+        val held = StandardTestDispatcher(TestCoroutineScheduler())
+        connection(server, main = held)
+        server.hear(hello(), this)
+
+        // In time as it is taken in turn; the thread it is done on is not
+        // free until long after.
+        server.hear(ask("q1", """"do":"play""""), this)
+        advanceTimeBy(30_000)
+        held.scheduler.runCurrent()
+        runCurrent()
+
+        assertEquals(emptyList<String>(), asked)
+        assertEquals(emptyList<String>(), server.answers.map { it.first })
+    }
+
+    @Test
+    fun `an answer that is slow to arrive holds up no ask`() = runTest {
+        val server = server()
+        player()
+        connection(server)
+        server.hear(hello(), this)
+        server.holdsAnswers = CompletableDeferred()
+
+        server.hear(ask("q1", """"do":"pause""""), this)
+        server.hear(ask("q2", """"do":"play""""), this)
+
+        assertEquals(listOf("q1", "q2"), asked)
     }
 
     @Test

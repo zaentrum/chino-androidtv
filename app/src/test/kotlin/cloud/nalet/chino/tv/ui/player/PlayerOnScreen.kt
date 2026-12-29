@@ -251,14 +251,18 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     }
 
     /** The view model of a player opened for [itemId], as its route makes one. */
-    fun viewModel(itemId: String = "t1", sessions: PlaySessions? = null) = PlayerViewModel(
+    fun viewModel(
+        itemId: String = "t1",
+        sessions: PlaySessions? = null,
+        mode: PlayMode = PlayMode.Title(itemId),
+    ) = PlayerViewModel(
         sessions = sessions,
         api = api,
         streamTokens = tokens,
         settingsStore = SettingsStore(compose.activity),
         telemetry = Telemetry(compose.activity) { null },
         bugReporter = BugReporter(api, emptyMap(), FilePendingReportStore(compose.activity.cacheDir)),
-        mode = PlayMode.Title(itemId),
+        mode = mode,
         appScope = appScope,
         progressSaves = ProgressSaves(),
         streamHttpClient = OkHttpClient(),

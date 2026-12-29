@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.data.devices
 
 import cloud.nalet.chino.tv.data.play.PlayDevice
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 
 /** The server's time as a connection's request arrived: hours away from any
@@ -42,6 +43,9 @@ internal class FakeDeviceServer(private val now: () -> Long) : DeviceTransport {
     /** What the next connections are refused with. */
     val refusals = ArrayDeque<Exception>()
 
+    /** While set, an answer sent is not taken until this completes. */
+    var holdsAnswers: CompletableDeferred<Unit>? = null
+
     private val links = mutableListOf<Channel<String>>()
 
     /** How many connections stood. */
@@ -61,6 +65,7 @@ internal class FakeDeviceServer(private val now: () -> Long) : DeviceTransport {
 
     override suspend fun answer(askId: String, answer: AskAnswer) {
         answers += askId to answer
+        holdsAnswers?.await()
     }
 
     /** Says [text] on the newest connection, line by line. */

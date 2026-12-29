@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.media3.common.Player
@@ -155,6 +156,12 @@ class PlayerAsksTest {
         hidden()
         compose.onNodeWithText("from Alex's phone").assertDoesNotExist()
         assertFalse(onMain { player.playWhenReady })
+
+        // Shown again by the TV's own remote, they say nothing of the phone.
+        key(KeyEvent.KEYCODE_MEDIA_PLAY)
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Pause").assertExists()
+        compose.onNodeWithText("from Alex's phone").assertDoesNotExist()
     }
 
     @Test
@@ -221,6 +228,23 @@ class PlayerAsksTest {
         assertEquals(AskAnswer(true, "loading", 660), ask("skip", part = "intro"))
         assertEquals(660_250L, onMain { player.currentPosition })
         assertEquals("behind it", AskAnswer.NOT_NOW, ask("skip", part = "intro"))
+    }
+
+    @Test
+    fun `a skip from a phone ends the countdown that ran for that part`() {
+        screen.segments = listOf(Segment("intro", 590_000, 660_000))
+        val player = playing()
+        screen.waitFor("the countdown") {
+            compose.onAllNodesWithText("Skipping intro", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        ask("skip", part = "intro")
+        ask("seek", positionSec = 100)
+        compose.mainClock.advanceTimeBy(5_000)
+        compose.waitForIdle()
+
+        // Nothing takes the player back to the end of the intro.
+        assertEquals(100_000L, onMain { player.currentPosition })
     }
 
     @Test
@@ -374,6 +398,15 @@ class PlayerAsksTest {
 
         assertEquals(AskAnswer.refused("title_not_found"), ask("play"))
         assertFalse(screen.playerIsUp)
+    }
+
+    @Test
+    fun `a trailer that isn't there is not there to play`() {
+        vm = screen.viewModel(mode = PlayMode.Extra("t1", "x1"))
+        screen.show { PlayerScreen(viewModel = vm, onClose = { left += 1 }) }
+        screen.waitFor("not available") { vm.state.value is PlayerUiState.NotAvailable }
+
+        assertEquals(AskAnswer.refused("title_not_found"), ask("play"))
     }
 
     @Test

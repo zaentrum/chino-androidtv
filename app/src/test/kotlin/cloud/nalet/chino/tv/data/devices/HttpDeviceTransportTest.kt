@@ -42,7 +42,11 @@ class HttpDeviceTransportTest {
         },
     ).build()
 
-    private val transport = HttpDeviceTransport(client, server.base, "viewer", { 4_000L }, scope)
+    /** The app's clock. */
+    @Volatile
+    private var clock = 4_000L
+
+    private val transport = HttpDeviceTransport(client, server.base, "viewer", { clock }, scope)
 
     @After
     fun tearDown() {
@@ -104,13 +108,18 @@ class HttpDeviceTransportTest {
     @Test
     fun `a 401 is answered with a new bearer`() = run {
         val asked = async(Dispatchers.IO) { transport.connect(TV) }
-        server.next().answer(401, """{"error":"unauthorized"}""")
+        val first = server.next()
+        clock = 9_000L
+        first.answer(401, """{"error":"unauthorized"}""")
         val again = server.next()
         again.stream()
-        asked.await().close()
+        val link = asked.await()
+        link.close()
 
         assertEquals("Bearer bearer-2", again.headers["authorization"])
         assertEquals(1, renewals)
+        // Counted from the request the server took, not from the first.
+        assertEquals(9_000L, link.sentAtMs)
     }
 
     @Test

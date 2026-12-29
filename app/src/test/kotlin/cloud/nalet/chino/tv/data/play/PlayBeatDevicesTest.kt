@@ -67,6 +67,17 @@ class PlayBeatDevicesTest {
     }
 
     @Test
+    fun `another title is loading until its player says otherwise`() = runTest {
+        val server = FakeSessionServer()
+        val session = session(server)
+
+        session.show("t2", atOnce = true)
+        runCurrent()
+
+        assertEquals("loading", server.beats.single().second.state)
+    }
+
+    @Test
     fun `before the player knows its tracks neither audio nor subtitle is said`() = runTest {
         val server = FakeSessionServer()
         val session = session(server)
