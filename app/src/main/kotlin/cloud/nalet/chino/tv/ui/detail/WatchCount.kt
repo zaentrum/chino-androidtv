@@ -61,7 +61,7 @@ internal fun WatchCount(
     if (words == null && allAccounts == null) return
     Column {
         words?.let { Text(text = it, color = wordsColor, style = style) }
-        allAccounts?.let { Text(text = it, color = daysColor, style = style) }
+        allAccounts?.let { Text(text = it, color = wordsColor, style = style) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             days.mapNotNull(::viewingDay).forEach { Text(text = it, color = daysColor, style = style) }
         }
