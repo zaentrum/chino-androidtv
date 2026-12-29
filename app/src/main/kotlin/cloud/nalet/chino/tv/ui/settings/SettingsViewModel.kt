@@ -135,6 +135,11 @@ class SettingsViewModel(
     /** The settings the account keeps (change 16.C34); null goes by the TV's
      *  own [store] alone. */
     private val playback: PlaybackSettings? = null,
+    /** Whether the server has a person's own devices (features.devices,
+     *  change 14.C16), asked where it hasn't said yet. */
+    private val devicesOffered: suspend () -> Boolean = { false },
+    /** The same as far as is known, asking nothing. */
+    private val devicesOfferedNow: () -> Boolean = { false },
 ) : ViewModel() {
     init { telemetry.event("screen_view", extra = mapOf("screen" to "settings")) }
 
@@ -263,6 +268,24 @@ class SettingsViewModel(
         }
     }
 
+    private val devicesAvailable = MutableStateFlow(devicesOfferedNow())
+
+    /** Show on my other devices, as this TV keeps it (change 14.C16); null
+     *  leaves the devices group out, where the server has no such thing. */
+    val devicesShown: StateFlow<Boolean?> =
+        combine(devicesAvailable, store.shownOnDevices) { offered, shown -> shown.takeIf { offered } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    init {
+        viewModelScope.launch { if (!devicesAvailable.value) devicesAvailable.value = devicesOffered() }
+    }
+
+    /** The switch pressed. The connection says it and connects anew. */
+    fun setShownOnDevices(on: Boolean) {
+        telemetry.event("setting_change", extra = mapOf("key" to "shownOnDevices", "value" to on.toString()))
+        viewModelScope.launch { store.setShownOnDevices(on) }
+    }
+
     private val _reportsTaken = MutableStateFlow(false)
 
     /** Whether the server takes bug reports: the Feedback section shows only
@@ -388,6 +411,8 @@ class SettingsViewModel(
                     homeRowsOfferedNow = container.serverFeatures::homeRowsNow,
                     accountSettings = container.accountSettings,
                     playback = container.playbackSettings,
+                    devicesOffered = { container.serverFeatures.devices() == true },
+                    devicesOfferedNow = { container.serverFeatures.devicesNow.value },
                 ) as T
         }
     }

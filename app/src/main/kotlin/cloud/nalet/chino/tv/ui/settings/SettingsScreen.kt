@@ -70,7 +70,9 @@ import cloud.nalet.chino.tv.ui.theme.partBottom
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.tv.material3.Text
 import androidx.tv.material3.Icon
+import androidx.compose.ui.res.stringResource
 import cloud.nalet.chino.tv.BuildConfig
+import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.ui.theme.Toast
 import com.composables.icons.lucide.Bug
 import androidx.compose.foundation.layout.size
@@ -119,6 +121,7 @@ fun SettingsScreen(
     val reportsTaken by viewModel.reportsTaken.collectAsState()
     val listsByKind by viewModel.listsByKind.collectAsState()
     val homeRows by viewModel.homeRows.collectAsState()
+    val devicesShown by viewModel.devicesShown.collectAsState()
     val bugReport by viewModel.bugReport.collectAsState()
     var showReportPanel by remember { mutableStateOf(false) }
     // The languages each setting offers (LanguageChoices.kt): the server's
@@ -149,6 +152,7 @@ fun SettingsScreen(
         "audio", "subtitles", "intro", "next", "countdown",
         "kinds".takeIf { listsByKind.shown != null },
         *(if (homeRows.hidden != null) HomeRow.entries.map { homeRowKey(it) } else emptyList()).toTypedArray(),
+        "devices".takeIf { devicesShown != null },
         "server".takeIf { onChangeServer != null },
         "report".takeIf { reportsTaken },
         "privacy",
@@ -316,6 +320,17 @@ fun SettingsScreen(
                     onChange = viewModel::setHomeRow,
                     modifierOf = { row -> Modifier.inReadingOrder(order, homeRowKey(row)) },
                 )
+            }
+            // Only where the server has a person's own devices.
+            devicesShown?.let { shown ->
+                Section(title = stringResource(R.string.devices_group)) {
+                    SwitchRow(
+                        label = stringResource(R.string.devices_shown),
+                        value = shown,
+                        onChange = viewModel::setShownOnDevices,
+                        modifier = Modifier.inReadingOrder(order, "devices"),
+                    )
+                }
             }
             if (onChangeServer != null) {
                 Section(title = "server") {
