@@ -235,7 +235,7 @@ class TrackLabelsTest {
         assertEquals("hr", languageTag("hbs-hrv"))
         // A file's own code beside it says nothing more.
         assertEquals("Indonesian", subtitleLabel(SubtitleLabelInput("ms-ind", "ind")))
-        assertEquals("Croatian · foreign-language parts only", subtitleLabel(SubtitleLabelInput("hbs-hrv", "Hrvatski", forced = true)))
+        assertEquals("Croatian", subtitleLabel(SubtitleLabelInput("hbs-hrv", "Hrvatski (Forced)")))
         // A region is no extlang.
         assertEquals("Spanish (Latin America)", languageName("es-419"))
         assertEquals("Chinese (Traditional, Taiwan)", languageName("zh-Hant-TW"))
@@ -290,14 +290,13 @@ class TrackLabelsTest {
         val lang: String?,
         val title: String?,
         val label: String,
-        val forced: Boolean = false,
         val sdh: Boolean = false,
         val tag: String? = null,
     )
 
     private fun check(cases: List<Case>) {
         for (c in cases) {
-            val input = SubtitleLabelInput(c.lang, c.title, c.forced, c.sdh)
+            val input = SubtitleLabelInput(c.lang, c.title, c.sdh)
             assertEquals("${c.lang} \"${c.title}\"", c.label, subtitleLabel(input))
             c.tag?.let { assertEquals("${c.lang} \"${c.title}\" is listed as", it, subtitleLanguage(c.lang, c.title)) }
         }
@@ -314,24 +313,22 @@ class TrackLabelsTest {
     )
 
     @Test
-    fun theKindInWordsAfterTheLanguageForcedFirst() = check(
+    fun theKindInWordsAfterTheLanguageNoneForTheForeignLanguageParts() = check(
         listOf(
             Case("eng", null, "English · for deaf and hard of hearing", sdh = true),
-            Case("eng", null, "English · foreign-language parts only", forced = true),
-            Case("eng", null, "English · foreign-language parts only · for deaf and hard of hearing", forced = true, sdh = true),
-            Case("zh-Hans", null, "Chinese (Simplified) · foreign-language parts only", forced = true),
             Case("eng", "English", "English"),
             Case("eng", "English SDH", "English · for deaf and hard of hearing"),
             Case("ger", null, "German"),
-            Case("ger", "German (forced)", "German · foreign-language parts only", forced = true),
+            // In no list: a title's "forced" names nothing.
+            Case("ger", "German (forced)", "German"),
         ),
     )
 
     @Test
     fun aLabelThatSaysTheKindItselfSaysItOnceInTheseWords() {
         val sdh = "English · for deaf and hard of hearing"
-        val forced = "English · foreign-language parts only"
-        val both = "English · foreign-language parts only · for deaf and hard of hearing"
+        val forced = "English"
+        val both = sdh
         check(
             listOf(
                 "English SDH" to sdh, "SDH" to sdh, "English [CC]" to sdh, "[CC]" to sdh,
@@ -339,7 +336,8 @@ class TrackLabelsTest {
                 "English (for the deaf and hard of hearing)" to sdh,
                 // A packager's NAME, and this rule's own words again.
                 "English · SDH" to sdh, sdh to sdh,
-                "English (Forced)" to forced, "Forced" to forced, "English Forced Narrative" to forced, forced to forced,
+                "English (Forced)" to forced, "Forced" to forced, "English Forced Narrative" to forced,
+                "English · foreign-language parts only" to forced,
                 "English · SDH (forced)" to both, "Forced, SDH" to both, both to both,
                 // A title that says nothing of a kind is no kind.
                 "English" to "English",
@@ -382,7 +380,7 @@ class TrackLabelsTest {
             Case("ja", "日本語", "Japanese"),
             // Named in a third language: still only the language.
             Case("ger", "Allemand", "German"),
-            Case("de", "Deutsch (Forced)", "German · foreign-language parts only"),
+            Case("de", "Deutsch (Forced)", "German"),
             Case("de", "Deutsch · Kommentar", "German · Kommentar"),
             // Another language's own name is something else.
             Case("de", "Español", "German · Español"),
@@ -451,7 +449,7 @@ class TrackLabelsTest {
             Case("por", "Brazilian", "Portuguese (Brazil)", tag = "pt-BR"),
             Case("por", "Portuguese - Brazilian", "Portuguese (Brazil)", tag = "pt-BR"),
             Case(
-                "spa", "Spanish (Latin American) (Forced)", "Spanish (Latin America) · foreign-language parts only",
+                "spa", "Spanish (Latin American) (Forced)", "Spanish (Latin America)",
                 tag = "es-419",
             ),
             // Another region than the tag's stays a word.
@@ -461,8 +459,8 @@ class TrackLabelsTest {
             // A region among other words is a word, its adjective too.
             Case("fre", "Canada Commentaire", "French · Canada Commentaire"),
             Case("por", "Brazilian Commentary", "Portuguese · Brazilian Commentary"),
-            // With the kind: once, after.
-            Case("spa", "Español (Latinoamérica) (Forced)", "Spanish (Latin America) · foreign-language parts only"),
+            // With a forced mark: the language alone.
+            Case("spa", "Español (Latinoamérica) (Forced)", "Spanish (Latin America)"),
         ),
     )
 
@@ -481,7 +479,7 @@ class TrackLabelsTest {
             Case("eng", "en-GB", "English (United Kingdom)", tag = "en-GB"),
             // In brackets after the language's name, and with the kind.
             Case("por", "Português (PT-BR)", "Portuguese (Brazil)", tag = "pt-BR"),
-            Case("por", "PT-BR (Forced)", "Portuguese (Brazil) · foreign-language parts only", tag = "pt-BR"),
+            Case("por", "PT-BR (Forced)", "Portuguese (Brazil)", tag = "pt-BR"),
             // The tag's own again says nothing more; a code alone is the language.
             Case("pt-BR", "PT-BR", "Portuguese (Brazil)", tag = "pt-BR"),
             Case("por", "pt", "Portuguese", tag = "pt"),
@@ -506,7 +504,7 @@ class TrackLabelsTest {
             Case("fre", "Français (CA)", "French (Canada)", tag = "fr-CA"),
             Case("ger", "Deutsch (CH)", "German (Switzerland)", tag = "de-CH"),
             Case("chi", "中文（TW）", "Chinese (Taiwan)", tag = "zh-TW"),
-            Case("spa", "Español (419) (Forced)", "Spanish (Latin America) · foreign-language parts only", tag = "es-419"),
+            Case("spa", "Español (419) (Forced)", "Spanish (Latin America)", tag = "es-419"),
             // The language's own code where it is none of its regions: the
             // language (El Salvador, Argentina and Canada speak other
             // languages most).
@@ -537,7 +535,7 @@ class TrackLabelsTest {
             Case("eng", "Commentary", "English · Commentary"),
             Case("eng", "English Commentary", "English Commentary"),
             Case("eng", "Commentary (SDH)", "English · Commentary · for deaf and hard of hearing"),
-            Case("ger", "Signs & Songs", "German · Signs & Songs · foreign-language parts only", forced = true),
+            Case("ger", "Signs & Songs (Forced)", "German · Signs & Songs"),
             // "English" on a British English track: the name says it.
             Case("en-GB", "English", "English (United Kingdom)"),
             // A made track's label, its script in the name already.
@@ -565,8 +563,7 @@ class TrackLabelsTest {
             Case("eng", "English (2)", "English"),
             Case("eng", "SDH", "English · for deaf and hard of hearing"),
             Case("eng", "English · SDH (2)", "English · for deaf and hard of hearing"),
-            Case("ger", null, "German · foreign-language parts only", forced = true),
-            Case("ger", "Forced", "German · foreign-language parts only", forced = true),
+            Case("ger", "Forced", "German"),
             Case("und", null, "Unknown"),
         ),
     )
@@ -579,7 +576,7 @@ class TrackLabelsTest {
             Case("zxx", "Signs", "No dialogue · Signs"),
             Case("und", "Signs & Songs", "Signs & Songs"),
             Case("und", "und", "Unknown"),
-            Case("", "Forced", "Unknown · foreign-language parts only", forced = true),
+            Case("", "Forced", "Unknown"),
             Case(null, null, "Unknown"),
             Case("mul", null, "Multiple languages"),
             Case("mis", "Signs", "Other language · Signs"),

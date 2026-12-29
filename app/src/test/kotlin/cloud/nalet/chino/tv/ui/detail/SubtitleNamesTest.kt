@@ -31,6 +31,21 @@ class SubtitleNamesTest {
     }
 
     @Test
+    fun `the foreign-language parts are in no list, as chino-api or the label says`() {
+        assertEquals(
+            "English",
+            subtitleNames(
+                listOf(
+                    Subtitle(lang = "eng"),
+                    Subtitle(lang = "ger", forced = true),
+                    Subtitle(lang = "fre", label = "Forced"),
+                ),
+            ),
+        )
+        assertNull(subtitleNames(listOf(Subtitle(lang = "eng", forced = true))))
+    }
+
+    @Test
     fun `the names that fit are listed and the rest counted, none cut`() {
         val names = listOf("Arabic", "Chinese", "English", "French", "German")
         // Room for all of them.

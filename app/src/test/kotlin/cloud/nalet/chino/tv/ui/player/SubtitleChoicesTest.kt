@@ -97,7 +97,7 @@ class SubtitleChoicesTest {
         // A track Media3 lists with such a label and no flag is forced in the menu.
         val entry = subtitleEntry(SubtitleTrackInfo("side:b", "eng", "English (foreign parts only)", image = true))
         assertTrue(entry.forced)
-        assertEquals("English · foreign-language parts only", entry.label)
+        assertEquals("English", entry.label)
     }
 
     @Test
@@ -276,15 +276,13 @@ class SubtitleChoicesTest {
             SubtitleTrackInfo("side:4", "eng", "SDH"),
         )
         val menu = subtitleMenu(packaged, preferred = "off", serverLanguages = listOf("en", "de"))
-        assertEquals(
-            listOf("English", "English · for deaf and hard of hearing", "English · foreign-language parts only", "German"),
-            labels(menu.top),
-        )
+        assertEquals(listOf("English", "English · for deaf and hard of hearing", "German"), labels(menu.top))
         assertTrue(menu.more.isEmpty())
+        assertEquals(listOf("side:2"), menu.parts.map { it.id })
     }
 
     @Test
-    fun `within a language plain, for deaf and hard of hearing, foreign-language parts only, a duplicate once`() {
+    fun `within a language plain, then for deaf and hard of hearing, a duplicate once - the parts apart, each once`() {
         val messy = listOf(
             SubtitleTrackInfo("a", "eng", "Forced", forced = true),
             SubtitleTrackInfo("b", "eng", "SDH"),
@@ -294,15 +292,8 @@ class SubtitleChoicesTest {
             SubtitleTrackInfo("f", "eng", "Forced, SDH", forced = true),
         )
         val menu = subtitleMenu(messy, preferred = "en", serverLanguages = emptyList())
-        assertEquals(
-            listOf(
-                "English",
-                "English · for deaf and hard of hearing",
-                "English · foreign-language parts only",
-                "English · foreign-language parts only · for deaf and hard of hearing",
-            ),
-            labels(menu.top),
-        )
+        assertEquals(listOf("English", "English · for deaf and hard of hearing"), labels(menu.top))
+        assertEquals(listOf("a", "f"), menu.parts.map { it.id })
         // The first of the three plain ones in the player's order.
         assertEquals("c", menu.top.first().id)
     }
@@ -315,8 +306,8 @@ class SubtitleChoicesTest {
             SubtitleTrackInfo("emb:5", "ger", "Deutsch (Forced)", forced = true),
         )
         val menu = subtitleMenu(german, preferred = "de", serverLanguages = listOf("de"))
-        assertEquals(listOf("German", "German · foreign-language parts only"), labels(menu.top))
-        assertEquals(listOf("emb:3", "emb:5"), menu.top.map { it.id })
+        assertEquals(listOf("emb:3" to "German"), menu.all.map { it.id to it.label })
+        assertEquals(listOf("emb:5"), menu.parts.map { it.id })
     }
 
     @Test
@@ -564,7 +555,8 @@ class SubtitleChoicesTest {
             "off",
             listOf("en"),
         )
-        assertEquals(listOf("English · foreign-language parts only"), labels(forced.all))
+        assertTrue(forced.all.isEmpty())
+        assertEquals(listOf("emb:4" to "English"), forced.parts.map { it.id to it.label })
         assertEquals("emb:4", autoSubtitle(forced, audioLang = "eng", preferred = "off")?.id)
         // Untagged tracks that read the same are one.
         assertEquals(1, subtitleMenu(listOf(SubtitleTrackInfo("a", "und", "Signs"), SubtitleTrackInfo("b", "", "Signs")), "off", listOf("en")).more.size)
@@ -673,38 +665,139 @@ class SubtitleChoicesTest {
 
     @Test
     fun `a subtitle as text and as pictures is one entry, the text one`() {
-        assertEquals(
-            listOf("English", "English · foreign-language parts only", "German", "German · foreign-language parts only"),
-            labels(dubbedMenu.top),
-        )
-        assertEquals("side:en-forced", dubbedMenu.top[1].id)
+        assertEquals(listOf("English", "German"), labels(dubbedMenu.top))
+        assertEquals(listOf("side:en-forced", "side:de-forced"), dubbedMenu.parts.map { it.id })
         // Pictures alone stay.
         assertEquals("side:p", subtitleMenu(listOf(SubtitleTrackInfo("side:p", "eng", image = true)), "off", listOf("en")).top.single().id)
     }
 
     @Test
-    fun `a preferred language with only its foreign-language parts takes them`() {
-        val forcedOnly = subtitleMenu(listOf(SubtitleTrackInfo("side:de-forced", "ger", forced = true)), "de", emptyList())
-        assertEquals("side:de-forced", autoSubtitle(forcedOnly, audioLang = "eng", preferred = "de")?.id)
+    fun `parts in the preferred language are no subtitles in it - the audio's parts, else none`() {
+        val german = SubtitleTrackInfo("side:de-forced", "ger", forced = true)
+        val english = SubtitleTrackInfo("side:en-forced", "eng", forced = true)
+        assertNull(autoSubtitle(subtitleMenu(listOf(german), "de", emptyList()), audioLang = "eng", preferred = "de"))
+        assertEquals("side:en-forced", autoSubtitle(subtitleMenu(listOf(german, english), "de", emptyList()), "eng", "de")?.id)
+    }
+
+    // The foreign-language parts: in no list, on wherever no listed subtitle
+    // is (change 12.C4).
+
+    @Test
+    fun `no row for the parts, in no language, whatever says a track is one`() {
+        // chino-api's forced on a sidecar, the file's flag on a stream, a name
+        // that says so: on a stream, on a sidecar no flag came with, on a
+        // rendition.
+        val sidecars = listOf(
+            SidecarSubtitle(id = "api", lang = "eng", url = "u", format = "webvtt", forced = true),
+            SidecarSubtitle(id = "named", lang = "ger", label = "Forced", url = "u", format = "pgs"),
+            SidecarSubtitle(id = "full", lang = "ger", url = "u", format = "webvtt"),
+        )
+        val streams = listOf(
+            InfoTrack(index = 0, codec = "subrip", language = "fre", forced = true),
+            InfoTrack(index = 1, codec = "subrip", language = "ita", name = "Italian (foreign parts only)"),
+        )
+        val loaded = sideLoadedSubtitles(sidecars, streams) { "u$it" }
+        val tracks = loaded.map { SubtitleTrackInfo(it.id, it.language, it.label, it.forced, it.sdh) } +
+            SubtitleTrackInfo("0#0", "spa", "Spanish (Forced)")
+        for (server in listOf(emptyList(), listOf("en", "de", "fr", "it", "es"))) {
+            val menu = subtitleMenu(tracks, "en", server, listOf("es"))
+            assertEquals(listOf("side:full"), menu.all.map { it.id })
+            assertEquals(setOf("side:api", "side:named", "emb:0", "emb:1", "0#0"), menu.parts.map { it.id }.toSet())
+        }
+    }
+
+    @Test
+    fun `a track for the parts and for the deaf and hard of hearing is one for the parts`() {
+        val menu = subtitleMenu(listOf(SubtitleTrackInfo("emb:1", "eng", "Forced, SDH", forced = true, sdh = true)), "off", emptyList())
+        assertTrue(menu.all.isEmpty())
+        assertEquals("emb:1", foreignParts(menu, "eng")?.id)
+    }
+
+    /** What the player plays once the viewer picks Off, for audio in [audio]. */
+    private fun offOn(audio: String?) = SubtitleSession().also { it.viewerPicks(null) }.on(dubbedMenu, audio)
+
+    @Test
+    fun `off leaves the parts of the audio's language on, and they follow the audio`() {
+        assertEquals("side:en-forced", offOn("eng"))
+        assertEquals("side:de-forced", offOn("de"))
+        // None in the new language: nothing is on.
+        assertNull(offOn("fre"))
+        // Audio in no known language: nothing.
+        for (audio in listOf("und", "zxx", "", null)) assertNull(audio.toString(), offOn(audio))
+    }
+
+    @Test
+    fun `while a listed subtitle is on the parts are not`() {
+        val session = SubtitleSession()
+        session.viewerPicks("side:de")
+        assertEquals("side:de", session.on(dubbedMenu, "eng"))
+        assertEquals("side:de", session.on(dubbedMenu, "de"))
+        // Off again: the parts, at once.
+        session.viewerPicks(null)
+        assertEquals("side:de-forced", session.on(dubbedMenu, "de"))
+        // The player's own pick is a listed one too.
+        val auto = SubtitleSession()
+        auto.playerChose("side:en")
+        assertEquals("side:en", auto.on(dubbedMenu, "eng"))
+        // One the title no longer has, after a reload, is not on: the parts are.
+        session.viewerPicks("side:gone")
+        assertEquals("side:de-forced", session.on(dubbedMenu, "de"))
+    }
+
+    @Test
+    fun `a region of the audio or of the parts makes no difference, the first in the menu's order`() {
+        fun parts(vararg tags: String) =
+            subtitleMenu(tags.map { SubtitleTrackInfo(it, it, forced = true) }, "off", emptyList())
+        // "pt-BR" audio takes "pt" parts, and "pt-PT" ones where they are all there is.
+        assertEquals("pt", foreignParts(parts("pt"), "pt-BR")?.id)
+        assertEquals("pt-PT", foreignParts(parts("pt-PT"), "pt-BR")?.id)
+        // Two of them: the bare name first, then by name - not by the audio's region.
+        assertEquals("pt", foreignParts(parts("pt-PT", "pt-BR", "pt"), "pt-PT")?.id)
+        assertEquals("pt-BR", foreignParts(parts("pt-PT", "pt-BR"), "pt-PT")?.id)
+    }
+
+    @Test
+    fun `two parts in the audio's language - the first in the menu's order, text before pictures`() {
+        val two = listOf(
+            SubtitleTrackInfo("emb:1", "eng", "Commentary", forced = true),
+            SubtitleTrackInfo("emb:2", "eng", forced = true),
+        )
+        assertEquals("emb:1", foreignParts(subtitleMenu(two, "off", emptyList()), "eng")?.id)
+        // The file's own before the one the server attached.
+        val attached = listOf(SubtitleTrackInfo("side:9", "eng", "Signs", forced = true)) + two
+        assertEquals("emb:1", foreignParts(subtitleMenu(attached, "off", emptyList()), "eng")?.id)
+        // A text one before a picture one, wherever it stands.
+        val picture = listOf(SubtitleTrackInfo("emb:0", "eng", "Signs", forced = true, image = true), two[1])
+        assertEquals("emb:2", foreignParts(subtitleMenu(picture, "off", emptyList()), "eng")?.id)
+    }
+
+    @Test
+    fun `the sidecar and the stream of the same parts are one, the file's own`() {
+        val menu = subtitleMenu(
+            listOf(SubtitleTrackInfo("side:1", "en", forced = true), SubtitleTrackInfo("emb:3", "eng", "English (Forced)")),
+            "off",
+            emptyList(),
+        )
+        assertEquals(listOf("emb:3"), menu.parts.map { it.id })
     }
 
     @Test
     fun `the player decides at the start and as the audio's language changes until the viewer picks`() {
         val session = SubtitleSession()
         assertTrue(session.playerDecides("eng"))
-        session.playerChose("side:en-forced")
-        assertEquals("side:en-forced", session.chosen)
+        session.playerChose("side:de")
+        assertEquals("side:de", session.chosen)
         // English 5.1 to English, "eng" to "en": the same language, no change.
         assertFalse(session.playerDecides("en"))
         assertFalse(session.playerDecides("eng"))
-        // The German dub: decided again, and the forced track goes with it.
+        // The German dub: decided again, the setting's subtitles go and the
+        // dub's parts are on.
         assertTrue(session.playerDecides("ger"))
-        session.playerChose(autoSubtitle(dubbedMenu, "ger", "off")?.id)
-        assertEquals("side:de-forced", session.chosen)
-        // A language without one: off.
+        session.playerChose(null)
+        assertEquals("side:de-forced", session.on(dubbedMenu, "ger"))
+        // A language without them: off.
         assertTrue(session.playerDecides("fre"))
-        session.playerChose(autoSubtitle(dubbedMenu, "fre", "off")?.id)
-        assertNull(session.chosen)
+        assertNull(session.on(dubbedMenu, "fre"))
         // The viewer's Off (or a track): theirs for the rest of the playback.
         session.viewerPicks(null)
         assertTrue(session.viewerPicked)

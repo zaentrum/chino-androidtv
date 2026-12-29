@@ -94,11 +94,14 @@ real values always come from the connected server at runtime.
   · AI", "Chinese · Cantonese"); words in its own label that only name the
   language again are dropped wherever they stand ("Deutsch Kommentar" is
   "German · Kommentar"), and tracks that read the same show once, never
-  numbered, the file's own first.
+  numbered, the file's own first. Subtitles for the foreign-language parts
+  only (forced) are in no list, and a title with no other subtitles and one
+  audio track has no subtitles button.
   What comes on by itself: your subtitle language when the audio is in
-  another language, else the foreign-language parts only in the language of
-  the audio, which follow the audio into another language; nothing else, and
-  a pick in the menu, Off included, holds for the rest of the playback
+  another language. Whenever no listed subtitle is on, Off included, the
+  foreign-language parts in the language of the audio are, and they follow
+  the audio into another language; nothing else. A pick in the menu holds for
+  the rest of the playback
 - Trailers: a trailer your server has plays in the app's one player, with the
   controls, quality, audio and subtitle menus and remote a title has, from the
   start with sound, and closes at its end; it writes no progress, so Continue

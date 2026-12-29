@@ -38,7 +38,9 @@ import cloud.nalet.chino.tv.data.api.ProgressResponse
 import cloud.nalet.chino.tv.data.api.QualityRung
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.api.SegmentsResponse
+import cloud.nalet.chino.tv.data.api.SidecarSubtitle
 import cloud.nalet.chino.tv.data.api.StreamTokenResponse
+import cloud.nalet.chino.tv.data.api.SubtitlesResponse
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
@@ -99,6 +101,12 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** The server's subtitle languages, as the player is given them. */
     @Volatile var subtitleLanguages = emptyList<String>()
 
+    /** The title's sidecar subtitles. */
+    @Volatile var sidecars = emptyList<SidecarSubtitle>()
+
+    /** The master's answer. */
+    @Volatile var master = MASTER
+
     /** /play/info fails. */
     @Volatile var infoFails = false
 
@@ -125,7 +133,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
 
     val server = LocalServer { _, path ->
         when {
-            path.contains("master.m3u8") -> masterStatus to MASTER
+            path.contains("master.m3u8") -> masterStatus to master
             path.contains(".m3u8") -> 200 to MEDIA
             else -> null
         }
@@ -161,6 +169,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                 audioTracks = infoAudio,
             )
             "itemSegments" -> SegmentsResponse(segments)
+            "itemSubtitles" -> SubtitlesResponse(sidecars)
             "similar" -> {
                 nextAsked += 1
                 whenNextAsked()

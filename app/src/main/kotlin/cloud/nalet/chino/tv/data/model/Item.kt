@@ -108,6 +108,8 @@ data class Subtitle(
     val label: String? = null,
     val format: String? = null,
     val default: Boolean = false,
+    /** The foreign-language parts only, as chino-api says. */
+    val forced: Boolean = false,
 )
 
 @Serializable

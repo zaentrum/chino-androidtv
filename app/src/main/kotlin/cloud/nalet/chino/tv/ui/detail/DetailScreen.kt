@@ -82,6 +82,7 @@ import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.episodeCode
 import cloud.nalet.chino.tv.data.model.fileEntries
 import cloud.nalet.chino.tv.ui.player.languageOrLabel
+import cloud.nalet.chino.tv.ui.player.saysForced
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -1471,9 +1472,11 @@ private val ALPHABETICAL: java.text.Collator = java.text.Collator.getInstance(ja
 internal fun subtitleNames(subtitles: List<cloud.nalet.chino.tv.data.model.Subtitle>): String? =
     subtitleNameList(subtitles).joinToString(", ").takeIf { it.isNotBlank() }
 
-/** [subtitleNames], one name each. */
+/** [subtitleNames], one name each. The foreign-language parts - as chino-api
+ *  or the label says - are in no list. */
 internal fun subtitleNameList(subtitles: List<cloud.nalet.chino.tv.data.model.Subtitle>): List<String> =
     subtitles
+        .filterNot { it.forced || saysForced(it.label) }
         .mapNotNull { languageOrLabel(it.lang, it.label) }
         .distinct()
         .sortedWith(ALPHABETICAL)

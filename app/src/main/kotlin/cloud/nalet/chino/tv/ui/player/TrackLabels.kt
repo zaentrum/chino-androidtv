@@ -761,19 +761,11 @@ data class SubtitleLabelInput(
     val lang: String?,
     /** Its own label: the sidecar's, the rendition's NAME, /play/info's name. */
     val title: String? = null,
-    /** Forced: only the lines in another language than the audio's. A title
-     *  that says so counts too. */
-    val forced: Boolean = false,
     /** For the deaf and hard of hearing, where the player knows it other than
      *  by the title (an HLS rendition's characteristics); a title that says
      *  so ([isSdhSubtitle]) counts too. */
     val sdh: Boolean = false,
 )
-
-/** What a forced subtitle is, after its language ("English · foreign-language
- *  parts only"): the lines a film shows in another language than its audio's,
- *  not the dialogue. */
-const val FORCED_SUBTITLE_KIND = "foreign-language parts only"
 
 /** What a subtitle for the deaf and hard of hearing is, after its language
  *  ("English · for deaf and hard of hearing"). */
@@ -864,15 +856,14 @@ private fun titleWithoutKind(title: String): String =
  * that ("English · Commentary", "German · AI", "Chinese · Cantonese") - not
  * the words of it that only name the language again, in any language
  * ("Deutsch", "中文") - or alone for a track tagged with no language, else
- * "Unknown"; then its kind in words - "foreign-language parts only" for a
- * forced one, "for deaf and hard of hearing" for one with sound described,
- * both in that order. A title that says the kind itself ("English SDH",
- * "[CC]", "German (forced)") says it once, in these words. chino-web's
+ * "Unknown"; then "for deaf and hard of hearing" for one with sound
+ * described. A title that says it itself ("English SDH", "[CC]") says it
+ * once, in these words. The foreign-language parts have no words here: they
+ * stand in no list, and a title's "forced" is dropped. chino-web's
  * subtitleLabel: the same track has the same name there.
  */
 fun subtitleLabel(track: SubtitleLabelInput): String {
     val raw = track.title?.trim().orEmpty()
-    val forced = track.forced || saysForced(raw)
     val sdh = track.sdh || isSdhSubtitle(raw)
     val (lang, title) = readTitle(titleWithoutKind(raw), track.lang)
     val name = languageName(lang)
@@ -885,8 +876,7 @@ fun subtitleLabel(track: SubtitleLabelInput): String {
         name.lowercase().contains(lower) -> name
         else -> "$name · $title"
     }
-    val kinds = listOfNotNull(FORCED_SUBTITLE_KIND.takeIf { forced }, SDH_SUBTITLE_KIND.takeIf { sdh })
-    return (listOf(label) + kinds).joinToString(" · ")
+    return if (sdh) "$label · $SDH_SUBTITLE_KIND" else label
 }
 
 /** The labels, the second and later of the ones that read the same numbered

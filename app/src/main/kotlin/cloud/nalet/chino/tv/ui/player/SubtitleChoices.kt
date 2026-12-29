@@ -39,22 +39,27 @@ import java.util.Locale
  * script has a run of its own,
  * the bare name first and the others in alphabetical order; within a run
  * the plain track comes first, then the one for the deaf and hard of
- * hearing, then the foreign-language parts only, then one the platform made
- * ("· AI"). Tracks that would read the same show once, never numbered: one
- * inside the file before one the server attached, a text one before a
- * picture one, otherwise the first in the file; an untagged one that reads
- * as a language ("English" on "und") stands for its twin, in its language.
+ * hearing, then one the platform made ("· AI"). Tracks that would read the
+ * same show once, never numbered: one inside the file before one the server
+ * attached, a text one before a picture one, otherwise the first in the file;
+ * an untagged one that reads as a language ("English" on "und") stands for
+ * its twin, in its language.
+ *
+ * The foreign-language parts - a forced track, only the lines in another
+ * language than the audio's - stand in no list (change 12.C4). Whatever says
+ * a track is one counts: chino-api's forced, the file's flag, its name; one
+ * that is for the deaf and hard of hearing too is still one.
  *
  * What comes on by itself: the viewer's preferred subtitle language, where
- * the title has it and the audio is in another language; else the
- * foreign-language parts only in the language of the audio that plays.
- * Nothing else - subtitles in the audio's own language are the viewer's to
- * pick, and no track comes on because it comes first or a file flags it
- * default. The player decides as the playback starts and again
- * whenever the audio's language changes, until the viewer picks in the menu;
- * from then on the subtitles are theirs, Off included, for the rest of the
- * playback (SubtitleSession). One subtitle at a time: picking one turns the
- * other off.
+ * the menu lists it and the audio is in another language. And whenever no
+ * listed subtitle is on, Off included, the foreign-language parts in the
+ * language of the audio that plays, following the audio. Nothing else -
+ * subtitles in the audio's own language are the viewer's to pick, and no
+ * track comes on because it comes first or a file flags it default. The
+ * player decides the listed one as the playback starts and again whenever the
+ * audio's language changes, until the viewer picks in the menu; from then on
+ * the listed subtitle, or Off, is theirs for the rest of the playback
+ * (SubtitleSession). One subtitle at a time: picking one turns the other off.
  */
 
 /** The subtitle formats that are pictures rather than text. */
@@ -193,9 +198,15 @@ data class SubtitleEntry(
 }
 
 /** The subtitle menu: [top] the languages that matter here, [more] what
- *  "more languages" opens - empty when the title has nothing more. */
-data class SubtitleMenu(val top: List<SubtitleEntry>, val more: List<SubtitleEntry>) {
-    /** Every entry, in the menu's order. */
+ *  "more languages" opens - empty when the title has nothing more. [parts]
+ *  are the foreign-language parts, which the menu never shows: what comes on
+ *  where no listed subtitle is on ([foreignParts]). */
+data class SubtitleMenu(
+    val top: List<SubtitleEntry>,
+    val more: List<SubtitleEntry>,
+    val parts: List<SubtitleEntry> = emptyList(),
+) {
+    /** Every entry the menu lists, in its order. */
     val all: List<SubtitleEntry> get() = top + more
 }
 
@@ -266,7 +277,7 @@ private fun kindOf(forced: Boolean, sdh: Boolean): SubtitleKindOrder = when {
 /** The menu entry of one track: its label and tag by [subtitleLabel] and
  *  [subtitleLanguage], its kind as its flags or its title say it. */
 fun subtitleEntry(track: SubtitleTrackInfo): SubtitleEntry {
-    val input = SubtitleLabelInput(track.lang, track.title, track.forced, track.sdh)
+    val input = SubtitleLabelInput(track.lang, track.title, track.sdh)
     val forced = track.forced || saysForced(track.title)
     val sdh = track.sdh || isSdhSubtitle(track.title)
     return SubtitleEntry(
@@ -355,11 +366,14 @@ fun ownLanguages(audioSetting: String?, device: String?): List<String> = buildLi
  * Within a language each region or script has a run of its own, the bare
  * name first, the others in alphabetical order ("Chinese", "Chinese
  * (Simplified)", "Chinese (Simplified) · AI", "Chinese (Traditional)"); within
- * a run plain, for the deaf and hard of hearing, foreign-language parts only,
- * then the platform's ("· AI"), each in the file's order - the file's own
- * tracks (a package's renditions, an original's streams) before the sidecars
- * attached to it. Tracks that would read the same show once, in the first's
- * place, never numbered ([standsForBoth]).
+ * a run plain, for the deaf and hard of hearing, then the platform's ("· AI"),
+ * each in the file's order - the file's own tracks (a package's renditions, an
+ * original's streams) before the sidecars attached to it. Tracks that would
+ * read the same show once, in the first's place, never numbered
+ * ([standsForBoth]).
+ *
+ * The foreign-language parts are in neither: they are [SubtitleMenu.parts],
+ * each once, in the same runs.
  */
 fun subtitleMenu(
     tracks: List<SubtitleTrackInfo>,
@@ -371,13 +385,17 @@ fun subtitleMenu(
     // The file's order: its own tracks before the sidecars attached to it.
     val fileOrder = compareBy<Item> { it.entry.sidecar }.thenBy { it.order }
     val inFile = tracks.mapIndexed { i, t -> Item(subtitleEntry(t), i) }.sortedWith(fileOrder)
-    // One of each name, in the place of the first of them.
-    val byLabel = LinkedHashMap<String, Item>()
-    for (item in inFile) {
-        val seen = byLabel[item.entry.label]
-        byLabel[item.entry.label] = if (seen == null) item else seen.copy(entry = standsForBoth(seen.entry, item.entry))
+    // One of each name, in the place of the first of them: among the listed
+    // ones and among the foreign-language parts, which read like them.
+    fun once(items: List<Item>): List<Item> {
+        val byLabel = LinkedHashMap<String, Item>()
+        for (item in items) {
+            val seen = byLabel[item.entry.label]
+            byLabel[item.entry.label] = if (seen == null) item else seen.copy(entry = standsForBoth(seen.entry, item.entry))
+        }
+        return byLabel.values.toList()
     }
-    val unique = byLabel.values.toList()
+    val unique = once(inFile.filter { !it.entry.forced })
     // A language's tracks: a run per region or script, the bare name first,
     // the others by their names; in a run by kind, then in the file's order.
     val kinds = compareBy<Item> { it.entry.ai }.thenBy { it.entry.kind }.then(fileOrder)
@@ -420,41 +438,56 @@ fun subtitleMenu(
     val more = rest.values.map { group -> normalizeLang(group.first().entry.tag) to runs(group) }.sortedWith(
         compareBy(ALPHABETICAL) { (base, items) -> if (base.isEmpty()) items.first().entry.label else languageName(base) },
     )
-    return SubtitleMenu(top = blocks.values.flatMap(::runs).map { it.entry }, more = more.flatMap { it.second }.map { it.entry })
+    val parts = once(inFile.filter { it.entry.forced })
+        .groupBy { normalizeLang(it.entry.tag) }.values.flatMap(::runs)
+    return SubtitleMenu(
+        top = blocks.values.flatMap(::runs).map { it.entry },
+        more = more.flatMap { it.second }.map { it.entry },
+        parts = parts.map { it.entry },
+    )
+}
+
+/**
+ * The foreign-language parts that go with audio in [audioLang], or null: the
+ * first in that language, a region or script aside, a text one before a
+ * picture one. None for audio in no known language.
+ */
+fun foreignParts(menu: SubtitleMenu, audioLang: String?): SubtitleEntry? {
+    val audio = normalizeLang(audioLang)
+    if (audio.isEmpty()) return null
+    val inAudio = menu.parts.filter { normalizeLang(it.tag) == audio }
+    return inAudio.firstOrNull { !it.image } ?: inAudio.firstOrNull()
 }
 
 /**
  * The subtitle that comes on by itself, or null for off: the viewer's
- * preferred subtitle language ([preferred]) where the title has it and the
+ * preferred subtitle language ([preferred]) where the menu lists it and the
  * audio that plays ([audioLang]) is in another, known, language - its first
- * track in the menu that is not the foreign-language parts only, else that
- * one; otherwise the foreign-language parts only in the language of the
- * audio, a text one before a picture one. Subtitles in the audio's own
- * language are the viewer's to pick; never another language, and never a
- * track because it comes first or is flagged default (docs/chino, subtitles).
+ * track in the menu; otherwise the foreign-language parts in the language of
+ * the audio ([foreignParts]). Subtitles in the audio's own language are the
+ * viewer's to pick; never another language, and never a track because it
+ * comes first or is flagged default (docs/chino, subtitles).
  */
 fun autoSubtitle(menu: SubtitleMenu, audioLang: String?, preferred: String?): SubtitleEntry? {
-    val all = menu.all
     val audio = normalizeLang(audioLang)
     if (audio.isEmpty()) return null
     if (asksForSubtitles(preferred) && normalizeLang(preferred) != audio) {
         val want = languageTag(preferred)
-        val inLang = all.filter { languageMatch(want, it.tag) != null }
-        (inLang.firstOrNull { !it.forced } ?: inLang.firstOrNull())?.let { return it }
+        menu.all.firstOrNull { languageMatch(want, it.tag) != null }?.let { return it }
     }
-    val forced = all.filter { it.forced && normalizeLang(it.tag) == audio }
-    return forced.firstOrNull { !it.image } ?: forced.firstOrNull()
+    return foreignParts(menu, audio)
 }
 
 /**
- * Who decides a playback's subtitles. The player, as it starts and again
- * whenever the audio's language changes ([autoSubtitle]), until the viewer
- * picks in the subtitles menu; from then on the viewer, for the rest of the
- * playback - its reloads included: an Off stays off whatever the audio, and a
- * track picked stays on. A switch between a track's stereo and 5.1 renditions
- * is no change of language and changes nothing. Who decides and when as
- * chino-mobile's and chino-web's SubtitleSession has it; what the player
- * decides is [autoSubtitle].
+ * Who decides a playback's listed subtitle. The player, as it starts and
+ * again whenever the audio's language changes ([autoSubtitle]), until the
+ * viewer picks in the subtitles menu; from then on the viewer, for the rest
+ * of the playback - its reloads included: an Off stays off whatever the
+ * audio, and a track picked stays on. Where none is on, the foreign-language
+ * parts of the audio that plays are ([on]), the viewer's Off or not. A switch
+ * between a track's stereo and 5.1 renditions is no change of language and
+ * changes nothing. Who decides and when as chino-mobile's and chino-web's
+ * SubtitleSession has it; what the player decides is [autoSubtitle].
  */
 class SubtitleSession {
     /** The viewer has picked in the subtitles menu: a track, or Off. */
@@ -468,8 +501,8 @@ class SubtitleSession {
      *  for. */
     private var decidedFor: String = ""
 
-    /** The subtitle on - the player's choice or the viewer's - by its menu
-     *  id; null for off. What a rebuilt player switches on again. */
+    /** The listed subtitle on - the player's choice or the viewer's - by its
+     *  menu id; null for off. What a rebuilt player switches on again. */
     var chosen: String? = null
         private set
 
@@ -485,10 +518,16 @@ class SubtitleSession {
         return true
     }
 
-    /** The player's choice ([autoSubtitle]): [id] on, or null for off. */
+    /** The player's choice: the listed subtitle [id] on, or null for off. */
     fun playerChose(id: String?) {
         if (!viewerPicked) chosen = id
     }
+
+    /** The track the player plays for audio in [audioLang]: the listed one
+     *  chosen, where the menu still has it, else that audio's foreign-language
+     *  parts; null for none. */
+    fun on(menu: SubtitleMenu, audioLang: String?): String? =
+        chosen?.takeIf { id -> menu.all.any { it.id == id } } ?: foreignParts(menu, audioLang)?.id
 
     /** The viewer picked [id] in the menu, or Off (null): theirs from now on. */
     fun viewerPicks(id: String?) {

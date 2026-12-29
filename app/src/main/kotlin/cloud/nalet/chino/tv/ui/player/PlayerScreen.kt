@@ -451,14 +451,14 @@ private fun ExoPlayback(
         subtitleMenu(tracks.map { it.info }, ready.subtitlePreference, ready.serverSubtitleLanguages, own)
     }
     // What comes on by itself (autoSubtitle): the viewer's preferred
-    // subtitle language when the audio is in another language and the title
-    // has it, else the foreign-language parts only in the language of the
-    // audio that plays - decided as the
-    // playback starts and again when the audio's language changes, until the
-    // viewer picks in the menu (SubtitleSession, the view model's: it holds
-    // past a reload, whose player switches the same subtitle on again). Read
-    // off the player's own tracks each time they change, so a rebuilt
-    // player's are the ones it acts on.
+    // subtitle language when the audio is in another language and the menu
+    // lists it - decided as the playback starts and again when the audio's
+    // language changes, until the viewer picks in the menu (SubtitleSession,
+    // the view model's: it holds past a reload, whose player switches the
+    // same subtitle on again). Where no listed one is on, the
+    // foreign-language parts of the audio that plays are, the viewer's Off or
+    // not. Read off the player's own tracks each time they change, so a
+    // rebuilt player's are the ones it acts on.
     LaunchedEffect(player, tracks, audioTracks) {
         if (tracks.isEmpty() && audioTracks.isEmpty()) return@LaunchedEffect
         // The audio track the viewer picked, on a player built anew: switched
@@ -472,13 +472,22 @@ private fun ExoPlayback(
         val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
         if (session.playerDecides(audioLanguage)) {
             val auto = autoSubtitle(subtitleMenu, audioLanguage, ready.subtitlePreference)
-            session.playerChose(auto?.id)
+            // The parts are not chosen: they follow the audio by themselves.
+            session.playerChose(auto?.takeUnless { it.forced }?.id)
             if (auto != null) {
                 viewModel.reportTelemetry(if (auto.forced) "subtitle_forced" else "subtitle_auto", mapOf("label" to auto.label))
             }
         }
-        selectSubtitle(player, tracks, session.chosen)
+        selectSubtitle(player, tracks, session.on(subtitleMenu, audioLanguage))
     }
+    // The listed subtitle that is on; the foreign-language parts are none.
+    val listedOn = tracks.firstOrNull { track -> track.selected && subtitleMenu.all.any { it.id == track.id } }?.id
+    // The subtitles button, where there is something for it: a listed
+    // subtitle, or a second audio track, whose title's menu holds "off" alone
+    // (docs/chino, subtitles: states).
+    val offersSubtitles = subtitleMenu.all.isNotEmpty() || audioTracks.size > 1
+    // For the remote's subtitles key, whose handler is set up once.
+    val subtitlesOffered by rememberUpdatedState(offersSubtitles)
     // The picture size of the video format Media3 plays (width to height) —
     // on Auto, the rung ExoPlayer has stepped to; null until the first frame.
     var playingSize by remember(player) { mutableStateOf<Pair<Int, Int>?>(null) }
@@ -982,7 +991,7 @@ private fun ExoPlayback(
                     // remote button. Toggle: pressing the same button while
                     // its panel is open dismisses it.
                     android.view.KeyEvent.KEYCODE_CAPTIONS -> {
-                        showSubtitlePanel = !showSubtitlePanel
+                        showSubtitlePanel = subtitlesOffered && !showSubtitlePanel
                         if (showSubtitlePanel) {
                             // One menu at a time.
                             showAudioPanel = false
@@ -1254,10 +1263,12 @@ private fun ExoPlayback(
                     onAudio = if (audioTracks.size > 1) {
                         { showAudioPanel = true }
                     } else null,
-                    onSubtitles = { showSubtitlePanel = true },
+                    onSubtitles = if (offersSubtitles) {
+                        { showSubtitlePanel = true }
+                    } else null,
                     // A button is marked while its menu is open, and the
-                    // subtitles' while one is on.
-                    captionsOn = showSubtitlePanel || tracks.any { it.selected },
+                    // subtitles' while a listed one is on.
+                    captionsOn = showSubtitlePanel || listedOn != null,
                     onQuality = if (menu != null) {
                         { showQualityPanel = true }
                     } else null,
@@ -1304,14 +1315,15 @@ private fun ExoPlayback(
         if (showSubtitlePanel) {
             SubtitlePanel(
                 menu = subtitleMenu,
-                selected = tracks.firstOrNull { it.selected }?.id,
+                selected = listedOn,
                 onSelect = { entry ->
                     // The viewer's from now on, for the rest of the playback:
-                    // nothing comes on by itself any more, and after their
-                    // Off nothing at all. One at a time: the pick replaces
-                    // what was on.
+                    // no listed subtitle comes on by itself any more. After
+                    // their Off the foreign-language parts still do. One at a
+                    // time: the pick replaces what was on.
                     viewModel.subtitleSession.viewerPicks(entry?.id)
-                    selectSubtitle(player, tracks, entry?.id)
+                    val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
+                    selectSubtitle(player, tracks, viewModel.subtitleSession.on(subtitleMenu, audioLanguage))
                     val label = if (entry == null) "Subtitles off" else "Subtitles: ${entry.label}"
                     bannerMessage = label
                     showSubtitlePanel = false
@@ -1822,26 +1834,27 @@ private fun NextEpisodeButton(
 @Composable
 internal fun SubtitlePanel(
     menu: SubtitleMenu,
-    /** The menu id of the subtitle on; null for off. */
+    /** The menu id of the subtitle on; null for off. One the menu doesn't
+     *  list - the foreign-language parts - counts as off. */
     selected: String?,
     onSelect: (SubtitleEntry?) -> Unit,
 ) {
-    val selectedInMore = selected != null && menu.more.any { it.id == selected }
+    val on = selected?.takeIf { id -> menu.all.any { it.id == id } }
+    val selectedInMore = on != null && menu.more.any { it.id == on }
     var moreOpen by remember { mutableStateOf(selectedInMore) }
     // The row the menu opens on: the subtitle on, else "off".
-    val focusOn = selected?.takeIf { id -> menu.all.any { it.id == id } }
+    val focusOn = on
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     MenuPopover(header = "subtitles", minWidth = 380.dp) {
         ChoiceRow(
             label = SUBTITLES_OFF_NAME,
-            selected = selected == null,
+            selected = on == null,
             focusRequester = focusRequester.takeIf { focusOn == null },
             onClick = { onSelect(null) },
         )
-        if (menu.all.isEmpty()) ChoiceNote("No subtitles available")
         menu.top.forEach { entry ->
-            SubtitleRow(entry, entry.id == selected, focusRequester.takeIf { entry.id == focusOn }, onSelect)
+            SubtitleRow(entry, entry.id == on, focusRequester.takeIf { entry.id == focusOn }, onSelect)
         }
         if (menu.more.isNotEmpty()) {
             ChoiceRow(
@@ -1852,7 +1865,7 @@ internal fun SubtitlePanel(
             )
             if (moreOpen) {
                 menu.more.forEach { entry ->
-                    SubtitleRow(entry, entry.id == selected, focusRequester.takeIf { entry.id == focusOn }, onSelect)
+                    SubtitleRow(entry, entry.id == on, focusRequester.takeIf { entry.id == focusOn }, onSelect)
                 }
             }
         }
