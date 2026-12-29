@@ -23,6 +23,11 @@ internal const val DEVICE_SILENCE_MS = 45_000L
  *  answer: the first, the second, ... and the last for every one after. */
 internal val DEVICE_PAUSES_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L)
 
+/** Only after a connection that stood this long do the pauses start over: a
+ *  server or a proxy that greets and closes at once is not asked every
+ *  second. */
+private const val DEVICE_STOOD_MS = 60_000L
+
 /** How much longer a pause may be, so that the apps a server that stopped
  *  lost don't all come back at once. */
 private const val DEVICE_SPREAD = 0.25
@@ -111,9 +116,11 @@ internal class DeviceConnection(
                 null
             }
             if (link != null) {
-                val (ended, greeted) = read(link, asks)
+                val opened = now()
+                val ended = read(link, asks)
                 // A connection that stood: the next pause is the first again.
-                if (greeted) failures = 0
+                // One greeted and closed at once did not.
+                if (now() - opened >= DEVICE_STOOD_MS) failures = 0
                 when (ended) {
                     Ended.Replaced -> break
                     Ended.Renewed -> continue
@@ -127,8 +134,8 @@ internal class DeviceConnection(
         doing.cancel()
     }
 
-    /** Reads [link] to its end: how it ended, and whether it said hello. */
-    private suspend fun read(link: DeviceLink, asks: SendChannel<Waiting>): Pair<Ended, Boolean> = coroutineScope {
+    /** Reads [link] to its end: how it ended. */
+    private suspend fun read(link: DeviceLink, asks: SendChannel<Waiting>): Ended = coroutineScope {
         var renewed = false
         val renewal = launch {
             awaitNewBearer()
@@ -140,7 +147,6 @@ internal class DeviceConnection(
         // time the request was on its way, so an ask counts as older than it
         // is, never as younger.
         var ahead: Long? = null
-        var greeted = false
         var ended: Ended? = null
         try {
             while (ended == null) {
@@ -152,10 +158,7 @@ internal class DeviceConnection(
                 when (val said = reader.line(line)) {
                     is Said.Comment -> if (said.text == "replaced") ended = Ended.Replaced
                     is Said.Event -> when (said.name) {
-                        "hello" -> {
-                            greeted = true
-                            ahead = decode(DeviceHello.serializer(), said.data)?.arrived?.minus(link.sentAtMs)
-                        }
+                        "hello" -> ahead = decode(DeviceHello.serializer(), said.data)?.arrived?.minus(link.sentAtMs)
                         "ask" -> decode(DeviceAsk.serializer(), said.data)?.let { ask ->
                             asks.trySend(Waiting(ask, lateness(ask.until, ahead)))
                         }
@@ -167,7 +170,7 @@ internal class DeviceConnection(
             renewal.cancel()
             link.close()
         }
-        ended!! to greeted
+        ended!!
     }
 
     /** Whether an ask that holds [until] no longer does, asked as it is about

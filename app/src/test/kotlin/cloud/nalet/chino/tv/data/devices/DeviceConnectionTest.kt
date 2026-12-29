@@ -112,7 +112,7 @@ class DeviceConnectionTest {
     }
 
     @Test
-    fun `the pauses are 1, 2, 4 and then 8 seconds, and 1 again after a connection that stood`() = runTest {
+    fun `the pauses are 1, 2, 4 and then 8 seconds, and 1 again after a connection that stood a minute`() = runTest {
         val server = server()
         repeat(6) { server.refusals.add(IOException("no server")) }
         connection(server)
@@ -121,11 +121,43 @@ class DeviceConnectionTest {
         assertEquals(listOf(0L, 1_000L, 3_000L, 7_000L, 15_000L, 23_000L, 31_000L), server.connects.map { it.first })
 
         server.hear(hello(), this)
+        repeat(3) {
+            advanceTimeBy(20_000)
+            server.hear(": hb\n\n", this)
+        }
         server.cut()
         runCurrent()
         val lost = testScheduler.currentTime
         advanceTimeBy(1_001)
         assertEquals(lost + 1_000, server.connects.last().first)
+    }
+
+    @Test
+    fun `a connection greeted and closed at once does not start the pauses over`() = runTest {
+        val server = server()
+        connection(server)
+
+        /** How long after the cut the next one is asked for. */
+        fun pauseAfterCut(): Long {
+            server.cut()
+            runCurrent()
+            val lost = testScheduler.currentTime
+            advanceTimeBy(8_001)
+            return server.connects.last().first - lost
+        }
+        val pauses = (1..5).map {
+            server.hear(hello(), this)
+            pauseAfterCut()
+        }
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L, 8_000L), pauses)
+
+        // One that stood a millisecond short of the minute did not stand.
+        server.hear(hello(), this)
+        advanceTimeBy(30_000)
+        server.hear(": hb\n\n", this)
+        advanceTimeBy(server.connects.last().first + 59_999 - testScheduler.currentTime)
+
+        assertEquals(8_000L, pauseAfterCut())
     }
 
     @Test
