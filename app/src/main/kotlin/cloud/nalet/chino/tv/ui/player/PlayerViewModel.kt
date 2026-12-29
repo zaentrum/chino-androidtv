@@ -1087,13 +1087,13 @@ class PlayerViewModel(
         if (!handedOn) play?.close()
     }
 
-    /** What the player does, for the session's beats: paused or playing, where
-     *  it is, and the height it plays at. */
-    fun reportPlay(paused: Boolean, positionSec: Int, height: Int?) {
+    /** What the player does, for the session's beats; [moved] where it was
+     *  put to another place. */
+    fun reportPlay(report: PlayReport, moved: Boolean = false) {
         // A screen that was left takes no place back, whatever its player
         // still says of itself.
         if (handedOn || away) return
-        play?.report(PlayReport(paused = paused, positionSec = positionSec, height = height))
+        play?.report(report, moved)
     }
 
     /** The next title's screen plays on in this session: it is handed to it. */

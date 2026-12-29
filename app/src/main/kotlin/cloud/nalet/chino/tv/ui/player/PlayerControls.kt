@@ -41,6 +41,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.res.stringResource
+import cloud.nalet.chino.tv.R
+import com.composables.icons.lucide.Smartphone
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -327,6 +331,9 @@ internal fun PlayerTopChrome(
     // rail, so the player carries its own explicit Home affordance next to Back
     // (chino-web parity). Null hides the button. Back is unchanged.
     onHome: (() -> Unit)? = null,
+    // The device that asked for what just happened (section 14.7.6,
+    // figure 14.20); null where it wasn't another device, or gave no name.
+    from: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -367,6 +374,22 @@ internal fun PlayerTopChrome(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (from != null) {
+            Icon(
+                imageVector = Lucide.Smartphone,
+                contentDescription = null,
+                tint = ChinoFg,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.player_from, shownName(from)),
+                color = ChinoFg,
+                fontSize = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 360.dp),
+            )
+        }
     }
 }
 

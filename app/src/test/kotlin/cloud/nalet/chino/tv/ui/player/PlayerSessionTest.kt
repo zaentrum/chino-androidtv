@@ -22,6 +22,7 @@ import cloud.nalet.chino.tv.data.api.StreamTokenResponse
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.play.PlayReport
 import cloud.nalet.chino.tv.data.play.PlaySessions
 import cloud.nalet.chino.tv.data.play.SessionApi
 import cloud.nalet.chino.tv.data.play.refusal
@@ -186,16 +187,16 @@ class PlayerSessionTest {
         vm.onLeft()
         waitFor("the end") { server.ends == listOf("s1") }
         // The player behind may still say it plays for a moment.
-        vm.reportPlay(paused = false, positionSec = 10, height = 1080)
+        vm.reportPlay(PlayReport(paused = false, positionSec = 10, height = 1080))
         settle()
         assertEquals(1, server.opens.size)
 
         // Back, paused: its picture stays, and nothing is taken until play.
         vm.onShown()
-        vm.reportPlay(paused = true, positionSec = 10, height = 1080)
+        vm.reportPlay(PlayReport(paused = true, positionSec = 10, height = 1080))
         settle()
         assertEquals(1, server.opens.size)
-        vm.reportPlay(paused = false, positionSec = 10, height = 1080)
+        vm.reportPlay(PlayReport(paused = false, positionSec = 10, height = 1080))
         waitFor("a session again") { server.opens.size == 2 }
         waitFor("its pass") { vm.signed("http://s/x?stream=pass-1") == "http://s/x?stream=pass-2" }
     }
@@ -385,7 +386,7 @@ class PlayerSessionTest {
 
         vm.onLeft()
         vm.onShown()
-        vm.reportPlay(paused = false, positionSec = 1, height = null)
+        vm.reportPlay(PlayReport(paused = false, positionSec = 1, height = null))
         assertEquals(Recovery.GiveUp, vm.recoverFromError(positionMs = 1_000, httpStatus = 401))
         vm.prepare(quality = null)
         settle()

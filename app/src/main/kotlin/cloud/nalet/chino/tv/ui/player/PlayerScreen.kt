@@ -14,6 +14,9 @@ import cloud.nalet.chino.tv.ui.theme.ChinoBorder
 import cloud.nalet.chino.tv.ui.theme.ChinoText
 import cloud.nalet.chino.tv.ui.theme.ChoiceNote
 import cloud.nalet.chino.tv.ui.theme.ChoiceRow
+import cloud.nalet.chino.tv.ui.theme.focusFirstOf
+import cloud.nalet.chino.tv.data.devices.AskAnswer
+import cloud.nalet.chino.tv.data.devices.DeviceAsk
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
@@ -138,6 +141,9 @@ private const val REBUFFER_FALLBACK_MS = 12_000L
  *  they get the "Next episode ▶" card instead (see [isPostCreditsPreview]). */
 private val SKIPPABLE_MANUAL_KINDS = setOf("intro", "recap", "credits")
 
+/** The kinds that offer something in the corner: those, and a teaser. */
+private val SHOWN_KINDS = SKIPPABLE_MANUAL_KINDS + "preview"
+
 @Composable
 fun PlayerScreen(
     viewModel: PlayerViewModel,
@@ -165,6 +171,11 @@ fun PlayerScreen(
     // The control bar's focus, kept while a quality's pick rebuilds the
     // player: the focus comes back to the quality button there too.
     val barFocus = remember { ControlBarFocus() }
+    // What another of the person's devices asks of this TV: taken by this
+    // screen, done by the player that is up in it.
+    val up = remember { UpPlayer() }
+    val askedPlayers = remember(context) { (context.applicationContext as cloud.nalet.chino.tv.ChinoTvApp).container.askedPlayers }
+    TakesAsks(askedPlayers, up, viewModel, onClose, isOnTop)
     // The play session ends as the screen is left - the remote's Home too -
     // and is taken again as the title plays.
     val screen = LocalLifecycleOwner.current
@@ -224,7 +235,7 @@ fun PlayerScreen(
         // was drawn.
         is PlayerUiState.Ready -> key(s.reloadKey) {
             if (remember { isOnTop() }) {
-                ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, isOnTop, barFocus)
+                ExoPlayback(s, viewModel, onPlayNext, onHome, onClose, isOnTop, barFocus, up)
             } else {
                 Centered("Preparing…")
             }
@@ -295,6 +306,7 @@ private fun ExoPlayback(
     onClose: (() -> Unit)?,
     isOnTop: () -> Boolean,
     barFocus: ControlBarFocus,
+    up: UpPlayer,
 ) {
     val context = LocalContext.current
     val appContainer = remember(context) { (context.applicationContext as cloud.nalet.chino.tv.ChinoTvApp).container }
@@ -582,11 +594,36 @@ private fun ExoPlayback(
         save = { pos, dur -> viewModel.reportProgress(pos, dur) },
     )
 
-    // What the play session's beats say of the player; and a play session
-    // that refused a link loads the player again where it stands.
+    // What the play session's beats say of the player: every second where it
+    // stands, and at once as something changes ([moved], to another place).
+    // The person's other devices show it (section 14.7).
+    val report by rememberUpdatedState<(Boolean) -> Unit> { moved ->
+        val at = player.currentPosition
+        // The listed one that is on; the foreign-language parts are none.
+        val listed = tracks.firstOrNull { track -> track.selected && subtitleMenu.all.any { it.id == track.id } }
+        viewModel.reportPlay(
+            cloud.nalet.chino.tv.data.play.PlayReport(
+                paused = !player.playWhenReady,
+                positionSec = (at / 1000L).toInt(),
+                height = player.videoFormat?.height?.takeIf { it > 0 },
+                loading = player.playbackState == Player.STATE_BUFFERING,
+                durationSec = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }?.let { (it / 1000L).toInt() },
+                rate = player.playbackParameters.speed,
+                audio = audioTracks.firstOrNull { it.selected }?.let { audioName(player, it) },
+                tracksKnown = tracks.isNotEmpty() || audioTracks.isNotEmpty(),
+                // "" is one whose name no other player would know: said as
+                // nothing, never as none.
+                subtitle = listed?.let { subtitleName(player, it) ?: "" },
+                part = skippableAt(ready.segments, at, onPlayNext != null)?.kind?.lowercase(),
+            ),
+            moved,
+        )
+    }
+    // And a play session that refused a link loads the player again where it
+    // stands.
     LaunchedEffect(player) {
         while (true) {
-            viewModel.reportPlayOf(player)
+            report(false)
             delay(1_000)
         }
     }
@@ -615,7 +652,10 @@ private fun ExoPlayback(
             }
             // Pressed to play: a session that was let go is taken again.
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                viewModel.reportPlayOf(player)
+                report(false)
+            }
+            override fun onPlaybackParametersChanged(parameters: androidx.media3.common.PlaybackParameters) {
+                report(false)
             }
             override fun onRenderedFirstFrame() {
                 viewModel.advanceGuard.firstFrame()
@@ -624,6 +664,7 @@ private fun ExoPlayback(
                 tracks = collectSubtitleTracks(t)
                 audioTracks = collectAudioTracks(t)
                 videoVariants = collectVideoVariants(t)
+                report(false)
             }
             override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
                 // The selected format's size is the variant's RESOLUTION,
@@ -668,6 +709,7 @@ private fun ExoPlayback(
                     }
                     Player.STATE_IDLE -> rebufferSinceMs.value = 0L
                 }
+                report(false)
             }
             override fun onPositionDiscontinuity(
                 oldPosition: Player.PositionInfo,
@@ -684,6 +726,7 @@ private fun ExoPlayback(
                             "to_sec" to (newPosition.positionMs / 1000L).toString(),
                         ),
                     )
+                    report(true)
                 }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -999,6 +1042,127 @@ private fun ExoPlayback(
     // keycode quirks (Sony BRAVIA buttons can map to different codes than
     // emulator/dev kits). Tag is unique so `adb logcat -s ChinoPlayKey:V`
     // filters to just these lines.
+    // ── what the remote does, and another device asks ──────────────────
+    // One way for both (section 14.7.6): the keys, the buttons, the menus
+    // and the asks all come here.
+    fun play() = player.play()
+    fun pause() = player.pause()
+    fun seekTo(ms: Long) = player.seekTo(ms)
+    fun forward(source: String? = null) {
+        val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
+        seekTo((player.currentPosition + 10_000L).coerceAtMost(dur))
+        source?.let { viewModel.reportTelemetry("skip_forward", mapOf("source" to it)) }
+    }
+    fun back(source: String? = null) {
+        seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+        source?.let { viewModel.reportTelemetry("skip_back", mapOf("source" to it)) }
+    }
+    fun skip(segment: Segment) {
+        val from = player.currentPosition
+        // +250ms past the boundary mirrors chino-web (end_ms/1000 + 0.25)
+        // so we land clear of the last segment frame.
+        seekTo(segment.endMs + 250L)
+        viewModel.reportTelemetry(
+            "skip_segment",
+            mapOf(
+                "kind" to segment.kind.lowercase(),
+                "from_sec" to (from / 1000L).toString(),
+                "to_sec" to ((segment.endMs + 250L) / 1000L).toString(),
+            ),
+        )
+    }
+    fun pickSubtitle(entry: SubtitleEntry?) {
+        // The viewer's from now on, for the rest of the playback: no listed
+        // subtitle comes on by itself any more. After their Off the
+        // foreign-language parts still do. One at a time: the pick replaces
+        // what was on.
+        viewModel.subtitleSession.viewerPicks(entry?.id)
+        val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
+        selectSubtitle(player, tracks, viewModel.subtitleSession.on(subtitleMenu, audioLanguage))
+        val label = if (entry == null) "Subtitles off" else "Subtitles: ${entry.label}"
+        bannerMessage = label
+        showSubtitlePanel = false
+        viewModel.reportTelemetry("subtitle_select", mapOf("label" to label))
+    }
+    fun pickAudio(track: AudioTrack) {
+        choices.picksAudio(track)
+        val label = applyAudioSelection(player, track)
+        bannerMessage = label
+        showAudioPanel = false
+        viewModel.reportTelemetry("audio_select", mapOf("label" to label))
+    }
+
+    // Who asked for what is on the screen, for as long as the controls show;
+    // and the asks that left the player paused, whose focus is play's.
+    var askedBy by remember { mutableStateOf(CarriedFrom.take()) }
+    var pausedByAsk by remember { mutableStateOf(0) }
+
+    suspend fun episode(ask: DeviceAsk, late: () -> Boolean, resolve: suspend () -> String?): AskAnswer? {
+        val play = onPlayNext.takeIf { ready.parentSeriesId != null } ?: return AskAnswer.NOT_NOW
+        var opened = false
+        playEpisode(resolve, play) {
+            val still = !late() && isOnTop()
+            if (still) CarriedFrom.hold(ask.from)
+            opened = still
+            still
+        }
+        return when {
+            opened -> AskAnswer.done("loading", 0)
+            late() -> null
+            else -> AskAnswer.NOT_NOW
+        }
+    }
+    val obey by rememberUpdatedState<suspend (DeviceAsk, () -> Boolean) -> AskAnswer?> obey@{ ask, late ->
+        when (ask.what) {
+            "play" -> play()
+            "pause" -> pause()
+            "seek" -> {
+                val to = ask.positionSec ?: return@obey AskAnswer.NOT_NOW
+                val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
+                seekTo((to * 1000L).coerceAtLeast(0L).coerceAtMost(dur))
+            }
+            "forward" -> forward("device")
+            "back" -> back("device")
+            // It names its part: a late one skips nothing else.
+            "skip" -> {
+                val segment = skippableAt(ready.segments, player.currentPosition, onPlayNext != null)
+                    ?.takeIf { it.kind.equals(ask.part, ignoreCase = true) } ?: return@obey AskAnswer.NOT_NOW
+                skip(segment)
+                pendingSkip = null
+            }
+            "next" -> return@obey episode(ask, late, viewModel::resolveNextEpisode)
+            "previous" -> return@obey episode(ask, late, viewModel::resolvePrevEpisode)
+            "audio" -> pickAudio(
+                audioTracks.firstOrNull { ask.track != null && audioName(player, it) == ask.track }
+                    ?: return@obey AskAnswer.NOT_NOW,
+            )
+            "subtitles" -> pickSubtitle(
+                ask.track?.let { wanted ->
+                    subtitleMenu.all.firstOrNull { entry ->
+                        tracks.firstOrNull { it.id == entry.id }?.let { subtitleName(player, it) } == wanted
+                    } ?: return@obey AskAnswer.NOT_NOW
+                },
+            )
+            else -> return@obey AskAnswer.refused("cannot_play")
+        }
+        // The controls show for it, as for the TV's own remote.
+        askedBy = ask.from
+        noteInteraction()
+        if (!player.playWhenReady) pausedByAsk++
+        AskAnswer.done(stateOf(player), (player.currentPosition / 1000L).toInt())
+    }
+    DisposableEffect(player) {
+        val does: suspend (DeviceAsk, () -> Boolean) -> AskAnswer? = { ask, late -> obey(ask, late) }
+        up.obey = does
+        up.positionSec = { (player.currentPosition / 1000L).toInt() }
+        onDispose {
+            if (up.obey === does) {
+                up.obey = null
+                up.positionSec = { null }
+            }
+        }
+    }
+
     val close by rememberUpdatedState(onClose)
     DisposableEffect(Unit) {
         val handler: (android.view.KeyEvent) -> Boolean = handler@{ e ->
@@ -1025,22 +1189,19 @@ private fun ExoPlayback(
                 // these.
                 when (e.keyCode) {
                     android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
-                        player.seekTo((player.currentPosition + 10_000L).coerceAtMost(dur))
-                        viewModel.reportTelemetry("skip_forward", mapOf("source" to "ff_key"))
+                        forward("ff_key")
                         return@handler true
                     }
                     android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                        viewModel.reportTelemetry("skip_back", mapOf("source" to "rew_key"))
+                        back("rew_key")
                         return@handler true
                     }
-                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> { player.play(); return@handler true }
-                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { player.pause(); return@handler true }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY -> { play(); return@handler true }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> { pause(); return@handler true }
                     android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
                     android.view.KeyEvent.KEYCODE_SPACE,
                     -> {
-                        if (player.isPlaying) player.pause() else player.play()
+                        if (player.isPlaying) pause() else play()
                         return@handler true
                     }
                     // Dedicated subtitle / audio-track buttons on TV remotes.
@@ -1083,7 +1244,7 @@ private fun ExoPlayback(
                         android.view.KeyEvent.KEYCODE_DPAD_CENTER,
                         android.view.KeyEvent.KEYCODE_ENTER,
                         -> {
-                            if (player.isPlaying) player.pause() else player.play()
+                            if (player.isPlaying) pause() else play()
                             return@handler true
                         }
                     }
@@ -1094,12 +1255,11 @@ private fun ExoPlayback(
                 if (!controllerVisible && !menuShown) {
                     when (e.keyCode) {
                         android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                            back()
                             return@handler true
                         }
                         android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: Long.MAX_VALUE
-                            player.seekTo((player.currentPosition + 10_000L).coerceAtMost(dur))
+                            forward()
                             return@handler true
                         }
                     }
@@ -1163,6 +1323,15 @@ private fun ExoPlayback(
         else -> null
     }
     ControlBarFocusEffect(controlsVisible = controllerVisible, openMenu = openMenu, focus = barFocus)
+    // Paused from another device: the TV's own remote goes on from play. An
+    // open menu keeps the focus, as it does everywhere.
+    LaunchedEffect(pausedByAsk) {
+        if (pausedByAsk > 0 && openMenu == null) focusFirstOf(listOf(barFocus.playPause), frames = 4)
+    }
+    // "from …" shows as long as the controls do.
+    LaunchedEffect(controllerVisible) {
+        if (!controllerVisible) askedBy = null
+    }
     val backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current
     // The subtitle moves up above the controls while they show and back down
     // when they hide, at their own pace: the spring their fade runs on
@@ -1301,6 +1470,7 @@ private fun ExoPlayback(
                     onBack = { backDispatcher?.onBackPressedDispatcher?.onBackPressed() },
                     onHome = onHome,
                     onUserInteraction = noteInteraction,
+                    from = askedBy,
                 )
             },
             bottom = {
@@ -1317,11 +1487,11 @@ private fun ExoPlayback(
                     muted = choices.muted,
                     volume = choices.volume,
                     onPlayPause = {
-                        if (player.isPlaying) player.pause() else player.play()
+                        if (player.isPlaying) pause() else play()
                     },
                     onToggleMute = { choices.muted = !choices.muted },
                     onVolumeChange = { v -> choices.muted = false; choices.volume = v },
-                    onScrubberSeek = { ms -> player.seekTo(ms) },
+                    onScrubberSeek = ::seekTo,
                     onAudio = if (audioTracks.size > 1) {
                         { showAudioPanel = true }
                     } else null,
@@ -1378,31 +1548,13 @@ private fun ExoPlayback(
             SubtitlePanel(
                 menu = subtitleMenu,
                 selected = listedOn,
-                onSelect = { entry ->
-                    // The viewer's from now on, for the rest of the playback:
-                    // no listed subtitle comes on by itself any more. After
-                    // their Off the foreign-language parts still do. One at a
-                    // time: the pick replaces what was on.
-                    viewModel.subtitleSession.viewerPicks(entry?.id)
-                    val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
-                    selectSubtitle(player, tracks, viewModel.subtitleSession.on(subtitleMenu, audioLanguage))
-                    val label = if (entry == null) "Subtitles off" else "Subtitles: ${entry.label}"
-                    bannerMessage = label
-                    showSubtitlePanel = false
-                    viewModel.reportTelemetry("subtitle_select", mapOf("label" to label))
-                },
+                onSelect = ::pickSubtitle,
             )
         }
         if (showAudioPanel) {
             AudioPanel(
                 tracks = audioTracks,
-                onSelect = { track ->
-                    choices.picksAudio(track)
-                    val label = applyAudioSelection(player, track)
-                    bannerMessage = label
-                    showAudioPanel = false
-                    viewModel.reportTelemetry("audio_select", mapOf("label" to label))
-                },
+                onSelect = ::pickAudio,
                 onDismiss = { showAudioPanel = false },
             )
         }
@@ -1463,10 +1615,7 @@ private fun ExoPlayback(
         // so it can't steal focus from the playback controls.
         val activeManualSeg = if (pendingSkip == null) {
             ready.segments.firstOrNull { seg ->
-                positionMs in seg.startMs until seg.endMs && when (seg.kind.lowercase()) {
-                    "intro", "recap", "credits", "preview" -> true
-                    else -> false
-                }
+                positionMs in seg.startMs until seg.endMs && seg.kind.lowercase() in SHOWN_KINDS
             }
         } else null
         // A post-credits preview gets a "Next episode ▶" card (play the teaser,
@@ -1475,8 +1624,9 @@ private fun ExoPlayback(
         // "Next episode" rather than "Skip Recap".
         val previewSeg = activeManualSeg
             ?.takeIf { onPlayNext != null && isPostCreditsPreview(it, ready.segments) }
-        val skipSeg = activeManualSeg
-            ?.takeIf { it !== previewSeg && it.kind.lowercase() in SKIPPABLE_MANUAL_KINDS }
+        val skipSeg = if (pendingSkip == null) {
+            skippableAt(ready.segments, positionMs, onPlayNext != null)
+        } else null
         if (previewSeg != null && cornerFree) {
             NextEpisodeButton(
                 onPlay = {
@@ -1496,17 +1646,7 @@ private fun ExoPlayback(
                 segment = skipSeg,
                 onSkip = {
                     noteInteraction()
-                    // +250ms past the boundary mirrors chino-web (end_ms/1000 +
-                    // 0.25) so we land clear of the last segment frame.
-                    player.seekTo(skipSeg.endMs + 250L)
-                    viewModel.reportTelemetry(
-                        "skip_segment",
-                        mapOf(
-                            "kind" to skipSeg.kind.lowercase(),
-                            "from_sec" to (positionMs / 1000L).toString(),
-                            "to_sec" to ((skipSeg.endMs + 250L) / 1000L).toString(),
-                        ),
-                    )
+                    skip(skipSeg)
                 },
             )
         }
@@ -2294,13 +2434,33 @@ private fun SubtitleBanner(label: String, durationMs: Long = 2_000, onDismiss: (
     }
 }
 
-/** What the play session's next beat says of [player]: paused or playing,
- *  where it is, and the height it plays at. */
-private fun PlayerViewModel.reportPlayOf(player: ExoPlayer) = reportPlay(
-    paused = !player.playWhenReady,
-    positionSec = (player.currentPosition / 1000L).toInt(),
-    height = player.videoFormat?.height?.takeIf { it > 0 },
-)
+/** The part at [positionMs] that can be skipped: an intro, a recap or the
+ *  credits - not a teaser after the credits, which offers the next episode
+ *  where there is one to go to ([canPlayNext]). */
+private fun skippableAt(segments: List<Segment>, positionMs: Long, canPlayNext: Boolean): Segment? =
+    segments
+        .firstOrNull { positionMs in it.startMs until it.endMs && it.kind.lowercase() in SHOWN_KINDS }
+        ?.takeUnless { canPlayNext && isPostCreditsPreview(it, segments) }
+        ?.takeIf { it.kind.lowercase() in SKIPPABLE_MANUAL_KINDS }
+
+/** The name every player of the title knows the audio [track] by. */
+private fun audioName(player: Player, track: AudioTrack): String? =
+    renditionName(player, track.group.getTrackFormat(track.trackIndex).id)
+
+/** The name every player of the title knows the subtitle [track] by: a
+ *  sidecar's id, "emb:…" for a stream of the file, else its rendition's. */
+private fun subtitleName(player: Player, track: SubtitleTrack): String? = when {
+    track.id.startsWith(SIDECAR_ID) -> track.id.removePrefix(SIDECAR_ID)
+    track.id.startsWith(EMBEDDED_ID) -> track.id
+    else -> renditionName(player, track.group.getTrackFormat(track.trackIndex).id)
+}
+
+/** Goes to the episode [resolve] names, by the way the player goes to any
+ *  next one - where there is one, and it is [wanted] still once it is known. */
+private suspend fun playEpisode(resolve: suspend () -> String?, onPlay: (String) -> Unit, wanted: () -> Boolean = { true }) {
+    val episode = resolve()
+    if (episode != null && wanted()) onPlay(episode)
+}
 
 @Composable
 private fun Centered(text: String, isError: Boolean = false) {
@@ -2378,10 +2538,7 @@ private fun resolveAndPlayNext(
     onPlayNext: (String) -> Unit,
     scope: CoroutineScope,
 ) {
-    scope.launch {
-        val next = viewModel.resolveNextEpisode()
-        if (next != null) onPlayNext(next)
-    }
+    scope.launch { playEpisode(viewModel::resolveNextEpisode, onPlayNext) }
 }
 
 /** Counterpart for the Prev chevron — same nav callback because navigating to
@@ -2392,8 +2549,5 @@ private fun resolveAndPlayPrev(
     onPlay: (String) -> Unit,
     scope: CoroutineScope,
 ) {
-    scope.launch {
-        val prev = viewModel.resolvePrevEpisode()
-        if (prev != null) onPlay(prev)
-    }
+    scope.launch { playEpisode(viewModel::resolvePrevEpisode, onPlay) }
 }

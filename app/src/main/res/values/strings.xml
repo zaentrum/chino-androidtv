@@ -60,4 +60,10 @@
     <string name="play_stopped_admin">%1$s, an admin of this server, stopped it.</string>
     <string name="play_stopped_admin_unnamed">An admin of this server stopped it.</string>
     <string name="play_stopped_self">It was stopped from another device of this account.</string>
+    <!-- Over the controls while they show for what another device did
+         (specification 14.7.6). -->
+    <string name="player_from">from %1$s</string>
+    <!-- Settings: the group, and its one switch (14.7). -->
+    <string name="devices_group">devices</string>
+    <string name="devices_shown">Show on my other devices</string>
 </resources>

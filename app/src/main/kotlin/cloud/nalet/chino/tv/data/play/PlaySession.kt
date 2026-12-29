@@ -280,7 +280,8 @@ class PlaySession internal constructor(
         title = next
         // Another title where no session is held is opened anew.
         if (_state.value == SessionState.Parked) began = false
-        reported = PlayReport(paused = reported.paused)
+        // Its player is on its way.
+        reported = PlayReport(paused = reported.paused, loading = true)
         if (atOnce) scope.launch { beat() }
     }
 

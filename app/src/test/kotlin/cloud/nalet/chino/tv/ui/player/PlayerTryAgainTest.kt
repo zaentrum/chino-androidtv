@@ -12,6 +12,7 @@ import cloud.nalet.chino.tv.data.api.StreamTokenResponse
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.play.PlayReport
 import cloud.nalet.chino.tv.data.play.SessionApi
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import cloud.nalet.chino.tv.feedback.BugReporter
@@ -110,7 +111,7 @@ class PlayerTryAgainTest {
         vm.onShown()
         vm.tryAgain()
         ready()
-        vm.reportPlay(paused = false, positionSec = 600, height = 720)
+        vm.reportPlay(PlayReport(paused = false, positionSec = 600, height = 720))
         waitFor("a session in the end") { vm.passNow("") == "pass-1" }
     }
 

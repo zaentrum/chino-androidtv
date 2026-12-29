@@ -30,6 +30,10 @@ import cloud.nalet.chino.tv.data.PlaybackSettings
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.Episode
+import cloud.nalet.chino.tv.data.api.NextEpisodeResponse
+import cloud.nalet.chino.tv.data.api.Season
+import cloud.nalet.chino.tv.data.api.SeriesEpisodes
 import cloud.nalet.chino.tv.data.api.FeedbackResponse
 import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.PlayInfo
@@ -126,6 +130,10 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** What happens before that is answered. */
     @Volatile var whenNextAsked: () -> Unit = {}
 
+    /** The episodes of the series the title is one of, in order; none where it
+     *  is a film. */
+    @Volatile var episodes = emptyList<String>()
+
     /** The bug reports sent, as their JSON. */
     val reports = CopyOnWriteArrayList<String>()
 
@@ -152,7 +160,19 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
     ) { _, method, args ->
         when (method.name) {
-            "getItem" -> Item(id = args[0] as String, title = "A title", kind = "movie", durationMs = 7_200_000)
+            "getItem" -> Item(
+                id = args[0] as String,
+                title = "A title",
+                kind = if (episodes.isEmpty()) "movie" else "episode",
+                parentId = "a-series".takeIf { episodes.isNotEmpty() && args[0] != "a-series" },
+                durationMs = 7_200_000,
+            )
+            "nextEpisode" -> {
+                whenNextAsked()
+                val after = episodes.getOrNull(episodes.indexOf(args[1] as String) + 1)
+                NextEpisodeResponse(next = after?.let { Item(id = it, title = "A title", kind = "episode") })
+            }
+            "seriesEpisodes" -> SeriesEpisodes(listOf(Season(1, episodes.map { Episode(id = it, title = "A title") })))
             "getProgress" -> ProgressResponse(positionSec = savedSec)
             "postProgress" -> {
                 saved += (args[1] as ProgressBody).positionSec
