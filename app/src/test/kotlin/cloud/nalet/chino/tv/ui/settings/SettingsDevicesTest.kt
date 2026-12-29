@@ -20,6 +20,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.AccountSettings
 import cloud.nalet.chino.tv.data.LastKnownInMemory
@@ -70,9 +73,13 @@ class SettingsDevicesTest {
         }
     } as ChinoApi
 
+    /** As a new install: nothing kept. The store is one for the whole run, so
+     *  what another test chose is cleared. */
     @Before
-    fun nothingKept() {
-        runBlocking { SettingsStore(app).setShownOnDevices(true) }
+    fun nothingKept() = runBlocking<Unit> {
+        val ds = SettingsStore::class.java.getDeclaredField("ds").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (ds.get(SettingsStore(app)) as DataStore<Preferences>).edit { it.clear() }
     }
 
     private lateinit var viewModel: SettingsViewModel
