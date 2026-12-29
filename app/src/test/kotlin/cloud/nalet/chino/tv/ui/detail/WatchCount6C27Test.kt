@@ -71,7 +71,7 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * Change 6.C27: a title's page says how many times this account watched it
  * and on which days, a show's its full run-throughs, an episode's row its
- * own. The numbers and days are the server's (GET
+ * own; and, change 6.C29, what all accounts did. The numbers and days are the server's (GET
  * /api/v1/me/items/{id}/viewings), shown as they come.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -83,7 +83,7 @@ class WatchCount6C27Test {
 
     private val movie = Item(id = "m1", title = "Paper Harbour", kind = "movie", overview = "A town waits for its ferry.")
     private val series = Item(id = "s1", title = "Paper Station", kind = "series")
-    private val episodes = (1..4).map { n ->
+    private var episodes = (1..4).map { n ->
         Episode(id = "e$n", title = "Part $n", seasonNumber = 1, episodeNumber = n, parentId = "s1", durationMs = 1_500_000L)
     }
 
@@ -406,6 +406,83 @@ class WatchCount6C27Test {
         mark!!.resume(Unit)
         pass(0)
         assertTrue(read.isCompleted)
+    }
+
+    /** The text of the episode row of [code], in the order it stands in. */
+    private fun rowText(code: String) = compose.onNode(hasText(code)).fetchSemanticsNode()
+        .config[SemanticsProperties.Text].map { it.text }
+
+    /** What a row says under its length: empty where it says nothing. */
+    private fun underLength(code: String) = rowText(code).let { it.subList(it.indexOf("25m") + 1, it.size) }
+
+    @Test
+    fun `6C29 a movie says all accounts' total under its own line and above the days`() {
+        viewings = """{"count":2,"days":["2026-11-05","2026-03-21"],"all_accounts":5}"""
+        show(movie)
+        assertTrue(top("watched 2 times") < top("all accounts: 5 times"))
+        assertTrue(top("all accounts: 5 times") < top("5 nov 2026"))
+        assertTrue(top("5 nov 2026") < top(movie.overview!!))
+    }
+
+    @Test
+    fun `6C29 never watched by this account, the total stands where the own line would`() {
+        viewings = """{"count":0,"days":[],"all_accounts":1}"""
+        show(movie)
+        assertTrue(top("play") < top("all accounts: 1 time"))
+        assertTrue(top("all accounts: 1 time") < top(movie.overview!!))
+        assertEquals(0, count("watched once"))
+    }
+
+    @Test
+    fun `6C29 without a total, as from an older server, no line`() {
+        viewings = """{"count":1,"days":["2026-11-05"]}"""
+        show(movie)
+        compose.onNode(hasText("watched once")).assertExists()
+        assertEquals(0, count("all accounts"))
+    }
+
+    @Test
+    fun `6C29 a show says one decimal and each episode row its whole number`() {
+        viewings = """{"count":1,"days":["2026-11-05"],"all_accounts":1.5,
+            "episodes":{"e1":{"count":1,"days":["2026-02-09"]}},
+            "episodes_all_accounts":{"e1":2,"e3":1}}"""
+        show(series)
+        assertTrue(top("watched through once") < top("all accounts: 1.5 times"))
+        assertTrue(top("all accounts: 1.5 times") < top("5 nov 2026"))
+        assertEquals(listOf("watched once", "all accounts: 2 times", "9 feb 2026"), underLength("S01E01"))
+        assertTrue(rowText("S01E02").none { "all accounts" in it })
+        // Never watched by this account.
+        assertEquals(listOf("all accounts: 1 time"), underLength("S01E03"))
+    }
+
+    @Test
+    fun `6C29 a show's number keeps its decimal when whole and when it rounds to nothing`() {
+        viewings = """{"count":0,"days":[],"episodes":{},"all_accounts":1}"""
+        val vm = show(series)
+        compose.onNode(hasText("all accounts: 1.0 times")).assertExists()
+        viewings = """{"count":0,"days":[],"episodes":{},"all_accounts":0}"""
+        compose.runOnUiThread { vm.onScreenResumed() }
+        until { count("all accounts: 0.0 times") == 1 }
+    }
+
+    @Test
+    fun `6C29 a file of several episodes says the highest total of its episodes`() {
+        episodes = listOf(1, 2).map { n ->
+            Episode(
+                id = "e$n", title = "Part $n", seasonNumber = 1, episodeNumber = n,
+                parentId = "s1", durationMs = 1_500_000L,
+                coveredBy = "e1".takeIf { n == 2 }, covers = if (n == 1) listOf("e2") else emptyList(),
+            )
+        }
+        viewings = """{"count":0,"days":[],"all_accounts":2.5,
+            "episodes":{"e2":{"count":3,"days":["2026-11-05","2026-03-21","2025-12-01"]}},
+            "episodes_all_accounts":{"e1":1,"e2":4}}"""
+        show(series)
+        // Not the holder's 1, which is under this account's own 3.
+        assertEquals(
+            listOf("watched 3 times", "all accounts: 4 times"),
+            rowText("S01E01–02").filter { it.startsWith("watched") || it.startsWith("all accounts") },
+        )
     }
 
     /** The remote's input: a TV is in keyboard mode. */

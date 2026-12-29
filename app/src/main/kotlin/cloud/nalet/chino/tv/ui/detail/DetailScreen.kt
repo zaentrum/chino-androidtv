@@ -523,6 +523,7 @@ private fun DetailContent(
                         daysColor = ChinoMuted,
                         style = MaterialTheme.typography.bodyMedium,
                         runThrough = s.item.kind == "series",
+                        allAccounts = allAccountsWords(it.allAccounts, perEpisode = s.item.kind == "series"),
                     )
                 }
                 // Four lines at most, ending in "…" where it is cut: never
@@ -570,6 +571,7 @@ private fun DetailContent(
                     landOnEpisode = !returning,
                     episodeResume = s.episodeResume,
                     episodeViewings = viewings?.episodes.orEmpty(),
+                    episodesAllAccounts = viewings?.episodesAllAccounts.orEmpty(),
                     onPlayEpisode = onPlayEpisode,
                     onToggleEpisodeWatched = onToggleEpisodeWatched,
                     onMarkEpisodeAgain = onMarkEpisodeAgain,
@@ -999,6 +1001,7 @@ private fun EpisodesBlock(
     focusEpisodeId: String?,
     episodeResume: Map<String, EpisodeResume>,
     episodeViewings: Map<String, EpisodeViewings>,
+    episodesAllAccounts: Map<String, Int>,
     onPlayEpisode: (String) -> Unit,
     onToggleEpisodeWatched: (List<String>, Boolean) -> Unit,
     onMarkEpisodeAgain: ((List<String>) -> Unit)?,
@@ -1043,6 +1046,7 @@ private fun EpisodesBlock(
                 landOnEpisode = landOnEpisode,
                 episodeResume = episodeResume,
                 episodeViewings = episodeViewings,
+                episodesAllAccounts = episodesAllAccounts,
                 onPlayEpisode = onPlayEpisode,
                 onToggleEpisodeWatched = onToggleEpisodeWatched,
                 onMarkEpisodeAgain = onMarkEpisodeAgain,
@@ -1064,6 +1068,7 @@ private fun SeasonSection(
     landOnEpisode: Boolean = true,
     episodeResume: Map<String, EpisodeResume>,
     episodeViewings: Map<String, EpisodeViewings>,
+    episodesAllAccounts: Map<String, Int>,
     onPlayEpisode: (String) -> Unit,
     onToggleEpisodeWatched: (List<String>, Boolean) -> Unit,
     onMarkEpisodeAgain: ((List<String>) -> Unit)?,
@@ -1140,6 +1145,8 @@ private fun SeasonSection(
                     resume = entry.ids.firstNotNullOfOrNull { episodeResume[it] },
                     // The file's too: its episodes are marked together.
                     viewings = entry.ids.firstNotNullOfOrNull { episodeViewings[it]?.takeIf { v -> v.count > 0 } },
+                    // The highest of the file's, so never under the own count.
+                    allAccounts = entry.ids.mapNotNull { episodesAllAccounts[it] }.maxOrNull(),
                     selected = isTarget,
                     focusRequester = targetRowFocus.takeIf { isTarget },
                     onClick = { onPlayEpisode(ep.id) },
@@ -1182,6 +1189,8 @@ internal fun EpisodeRow(
     resume: EpisodeResume?,
     /** How often it was watched, and when (6.C27); null for never. */
     viewings: EpisodeViewings? = null,
+    /** How often all accounts watched it (6.C29); null for never. */
+    allAccounts: Int? = null,
     onClick: () -> Unit,
     onToggleWatched: () -> Unit,
     /** Another viewing of a marked episode (16.C30); null where it is not
@@ -1328,15 +1337,14 @@ internal fun EpisodeRow(
                     }
                 }
                 // Under the length.
-                viewings?.let {
-                    WatchCount(
-                        count = it.count,
-                        days = it.days,
-                        wordsColor = ChinoFocus.text(ChinoMuted, focused),
-                        daysColor = ChinoFocus.text(ChinoMuted, focused),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                WatchCount(
+                    count = viewings?.count ?: 0,
+                    days = viewings?.days.orEmpty(),
+                    wordsColor = ChinoFocus.text(ChinoMuted, focused),
+                    daysColor = ChinoFocus.text(ChinoMuted, focused),
+                    style = MaterialTheme.typography.bodySmall,
+                    allAccounts = allAccountsWords(allAccounts?.toDouble()),
+                )
                 if (several) {
                     // The episodes the file holds, each by number and title:
                     // text, not controls - the box is what plays.

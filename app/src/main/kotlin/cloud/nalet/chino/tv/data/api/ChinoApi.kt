@@ -1073,6 +1073,12 @@ data class TitleViewings(
     val count: Int = 0,
     val days: List<String> = emptyList(),
     val episodes: Map<String, EpisodeViewings> = emptyMap(),
+    /** The viewings of all accounts (6.C29): a movie's or an episode's
+     *  number of them, a show's per episode; null where there is none. */
+    @SerialName("all_accounts") val allAccounts: Double? = null,
+    /** A series' episodes' viewings of all accounts by episode id, also of
+     *  those this account never watched (6.C29). */
+    @SerialName("episodes_all_accounts") val episodesAllAccounts: Map<String, Int> = emptyMap(),
 )
 
 /** One episode's of a series' [TitleViewings]. */
