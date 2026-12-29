@@ -21,6 +21,9 @@ internal fun PlayerRoute(navController: NavController, entry: NavBackStackEntry,
     // apart: both feel like "the next episode now", so both get the pre-skip.
     val onPlayNext: (String) -> Unit = { nextId ->
         if (isOnTop()) {
+            // The next title plays on in the same play session, named in its
+            // next beat.
+            viewModel.handOn()
             navController.navigate(Routes.player(nextId, fromBinge = true)) {
                 popUpTo(Routes.PLAYER) { inclusive = true }
             }

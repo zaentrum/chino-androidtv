@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.util.Collections
 
 /** One upcoming Zap card to warm: the per-device master URL + the scene the
@@ -63,9 +64,20 @@ class ZapPrefetcher(
     streamHttpClient: OkHttpClient,
     private val userAgent: String = "chino-tv/0.1 (Android; zap-prefetch)",
 ) {
+    /** An address as it is fetched ahead: null where nothing is to be fetched
+     *  just now. In a visit to Zap, with the visit's pass; as written else. */
+    @Volatile
+    var sign: (String) -> String? = { it }
+
     private val appCtx = context.applicationContext
     private val cacheFactory: CacheDataSource.Factory =
-        ZapCache.dataSourceFactory(appCtx, streamHttpClient, userAgent)
+        ZapCache.dataSourceFactory(
+            appCtx,
+            streamHttpClient,
+            userAgent,
+            sign = { url -> sign(url) ?: throw IOException("no play session to fetch with") },
+            waits = false,
+        )
 
     // Own scope so leaving Zap can cancel everything in flight at once.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

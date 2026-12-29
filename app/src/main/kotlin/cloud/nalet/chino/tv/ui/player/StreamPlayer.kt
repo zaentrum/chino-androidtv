@@ -6,7 +6,6 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import cloud.nalet.chino.tv.data.AppContainer
 
@@ -40,9 +39,10 @@ fun streamDataSourceFactory(container: AppContainer): OkHttpDataSource.Factory =
  * permanent and fails at once. So does a 401, on any link: the stream token
  * was refused, and asking again with it is refused again; the player signs
  * anew instead (Recovery.SignAnew), once the error reaches it. Other failure
- * classes keep the default.
+ * classes keep the default, and a play session's refusals are
+ * [SessionLoadErrorPolicy]'s.
  */
-class StreamLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
+class StreamLoadErrorPolicy : SessionLoadErrorPolicy() {
     override fun getMinimumLoadableRetryCount(dataType: Int): Int = 6
 
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {

@@ -206,6 +206,8 @@ internal fun PlayerBottomChrome(
     /** The menus' buttons' requesters: the focus comes back to the button
      *  of a menu that closes ([ControlBarFocus]). */
     menuButton: ((PlayerMenu) -> FocusRequester)? = null,
+    /** A scrub preview's picture was refused as its session's end. */
+    onPreviewRefused: () -> Unit = {},
 ) {
     val opens: (PlayerMenu) -> Modifier = { m -> menuButton?.let { Modifier.focusRequester(it(m)) } ?: Modifier }
     Column(
@@ -230,6 +232,7 @@ internal fun PlayerBottomChrome(
             streamToken = streamToken,
             onSeek = onScrubberSeek,
             onUserInteraction = onUserInteraction,
+            onPreviewRefused = onPreviewRefused,
         )
         // Button row — chino-web / chino-mobile parity:
         //   LEFT:  [play/pause] [volume(mute + slider)]
@@ -381,6 +384,7 @@ private fun ScrubberRow(
     streamToken: String,
     onSeek: (Long) -> Unit,
     onUserInteraction: () -> Unit,
+    onPreviewRefused: () -> Unit,
 ) {
     val focus = rememberItemFocus()
     Row(
@@ -402,6 +406,7 @@ private fun ScrubberRow(
             trickplayCues = trickplayCues,
             trickplayBaseUrl = trickplayBaseUrl,
             streamToken = streamToken,
+            onPreviewRefused = onPreviewRefused,
             focus = focus,
             onFocusChange = { if (it) onUserInteraction() },
             onSeek = { delta ->
@@ -460,6 +465,7 @@ private fun ScrubberBar(
     onFocusChange: (Boolean) -> Unit,
     onSeek: (deltaMs: Long) -> Unit,
     modifier: Modifier = Modifier,
+    onPreviewRefused: () -> Unit = {},
 ) {
     val focused = focus.focused
     val safeDuration = if (durationMs > 0) durationMs else 1L
@@ -577,6 +583,7 @@ private fun ScrubberBar(
                         spriteUrl = "$trickplayBaseUrl/${cue.sprite}?stream=$streamToken",
                         timeLabel = formatPositionMs(positionMs),
                         segmentLabel = seg?.let { segmentDisplayLabel(it) },
+                        onRefused = onPreviewRefused,
                     )
                 }
             }
@@ -601,6 +608,7 @@ private fun TrickplayPreview(
     spriteUrl: String,
     timeLabel: String,
     segmentLabel: String?,
+    onRefused: () -> Unit,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val tileWDp = with(density) { cue.w.toDp() }
@@ -624,6 +632,7 @@ private fun TrickplayPreview(
                 contentDescription = null,
                 contentScale = androidx.compose.ui.layout.ContentScale.None,
                 alignment = Alignment.TopStart,
+                onError = { if (sessionEndedPicture(it.result.throwable)) onRefused() },
                 modifier = Modifier
                     // Lay out at intrinsic sprite size (unbounded) so the
                     // negative offset can shift the right tile into the clip
@@ -648,6 +657,11 @@ private fun TrickplayPreview(
         }
     }
 }
+
+/** Whether a preview's picture was refused as its play session's end: the one
+ *  410 its route answers. */
+internal fun sessionEndedPicture(failure: Throwable): Boolean =
+    (failure as? coil.network.HttpException)?.response?.code == 410
 
 /** Friendly scrub-preview label for a segment — mirrors web's / mobile's
  *  segmentDisplayLabel: prefer a human chapter label, else the kind

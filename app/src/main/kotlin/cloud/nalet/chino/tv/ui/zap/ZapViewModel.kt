@@ -7,14 +7,34 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.CodecCaps
 import cloud.nalet.chino.tv.data.UserFlagsRepository
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.HttpDataSource
+import cloud.nalet.chino.tv.ui.player.signsAnew
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.OpenedFor
+import cloud.nalet.chino.tv.data.api.RequestAccount
+import cloud.nalet.chino.tv.data.api.loadFailureOf
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.play.PlayReport
+import cloud.nalet.chino.tv.data.play.PlaySession
+import cloud.nalet.chino.tv.data.play.PlaySessions
+import cloud.nalet.chino.tv.data.play.SessionState
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
+import cloud.nalet.chino.tv.ui.player.PlayingElsewhere
+import cloud.nalet.chino.tv.ui.player.SESSION_ENDED
+import cloud.nalet.chino.tv.ui.player.SESSION_RELOAD_GAP_MS
+import cloud.nalet.chino.tv.ui.player.sessionRefusalOf
+import cloud.nalet.chino.tv.ui.player.sign
+import cloud.nalet.chino.tv.ui.player.withPass
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -34,6 +54,10 @@ class ZapEntry(
 sealed interface ZapUiState {
     data object Loading : ZapUiState
     data object Empty : ZapUiState
+
+    /** The visit's play session was stopped, [by] "admin" (whose [name], where
+     *  the server says it) or "self", another device of the account. */
+    data class Stopped(val by: String, val name: String?) : ZapUiState
     data class Active(
         val item: Item,
         val masterUrl: String,
@@ -73,6 +97,11 @@ class ZapViewModel(
     private val userFlags: UserFlagsRepository? = null,
     // The clock dwell is measured by: the wall clock, a test's own.
     private val now: () -> Long = System::currentTimeMillis,
+    // The app's play sessions: a visit to Zap is one (the specification's "A
+    // play session"). None in a test that brings none.
+    private val sessions: PlaySessions? = null,
+    // The account the visit is for.
+    private val account: suspend () -> RequestAccount? = { null },
 ) : ViewModel() {
     private val prefs = ZapPreferences()
     private val feed = ZapFeed(
@@ -105,7 +134,38 @@ class ZapViewModel(
     // mobile's `prewarmed` set / web's prewarmedRef).
     private val prewarmed = HashSet<String>()
 
+    /** The visit's play session; read on the player's threads too. */
+    @Volatile
+    private var play: PlaySession? = null
+    private var playWatch: Job? = null
+
+    /** Cards the account may not see: passed over. */
+    private val unseen = HashSet<String>()
+
+    private val _playingElsewhere = MutableStateFlow<PlayingElsewhere?>(null)
+
+    /** The streams in the way, while the dialog asks about them. */
+    val playingElsewhere: StateFlow<PlayingElsewhere?> = _playingElsewhere.asStateFlow()
+
+    private val _reloads = MutableStateFlow(0)
+
+    /** Counts up where the screen prepares its player again. */
+    val reloads: StateFlow<Int> = _reloads.asStateFlow()
+
+    /** Zap was left and not shown again. */
+    private var away = false
+
+    /** When ([now]) the player was last prepared again for the session's sake,
+     *  and the asking about a refused link that runs now. */
+    private var reloadedAt: Long? = null
+    private var refusal: Job? = null
+
+    /** When ([now]) the visit's pass was last refused and renewed. */
+    private var renewedAt: Long? = null
+
     init {
+        // What is fetched ahead is asked with the visit's pass.
+        prefetcher?.sign = ::signedAhead
         telemetry.event("zap_session_start", extra = mapOf("source" to "rail"))
         // Warm the watchlist cache so the save control reflects existing
         // membership the moment a channel lands (non-gating, off the IO scope).
@@ -121,9 +181,195 @@ class ZapViewModel(
                 _state.value = ZapUiState.Empty
                 return@launch
             }
-            advanceToNext()
+            if (openVisit()) advanceToNext()
         }
     }
+
+    /**
+     * The visit's play session, opened with its first card, before any card
+     * is shown: whether cards may be shown. It waits while streams are in the
+     * way; a card the account may not see is passed over.
+     */
+    private suspend fun openVisit(): Boolean {
+        if (sessions == null) return true
+        repeat(MAX_UNSEEN) {
+            val first = firstCard() ?: return true
+            val session = visit(first.id) ?: return true
+            when (val settled = session.settled()) {
+                SessionState.Missing -> {
+                    unseen += first.id
+                    feed.markShown(first.id)
+                }
+                is SessionState.Stopped, SessionState.Closed -> {
+                    onSession(settled)
+                    return false
+                }
+                else -> return true
+            }
+        }
+        _state.value = ZapUiState.Empty
+        return false
+    }
+
+    /** The first card of the visit: the top-ranked one, else the queue's. */
+    private fun firstCard(): Item? = feed.topCandidate()?.takeIf { it.id !in unseen } ?: feed.queue.firstOrNull()
+
+    /** The visit's session, told of the card [itemId]; opened where there is
+     *  none. */
+    private fun visit(itemId: String): PlaySession? {
+        val sessions = sessions ?: return null
+        play?.takeIf { it.state.value != SessionState.Closed && it.state.value != SessionState.Missing }?.let {
+            it.show(itemId)
+            return it
+        }
+        val session = sessions.zap(itemId, hidden = away, account)
+        play = session
+        playWatch?.cancel()
+        playWatch = viewModelScope.launch { session.state.collect(::onSession) }
+        return session
+    }
+
+    /** What the screen shows of where the visit's session stands. */
+    private fun onSession(state: SessionState) {
+        when (state) {
+            is SessionState.Busy -> _playingElsewhere.value = PlayingElsewhere(state.maxStreams, state.sessions)
+            is SessionState.Stopped -> {
+                _playingElsewhere.value = null
+                prefetcher?.cancelAll()
+                _state.value = ZapUiState.Stopped(state.by, state.name)
+            }
+            SessionState.Missing -> {
+                _playingElsewhere.value = null
+                // The card up may not be seen: on to the next.
+                currentEntry()?.takeIf { _state.value is ZapUiState.Active }?.let {
+                    unseen += it.item.id
+                    zapNext()
+                }
+            }
+            is SessionState.Open, SessionState.None, SessionState.Closed -> _playingElsewhere.value = null
+            SessionState.Opening, SessionState.Parked -> Unit
+        }
+    }
+
+    /** **stop** on one of the streams in the way. */
+    fun stopOther(id: String) {
+        val session = play ?: return
+        val shown = _playingElsewhere.value ?: return
+        if (shown.stopping != null) return
+        _playingElsewhere.value = shown.copy(stopping = id, failure = null)
+        viewModelScope.launch {
+            val failure = runCatching { session.stopOther(id) }.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            _playingElsewhere.update { it?.copy(stopping = null, failure = failure?.let(::loadFailureOf)) }
+        }
+    }
+
+    /** Zap is left - the player or another screen over it, or the app in the
+     *  background: no stream is held meanwhile, nothing is fetched ahead. */
+    fun onLeft() {
+        away = true
+        play?.park()
+        prefetcher?.cancelAll()
+    }
+
+    /** Zap is shown again. A card's player takes its place as it plays
+     *  ([reportPlay]); a visit still opening, or at the limit's dialog, takes
+     *  it now: nothing plays under either. */
+    fun onShown() {
+        away = false
+        // A visit closed while Zap is still here - another opening of this
+        // app's took its place - stays closed: a new one is opened, and the
+        // card's player loads again in it.
+        val card = currentEntry()
+        if (card != null && play?.state?.value == SessionState.Closed) {
+            visit(card.item.id)
+            _reloads.value += 1
+        }
+        if (_state.value is ZapUiState.Loading || _playingElsewhere.value != null) play?.resume()
+    }
+
+    /** The person cancels: the session ends. */
+    fun leaveSession() {
+        play?.close()
+    }
+
+    /** What the card's player does, for the session's beats. */
+    fun reportPlay(paused: Boolean, positionSec: Int, height: Int?) {
+        if (away || _state.value !is ZapUiState.Active) return
+        play?.report(PlayReport(paused = paused, positionSec = positionSec, height = height))
+    }
+
+    /** Whether [error] is the play session's to answer, and no dead card. */
+    fun refused(error: PlaybackException): Boolean {
+        if (sessionRefusalOf(error) == SESSION_ENDED) {
+            onLinkRefused()
+            return true
+        }
+        return passRefused(error)
+    }
+
+    /** A 401 on the visit's pass: another session is opened and the card
+     *  loads in it - once; refused again, it is a card that does not play. */
+    private fun passRefused(error: PlaybackException): Boolean {
+        val status = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+        val session = play ?: return false
+        if (status != 401 || session.pass() == null || !signsAnew(renewedAt?.let { now() - it })) return false
+        renewedAt = now()
+        viewModelScope.launch {
+            val state = session.renew()
+            if (state is SessionState.Open || state == SessionState.None) _reloads.value += 1
+        }
+        return true
+    }
+
+    /** A link of the player's was refused as its session's end: asks the
+     *  session, and prepares the player again where it may play - at once,
+     *  and then no sooner than [SESSION_RELOAD_GAP_MS] after that. */
+    fun onLinkRefused() {
+        viewModelScope.launch {
+            val session = play ?: return@launch
+            if (refusal?.isActive == true) return@launch
+            refusal = viewModelScope.launch {
+                val state = session.check()
+                if (state !is SessionState.Open && state != SessionState.None) return@launch
+                reloadedAt?.let { delay((SESSION_RELOAD_GAP_MS - (now() - it)).coerceAtLeast(0L)) }
+                reloadedAt = now()
+                _reloads.value += 1
+            }
+        }
+    }
+
+    /** [url] as the card's player is to ask it now: with the visit's pass.
+     *  Blocking while the session is not there to ask with. */
+    fun signed(url: String): String {
+        val session = play ?: return url
+        val asked = session.sign(url, ::accountToken)
+        return when (session.state.value) {
+            SessionState.None, SessionState.Closed -> withAccountToken(url)
+            else -> asked
+        }
+    }
+
+    /** [url] as it is fetched ahead: null where nothing is to be fetched just
+     *  now, no session being there to ask with. */
+    fun signedAhead(url: String): String? {
+        val session = play ?: return url
+        return when (val state = session.state.value) {
+            is SessionState.Open -> withPass(url, state.pass)
+            SessionState.None, SessionState.Closed -> withAccountToken(url)
+            else -> null
+        }
+    }
+
+    /** [url] where the visit has no open session: with the account's own
+     *  token, whatever its `stream=` says. A playlist kept on disk names the
+     *  pass of the visit that fetched it, which holds no more. */
+    private fun withAccountToken(url: String): String =
+        accountToken().takeIf { it.isNotEmpty() }?.let { withPass(url, it) } ?: url
+
+    /** Blocking, as a new one may have to be asked for. */
+    private fun accountToken(): String =
+        runCatching(streamTokens::valid).getOrNull()?.takeIf { it.isNotEmpty() } ?: token
 
     /** D-pad DOWN — next channel. */
     fun zapNext() {
@@ -153,6 +399,9 @@ class ZapViewModel(
         val entry = currentEntry() ?: return 0
         prefs.update(entry.features, ZapPreferences.EXPAND)
         telemetry.event("zap_expand", itemId = entry.item.id, extra = baseExtra(entry))
+        // Zap is left before the title's player opens its own session, which
+        // takes this one's place: the card behind asks nothing of it then.
+        onLeft()
         return if (currentPositionSec > 0) currentPositionSec else entry.seekSec
     }
 
@@ -191,7 +440,7 @@ class ZapViewModel(
         // the app-start-warmed init + seek-window segments are the bytes this
         // first card plays. Cards index >= 1 keep the random sampling below.
         if (history.isEmpty()) {
-            val top = feed.topCandidate()
+            val top = feed.topCandidate()?.takeIf { it.id !in unseen }
             if (top != null) {
                 pushAndShow(top, deterministic = true)
                 feed.refill()
@@ -239,6 +488,8 @@ class ZapViewModel(
 
     private fun emitActive() {
         val entry = currentEntry() ?: return
+        // The visit's next beat names this card.
+        visit(entry.item.id)
         dwell.start()
         _state.value = ZapUiState.Active(
             item = entry.item,
@@ -317,12 +568,15 @@ class ZapViewModel(
      *  Deduped per session; the `t` seek hint + caps/q match the card's master
      *  URL so the right rung + mid-scene window is primed (mirrors mobile). */
     private fun prewarmNext(target: ZapPrefetchTarget) {
+        val pass = play?.pass()
+        // A session that was open is not just now: nothing is asked without one.
+        if (pass == null && play?.hadSession == true) return
         if (!prewarmed.add(target.itemId)) return
         val caps = CodecCaps.zapQuery.ifEmpty { null }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    api.prewarm(target.itemId, caps = caps, quality = TEASER_QUALITY, seekSec = target.seekSec)
+                    api.prewarm(target.itemId, caps = caps, quality = TEASER_QUALITY, seekSec = target.seekSec, stream = pass)
                 }
             }
         }
@@ -357,11 +611,17 @@ class ZapViewModel(
         // Leaving Zap → stop downloading upcoming segments (the already-cached
         // bytes survive for a future session; only in-flight work is cancelled).
         prefetcher?.cancelAll()
+        prefetcher?.sign = { it }
+        play?.close()
         telemetry.event("zap_session_end")
     }
 
     companion object {
         private const val TEASER_QUALITY = "medium"
+
+        /** How many cards in a row the account may not see before Zap has
+         *  nothing to show. */
+        private const val MAX_UNSEEN = 3
 
         /** How many upcoming queued cards to consider for prefetch each trigger.
          *  The prefetcher itself caps how many it actually warms (MAX_AHEAD) and
@@ -377,6 +637,10 @@ class ZapViewModel(
                     baseUrl = container.baseUrl,
                     prefetcher = container.zapPrefetcher,
                     userFlags = container.userFlags,
+                    sessions = container.playSessions,
+                    account = OpenedFor(container.appScope) {
+                        container.accountStore.snapshotBlocking().activeAccount?.id
+                    }::account,
                 )
             }
         }

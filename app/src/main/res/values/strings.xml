@@ -41,4 +41,23 @@
     <string name="player_stop_sign_in">The server didn\'t accept your sign-in.</string>
     <string name="player_stop_stopped">The stream stopped before it was done.</string>
     <string name="player_stop_unreadable">an answer that couldn\'t be read</string>
+
+    <!-- An account's limit on streams, and a stream that was stopped
+         (PlaySessionViews), in the specification's words (17.10.1). -->
+    <string name="play_elsewhere_title">playing elsewhere</string>
+    <string name="play_elsewhere_one">This account plays on 1 device at a time, and it is playing.</string>
+    <string name="play_elsewhere_two">This account plays on 2 devices at once, and both are playing.</string>
+    <string name="play_elsewhere_many">This account plays on %1$d devices at once, and all %1$d are playing.</string>
+    <string name="play_since">since %1$s</string>
+    <string name="play_paused_since">paused since %1$s</string>
+    <string name="play_stop">stop</string>
+    <!-- A stop button's accessible name: the device, and the title it plays. -->
+    <string name="play_stop_named">stop %1$s, %2$s</string>
+    <string name="play_stop_device">stop %1$s</string>
+    <string name="play_cancel">cancel</string>
+    <string name="play_stop_failed">Couldn\'t stop that stream.</string>
+    <string name="play_stopped_title">this stream was stopped</string>
+    <string name="play_stopped_admin">%1$s, an admin of this server, stopped it.</string>
+    <string name="play_stopped_admin_unnamed">An admin of this server stopped it.</string>
+    <string name="play_stopped_self">It was stopped from another device of this account.</string>
 </resources>

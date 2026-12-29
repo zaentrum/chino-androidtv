@@ -148,6 +148,14 @@ android {
         // The screenshot tests render under Robolectric, which needs the
         // app's resources (fonts, strings).
         unitTests.isIncludeAndroidResources = true
+        // A failed test says in the build's log what it found: CI keeps no
+        // test report.
+        unitTests.all {
+            it.testLogging {
+                events("failed")
+                exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+            }
+        }
     }
 }
 
