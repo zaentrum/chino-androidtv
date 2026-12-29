@@ -1,0 +1,207 @@
+package cloud.nalet.chino.tv.data.devices
+
+import cloud.nalet.chino.tv.data.api.RetrofitFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.CoroutineContext
+
+/** Nothing for this long - the server says something every 20 s - and the
+ *  connection is taken for dead. */
+internal const val DEVICE_SILENCE_MS = 45_000L
+
+/** The pause before the next connection: the first, the second, ... and the
+ *  last for every one after. */
+internal val DEVICE_PAUSES_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L)
+
+/** How much longer a pause may be, so that the apps a server that stopped
+ *  lost don't all come back at once. */
+private const val DEVICE_SPREAD = 0.25
+
+/** The longest an answer to an ask is tried. */
+private const val ANSWER_LIMIT_MS = 5_000L
+
+/** One open connection: its [lines] as they come, closed as it ends. */
+internal class DeviceLink(
+    val lines: ReceiveChannel<String>,
+    /** The app's clock as the request for it was sent. */
+    val sentAtMs: Long,
+    val close: () -> Unit,
+)
+
+/** The two requests of a device. Each throws where it was not taken. */
+internal interface DeviceTransport {
+    suspend fun connect(body: ConnectDevice): DeviceLink
+
+    suspend fun answer(askId: String, answer: AskAnswer)
+}
+
+/** Does what another device asks, as the TV's own remote would. */
+fun interface AskedPlayer {
+    /** Called on the main thread. Null where the ask is [late] by the time it
+     *  would be done: then it is neither done nor answered. Whoever waits for
+     *  something before doing it asks [late] again after. */
+    suspend fun obey(ask: DeviceAsk, late: () -> Boolean): AskAnswer?
+}
+
+/** The players on the screen that do what is asked: the one that came last
+ *  is the one asked. */
+class AskedPlayers {
+    private val players = CopyOnWriteArrayList<AskedPlayer>()
+
+    fun take(player: AskedPlayer) {
+        players.remove(player)
+        players.add(player)
+    }
+
+    fun leave(player: AskedPlayer) {
+        players.remove(player)
+    }
+
+    val current: AskedPlayer? get() = players.lastOrNull()
+}
+
+private class Waiting(val ask: DeviceAsk, val late: () -> Boolean)
+
+private enum class Ended { Replaced, Renewed, Lost }
+
+/**
+ * The connection a signed-in app keeps (`POST /v1/me/devices/connect`): held
+ * open and opened again for as long as it runs, and the asks that come on it
+ * done one after the other.
+ */
+internal class DeviceConnection(
+    private val transport: DeviceTransport,
+    private val players: AskedPlayers,
+    /** A clock that runs on while the TV sleeps. */
+    private val now: () -> Long,
+    /** Where the player is told. */
+    private val main: CoroutineContext,
+    /** Returns once the next connection has a new bearer to go with: the
+     *  one that is open is then ended for it. */
+    private val awaitNewBearer: suspend () -> Unit = { awaitCancellation() },
+    /** 0 to 1, how far this pause is stretched. */
+    private val spread: () -> Double = Math::random,
+) {
+    /** Keeps [body]'s connection until it is cancelled; returns only where the
+     *  server said another one took its place: then no other is opened. */
+    suspend fun run(body: ConnectDevice): Unit = coroutineScope {
+        val asks = Channel<Waiting>(Channel.UNLIMITED)
+        val doing = launch { for (waiting in asks) obey(waiting) }
+        var failures = 0
+        while (true) {
+            val link = try {
+                transport.connect(body)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null
+            }
+            if (link != null) {
+                val (ended, greeted) = read(link, asks)
+                // A connection that stood: the next pause is the first again.
+                if (greeted) failures = 0
+                when (ended) {
+                    Ended.Replaced -> break
+                    Ended.Renewed -> continue
+                    Ended.Lost -> Unit
+                }
+            }
+            val pause = DEVICE_PAUSES_MS[failures.coerceAtMost(DEVICE_PAUSES_MS.lastIndex)]
+            failures++
+            delay(pause + (pause * DEVICE_SPREAD * spread()).toLong())
+        }
+        doing.cancel()
+    }
+
+    /** Reads [link] to its end: how it ended, and whether it said hello. */
+    private suspend fun read(link: DeviceLink, asks: SendChannel<Waiting>): Pair<Ended, Boolean> = coroutineScope {
+        var renewed = false
+        val renewal = launch {
+            awaitNewBearer()
+            renewed = true
+            link.close()
+        }
+        val reader = EventStreamReader()
+        // How far the server's clock is ahead of this app's: too much by the
+        // time the request was on its way, so an ask counts as older than it
+        // is, never as younger.
+        var ahead: Long? = null
+        var greeted = false
+        var ended: Ended? = null
+        try {
+            while (ended == null) {
+                val line = withTimeoutOrNull(DEVICE_SILENCE_MS) { link.lines.receiveCatching() }?.getOrNull()
+                if (line == null) {
+                    ended = if (renewed) Ended.Renewed else Ended.Lost
+                    break
+                }
+                when (val said = reader.line(line)) {
+                    is Said.Comment -> if (said.text == "replaced") ended = Ended.Replaced
+                    is Said.Event -> when (said.name) {
+                        "hello" -> {
+                            greeted = true
+                            ahead = decode(DeviceHello.serializer(), said.data)?.arrived?.minus(link.sentAtMs)
+                        }
+                        "ask" -> decode(DeviceAsk.serializer(), said.data)?.let { ask ->
+                            asks.trySend(Waiting(ask, lateness(ask.until, ahead)))
+                        }
+                    }
+                    null -> Unit
+                }
+            }
+        } finally {
+            renewal.cancel()
+            link.close()
+        }
+        ended!! to greeted
+    }
+
+    /** Whether an ask that holds [until] no longer does, asked as it is about
+     *  to be done. Where either time is missing it can't be told, and counts
+     *  as late: a TV never starts or pauses by itself. */
+    private fun lateness(until: Long?, ahead: Long?): () -> Boolean =
+        { until == null || ahead == null || now() + ahead > until }
+
+    private suspend fun CoroutineScope.obey(waiting: Waiting) {
+        if (waiting.late()) return
+        val answer = try {
+            withContext(main) {
+                val player = players.current
+                when {
+                    waiting.late() -> null
+                    player == null -> AskAnswer.NOT_NOW
+                    else -> player.obey(waiting.ask, waiting.late)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AskAnswer.NOT_NOW
+        } ?: return
+        // The next ask doesn't wait for the answer to be there.
+        launch {
+            withTimeoutOrNull(ANSWER_LIMIT_MS) {
+                try {
+                    transport.answer(waiting.ask.id, answer)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Whoever asked was told there was no answer.
+                }
+            }
+        }
+    }
+
+    private fun <T> decode(serializer: kotlinx.serialization.KSerializer<T>, data: String): T? =
+        runCatching { RetrofitFactory.json.decodeFromString(serializer, data) }.getOrNull()
+}
