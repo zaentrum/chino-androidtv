@@ -516,6 +516,9 @@ private fun DetailContent(
                 // How often this account watched it; for a show, its
                 // full run-throughs.
                 viewings?.let {
+                    // "and 12 more" is a stop at the page's head, as its
+                    // first row is.
+                    androidx.compose.runtime.CompositionLocalProvider(LocalFocusAlong provides head) {
                     WatchCount(
                         count = it.count,
                         days = it.days,
@@ -524,7 +527,9 @@ private fun DetailContent(
                         style = MaterialTheme.typography.bodyMedium,
                         runThrough = s.item.kind == "series",
                         allAccounts = allAccountsWords(it.allAccounts, perEpisode = s.item.kind == "series"),
+                        opens = true,
                     )
+                    }
                 }
                 // Four lines at most, ending in "…" where it is cut: never
                 // stopped mid-sentence as if that were its end.

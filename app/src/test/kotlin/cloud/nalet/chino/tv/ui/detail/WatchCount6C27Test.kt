@@ -9,8 +9,11 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -483,6 +486,113 @@ class WatchCount6C27Test {
             listOf("watched 3 times", "all accounts: 4 times"),
             rowText("S01E01–02").filter { it.startsWith("watched") || it.startsWith("all accounts") },
         )
+    }
+
+    /** [n] days as the server writes them, newest first. */
+    private fun days(n: Int) = (0 until n).joinToString(",") { "\"2026-03-%02d\"".format(28 - it) }
+
+    private fun focusedText(): List<String> = compose.onNode(isFocused()).fetchSemanticsNode().let { node ->
+        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+            node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+    }
+
+    /** Where the page's focus starts on a TV. */
+    private fun focusPlay() {
+        compose.onNode(hasText("play")).performSemanticsAction(SemanticsActions.RequestFocus)
+        settle()
+    }
+
+    private fun onBox() = assertEquals(
+        "viewing days",
+        compose.onNode(isFocused()).fetchSemanticsNode().config.getOrNull(SemanticsProperties.TestTag),
+    )
+
+    /** Whether the day stands inside the box as it is scrolled now. */
+    private fun inBox(day: String): Boolean {
+        val box = compose.onNode(hasTestTag("viewing days")).fetchSemanticsNode().boundsInRoot
+        val at = compose.onNode(hasText(day)).fetchSemanticsNode()
+        val b = at.boundsInRoot
+        return b.height >= at.size.height - 1f && b.top >= box.top - 1f && b.bottom <= box.bottom + 1f
+    }
+
+    @Test
+    fun `6C30 three days are all shown and add no focus stop`() {
+        viewings = """{"count":3,"days":[${days(3)}]}"""
+        show(movie)
+        assertEquals(3, count("mar 2026"))
+        assertEquals(0, count("more"))
+        focusPlay()
+        val play = focusedText()
+        press(Key.DirectionDown)
+        assertEquals(play, focusedText())
+    }
+
+    @Test
+    fun `6C30 a long list shows three days and the remote opens, scrolls, leaves and closes it`() {
+        viewings = """{"count":15,"days":[${days(15)}]}"""
+        show(movie)
+        assertEquals(3, count("mar 2026"))
+        focusPlay()
+        press(Key.DirectionDown)
+        assertEquals(listOf("and 12 more"), focusedText())
+        press(Key.DirectionUp)
+        assertTrue("and 12 more" !in focusedText())
+        press(Key.DirectionDown)
+        press(Key.DirectionCenter)
+        onBox()
+        assertEquals(15, count("mar 2026"))
+        assertEquals(0, count("more"))
+        assertTrue(top("28 mar 2026") < top("27 mar 2026"))
+        val box = compose.onNode(hasTestTag("viewing days")).fetchSemanticsNode().boundsInRoot
+        assertTrue("limited: $box", box.height <= 2 * 130f)
+        assertTrue(inBox("28 mar 2026"))
+        assertTrue(!inBox("14 mar 2026"))
+        // Down scrolls to the oldest day, then leaves for "show less".
+        var presses = 0
+        while (!inBox("14 mar 2026")) {
+            press(Key.DirectionDown)
+            onBox()
+            check(++presses < 30)
+        }
+        assertTrue(presses > 1)
+        press(Key.DirectionDown)
+        assertEquals(listOf("show less"), focusedText())
+        press(Key.DirectionUp)
+        onBox()
+        // Up scrolls back, then leaves for the row above.
+        while (!inBox("28 mar 2026")) {
+            press(Key.DirectionUp)
+            onBox()
+            check(++presses < 60)
+        }
+        press(Key.DirectionUp)
+        assertTrue(compose.onAllNodes(isFocused() and hasTestTag("viewing days")).fetchSemanticsNodes().isEmpty())
+        assertTrue(focusedText().isNotEmpty())
+        press(Key.DirectionDown)
+        onBox()
+        var downs = 0
+        while ("show less" !in focusedText()) {
+            press(Key.DirectionDown)
+            check(++downs < 30)
+        }
+        press(Key.DirectionCenter)
+        assertEquals(listOf("and 12 more"), focusedText())
+        assertEquals(3, count("mar 2026"))
+    }
+
+    @Test
+    fun `6C30 a show's run-throughs open and an episode row only says how many more`() {
+        viewings = """{"count":4,"days":[${days(4)}],
+            "episodes":{"e1":{"count":5,"days":[${days(5)}]}}}"""
+        show(series)
+        compose.onNode(hasText("and 1 more") and hasClickAction()).assertExists()
+        // The row is one focus stop, its days and the rest text of it.
+        assertEquals(
+            listOf("watched 5 times", "28 mar 2026", "27 mar 2026", "26 mar 2026", "and 2 more"),
+            underLength("S01E01"),
+        )
+        ok(hasText("and 1 more"))
+        onBox()
     }
 
     /** The remote's input: a TV is in keyboard mode. */
