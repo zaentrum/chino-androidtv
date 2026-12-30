@@ -10,12 +10,17 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.CoroutineContext
@@ -96,6 +101,35 @@ class HttpDeviceTransportTest {
         assertEquals("POST /api/v1/me/devices/asks/0b1f9b2e-1111-4222-8333-944445555666", "${request.method} ${request.path}")
         assertEquals("Bearer bearer-1", request.headers["authorization"])
         assertEquals("""{"done":true,"state":"paused","positionSec":1200}""", request.body)
+    }
+
+    @Test
+    fun `14_C22 what is left of an answer is not read on the caller's thread`() {
+        val closedOn = CopyOnWriteArrayList<Thread>()
+        val watched = client.newBuilder().addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val body = response.body!!
+            val source = object : ForwardingSource(body.source()) {
+                override fun close() {
+                    closedOn += Thread.currentThread()
+                    super.close()
+                }
+            }
+            response.newBuilder().body(source.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
+        }.build()
+        val transport = HttpDeviceTransport(watched, server.base, "viewer", { clock }, scope)
+        run {
+            val caller = Thread.currentThread()
+            val answered = launch { transport.answer("0b1f", AskAnswer.NOT_NOW) }
+            withContext(Dispatchers.IO) { server.next() }.answer(204)
+            answered.join()
+            // A connection that is refused is closed the same way.
+            val refused = launch { runCatching { transport.connect(TV) } }
+            withContext(Dispatchers.IO) { server.next() }.answer(503, """{"error":"busy"}""")
+            refused.join()
+            assertEquals(2, closedOn.size)
+            assertTrue(closedOn.none { it === caller })
+        }
     }
 
     @Test

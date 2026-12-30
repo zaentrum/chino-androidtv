@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import okhttp3.Call
 import okhttp3.Callback
@@ -84,7 +85,7 @@ internal class HttpDeviceTransport(
             .newCall(post("v1/me/devices/connect", ConnectDevice.serializer(), body))
         val response = call.answer()
         if (!response.isSuccessful) {
-            response.close()
+            withContext(Dispatchers.IO) { response.close() }
             throw DeviceRefused(response.code, refusalPauseMs(response.headers))
         }
         val lines = Channel<String>(LINES_HELD)
@@ -107,8 +108,10 @@ internal class HttpDeviceTransport(
     }
 
     override suspend fun answer(askId: String, answer: AskAnswer) {
-        client.newCall(post("v1/me/devices/asks", AskAnswer.serializer(), answer, askId)).answer().use {
-            if (!it.isSuccessful) throw DeviceRefused(it.code)
+        val response = client.newCall(post("v1/me/devices/asks", AskAnswer.serializer(), answer, askId)).answer()
+        // Closing reads what is left of the body: not on the caller's thread.
+        withContext(Dispatchers.IO) {
+            response.use { if (!it.isSuccessful) throw DeviceRefused(it.code) }
         }
     }
 

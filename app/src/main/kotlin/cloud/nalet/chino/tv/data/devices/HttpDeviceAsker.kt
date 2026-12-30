@@ -2,7 +2,9 @@ package cloud.nalet.chino.tv.data.devices
 
 import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.RetrofitFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -10,13 +12,11 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Call
-import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -33,21 +33,20 @@ internal class HttpDeviceAsker(private val client: OkHttpClient, private val bas
             .tag(RequestAccount::class.java, RequestAccount(account))
             .post(askBody(by, ask).toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val response = client.newCall(request).answer()
-        return response.use { askReply(it.code, runCatching { it.body?.string() }.getOrNull()) }
+        // The answer's body is read from the socket too: none of it on the
+        // caller's thread, which is the main one.
+        return withContext(Dispatchers.IO) { client.newCall(request).exchange() }
     }
 
-    private suspend fun Call.answer(): Response = suspendCancellableCoroutine { waiting ->
+    /** The call made and its answer read, both on this thread. Cancelled, the
+     *  call is too, which ends a read that waits. */
+    private suspend fun Call.exchange(): AskReply = suspendCancellableCoroutine { waiting ->
         waiting.invokeOnCancellation { cancel() }
-        enqueue(object : Callback {
-            override fun onResponse(call: Call, response: Response) {
-                if (waiting.isActive) waiting.resume(response) else response.close()
-            }
-
-            override fun onFailure(call: Call, e: IOException) {
-                if (waiting.isActive) waiting.resumeWithException(e)
-            }
-        })
+        try {
+            waiting.resume(execute().use { askReply(it.code, runCatching { it.body?.string() }.getOrNull()) })
+        } catch (e: IOException) {
+            waiting.resumeWithException(e)
+        }
     }
 }
 
