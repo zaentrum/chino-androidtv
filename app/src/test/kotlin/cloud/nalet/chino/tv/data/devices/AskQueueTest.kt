@@ -221,9 +221,34 @@ class AskQueueTest {
         queue.press(level(20))
         queue.press(mute)
         // Muted now: the level would bring the sound back.
-        muted = true
         queue.heard(title, state, true)
         assertEquals(listOf(level(20), mute.copy(behindLevel = true)), drain())
+    }
+
+    @Test
+    fun `14_C22 a mute that waits is judged so already once no level is ahead of it`() {
+        val unmute = mute.copy(muted = false)
+        queue.press(level(20))
+        sends()
+        queue.press(unmute)
+        // The level is out: the sound is not judged yet.
+        queue.heard(title, state, false)
+        assertEquals(setOf(Control.Volume, Control.Mute), queue.controls)
+        queue.answered(Outcome.Done)
+        // The level brought the sound back: there is nothing left to ask.
+        assertEquals(emptyList<Ask>(), drain())
+        // The same behind a level that still waits, and one that is muted
+        // again since is asked.
+        queue.press(forward)
+        now += 1_000
+        sends()
+        listOf(level(30), unmute).forEach(queue::press)
+        assertEquals(listOf(level(30)), drain())
+        now += 1_000
+        queue.press(level(40))
+        sends()
+        queue.press(mute)
+        assertEquals(listOf(mute.copy(behindLevel = true)), drain())
     }
 
     @Test
@@ -330,7 +355,7 @@ class AskQueueTest {
     /** The rules said another way: what waits is a bag, and what goes next is
      *  the least of it by lane and by when it was pressed. */
     private class Model {
-        class Waits(val ask: Ask, val lane: Int, val at: Double)
+        data class Waits(val ask: Ask, val lane: Int, val at: Double)
 
         var out: Ask? = null
         val bag = mutableListOf<Waits>()
@@ -390,15 +415,20 @@ class AskQueueTest {
             return true
         }
 
-        private fun stale(ask: Ask, title: String?, state: String?, muted: Boolean?): Boolean =
-            ask.title != null && ask.title != title ||
-                ask.does == "play" && state == "playing" ||
-                ask.does == "pause" && state == "paused" ||
-                ask.control == Control.Mute && !ask.behindLevel && ask.muted == muted
+        private fun dropStale(title: String?, state: String?, muted: Boolean?) {
+            // The sound is judged only with no level ahead of the mute.
+            val level = has(Control.Volume)
+            bag.removeAll { (ask) ->
+                ask.title != null && ask.title != title ||
+                    ask.does == "play" && state == "playing" ||
+                    ask.does == "pause" && state == "paused" ||
+                    ask.control == Control.Mute && !level && ask.muted == muted
+            }
+        }
 
         fun turn(now: Long, title: String?, state: String?, muted: Boolean?): Turn {
             if (out != null) return Turn.None
-            bag.removeAll { stale(it.ask, title, state, muted) }
+            dropStale(title, state, muted)
             val wait = (levelAt ?: -10_000L) + 500 - now
             val hurried = bag.any { it.ask.control == Control.Mute && it.ask.behindLevel }
             val next = bag.filter { it.ask.control != Control.Volume || wait <= 0 || hurried }
@@ -422,7 +452,7 @@ class AskQueueTest {
         }
 
         fun heard(title: String?, state: String?, muted: Boolean?) {
-            bag.removeAll { stale(it.ask, title, state, muted) }
+            dropStale(title, state, muted)
             if (out?.title != null && out?.title != title) noTwin = true
         }
 

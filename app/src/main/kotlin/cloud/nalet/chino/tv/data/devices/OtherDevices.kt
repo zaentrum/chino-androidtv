@@ -104,8 +104,15 @@ internal enum class Trouble { NoAnswer, CannotPlay, NeedsClick }
  *  last one as the press was made. */
 internal data class Notice(val ref: String, val trouble: Trouble, val word: Long)
 
-/** What is pressed and not answered of one device. */
-internal data class Pending(val controls: Set<Control> = emptySet(), val level: Int? = null, val muted: Boolean? = null)
+/** What is pressed and not answered of one device: [seekSec] the place asked
+ *  for last, in the title [seekTitle]. */
+internal data class Pending(
+    val controls: Set<Control> = emptySet(),
+    val level: Int? = null,
+    val muted: Boolean? = null,
+    val seekSec: Int? = null,
+    val seekTitle: String? = null,
+)
 
 /** Everything the frame's button, the controls and the list are drawn from. */
 internal data class RemoteState(

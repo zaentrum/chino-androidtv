@@ -183,6 +183,35 @@ class RemoteDevicesTest {
     }
 
     @Test
+    fun `14_C22 one ask out at a time holds over putting away and coming back`() = open {
+        asker.takes = 2_000
+        press(pause)
+        remote.putAway()
+        pass(100)
+        remote.inFront()
+        heard.hello("self", listOf(device()))
+        press(forward)
+        pass(1_899)
+        assertEquals(listOf("pause"), asker.asked)
+        assertEquals(1, asker.out)
+        pass(1)
+        assertEquals(listOf("pause", "forward"), asker.asked)
+    }
+
+    @Test
+    fun `14_C22 a choice ends with its device, also before the server has told the list anew`() = test {
+        val both = listOf(device("d"), device("other", playing(item = "x")))
+        heard.hello("self", both)
+        remote.choose("d")
+        remote.close()
+        remote.putAway()
+        heard.gone("d")
+        remote.inFront()
+        heard.hello("self", both)
+        assertNull(state.chosen)
+    }
+
+    @Test
     fun `nothing is asked while the controls are closed`() = open {
         remote.close()
         press(pause)

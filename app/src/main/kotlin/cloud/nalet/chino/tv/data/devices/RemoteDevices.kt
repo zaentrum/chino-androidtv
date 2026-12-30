@@ -55,6 +55,7 @@ internal class RemoteDevices(
         if (id == _state.value.account) return
         generation++
         forget()
+        queues.clear()
         _state.value = RemoteState(account = id)
     }
 
@@ -72,9 +73,12 @@ internal class RemoteDevices(
         if (!_state.value.told && gone == null) countToGone()
     }
 
+    /** Nothing waits any more. A queue with an ask out is kept until that is
+     *  answered: one ask out at a time holds over putting away and coming
+     *  back. */
     private fun forget() {
         queues.values.forEach { it.lost() }
-        queues.clear()
+        queues.values.removeAll { it.idle }
         levelTimers.values.forEach { it.cancel() }
         levelTimers.clear()
         gone?.cancel()
@@ -296,7 +300,8 @@ internal class RemoteDevices(
     private fun publish() {
         val pending = queues.filterValues { !it.idle }.mapValues { (_, queue) ->
             val (level, muted) = queue.sound()
-            Pending(queue.controls, level, muted)
+            val seek = queue.latest(Control.Seek)
+            Pending(queue.controls, level, muted, seek?.positionSec, seek?.title)
         }
         _state.value = _state.value.copy(pending = pending)
     }

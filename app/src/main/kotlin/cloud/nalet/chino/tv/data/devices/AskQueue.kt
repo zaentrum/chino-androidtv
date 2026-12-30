@@ -207,13 +207,14 @@ internal class AskQueue {
     /** What is about another title, and a play, pause or mute the device says
      *  is so already: that one would undo what somebody did there since. */
     private fun drop(title: String?, state: String?, muted: Boolean?) {
+        // While a level is ahead of a mute, out or waiting, it is not measured
+        // against what is so now: the level brings the sound back.
+        val levelAhead = busy(Control.Volume)
         waiting.removeAll {
             (it.title != null && it.title != title) ||
                 (it.control == Control.Toggle && it.does == "play" && state == "playing") ||
                 (it.control == Control.Toggle && it.does == "pause" && state == "paused") ||
-                // Behind a level it is not measured against what is so now:
-                // the level brings the sound back.
-                (it.control == Control.Mute && !it.behindLevel && it.muted == muted)
+                (it.control == Control.Mute && !levelAhead && it.muted == muted)
         }
     }
 
