@@ -2,6 +2,8 @@ package cloud.nalet.chino.tv.ui.player
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import cloud.nalet.chino.tv.data.AppSettings
 import cloud.nalet.chino.tv.data.DeviceSettings
@@ -96,6 +98,73 @@ class PlayerAccountAudioTest {
     fun `original plays the file's default track where none is marked`() {
         play("original", listOf(InfoAudio("eng"), InfoAudio("ger")))
         assertEquals("en", screen.player().audioLanguage())
+    }
+
+    /** A commentary first, then the plain track of its language, each with
+     *  a 5.1 companion, and a German dub that is the file's default. */
+    private val withCommentary = screen.let {
+        fun rendition(name: String, language: String, channels: Int, default: String = "NO") =
+            "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"$name\",LANGUAGE=\"$language\"," +
+                "DEFAULT=$default,AUTOSELECT=YES,CHANNELS=\"$channels\",URI=\"audio.m3u8\""
+        listOf(
+            "#EXTM3U",
+            "#EXT-X-VERSION:7",
+            "#EXT-X-INDEPENDENT-SEGMENTS",
+            rendition("English · Commentary", "en", 2),
+            rendition("English 5.1", "en", 6),
+            rendition("English", "en", 2),
+            rendition("German", "de", 2, default = "YES"),
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS=\"avc1.64001f,mp4a.40.2\",AUDIO=\"a\"",
+            "video.m3u8",
+            "",
+        ).joinToString("\n")
+    }
+
+    private val plainMarked = listOf(
+        InfoAudio("eng", name = "English · Commentary"),
+        InfoAudio("eng", original = true, name = "English 5.1"),
+        InfoAudio("eng", original = true, name = "English"),
+        InfoAudio("ger", name = "German"),
+    )
+
+    /** The NAME of the audio rendition a player plays. */
+    private fun Player.audioName(): String? = currentTracks.groups
+        .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+        ?.getTrackFormat(0)?.label
+
+    @Test
+    fun `original plays the plain track though a commentary of its language comes first`() {
+        screen.master = withCommentary
+        val vm = play("original", plainMarked)
+        val player = screen.player()
+        // Stereo out: of the two marked ones the stereo one.
+        screen.waitFor("the plain track") { player.audioName() == "English" }
+        // A new load whose play info fails keeps to it.
+        screen.infoFails = true
+        val before = (vm.state.value as PlayerUiState.Ready).reloadKey
+        compose.runOnIdle { vm.recoverFromError(2_400_000, httpStatus = 401) }
+        val again = screen.player(after = player)
+        screen.waitFor("the new load") { (vm.state.value as? PlayerUiState.Ready)?.reloadKey != before }
+        screen.waitFor("the plain track again") { again.audioName() == "English" }
+    }
+
+    @Test
+    fun `a commentary picked in the menu plays with Original set`() {
+        screen.master = withCommentary
+        play("original", plainMarked)
+        val player = screen.player()
+        screen.waitFor("the plain track") { player.audioName() == "English" }
+        screen.ok("Audio track")
+        screen.ok("English · Commentary")
+        screen.waitFor("the commentary") { player.audioName() == "English · Commentary" }
+    }
+
+    @Test
+    fun `a language of the viewer's own is not held to the original's marks`() {
+        screen.master = withCommentary
+        play("de", plainMarked)
+        val player = screen.player()
+        screen.waitFor("German") { player.audioName() == "German" }
     }
 
     @Test

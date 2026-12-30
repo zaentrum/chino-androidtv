@@ -8,6 +8,8 @@ import androidx.media3.exoplayer.source.chunk.MediaChunk
 import androidx.media3.exoplayer.source.chunk.MediaChunkIterator
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection
+import androidx.media3.exoplayer.trackselection.MappingTrackSelector
 import androidx.media3.exoplayer.upstream.BandwidthMeter
 import com.google.common.collect.ImmutableList
 
@@ -94,6 +96,31 @@ class FirstVariantTrackSelection(
 }
 
 /** The track selector of the player and of Zap: Media3's own, with adaptive
- *  video starting on the first variant ([FirstVariantTrackSelection]). */
-fun firstVariantTrackSelector(context: Context): DefaultTrackSelector =
-    DefaultTrackSelector(context, FirstVariantTrackSelection.Factory())
+ *  video starting on the first variant ([FirstVariantTrackSelection]), and
+ *  audio picked among the tracks [originals] names where it names any
+ *  (OriginalAudio.kt). A pick in the audio menu is an override, and wins. */
+fun firstVariantTrackSelector(context: Context, originals: Set<String> = emptySet()): DefaultTrackSelector =
+    object : DefaultTrackSelector(context, FirstVariantTrackSelection.Factory()) {
+        override fun selectAudioTrack(
+            mappedTrackInfo: MappingTrackSelector.MappedTrackInfo,
+            rendererFormatSupports: Array<Array<IntArray>>,
+            rendererMixedMimeTypeAdaptationSupports: IntArray,
+            params: DefaultTrackSelector.Parameters,
+        ): android.util.Pair<ExoTrackSelection.Definition, Int>? {
+            val supports = if (originals.isEmpty()) {
+                rendererFormatSupports
+            } else {
+                // One entry more than there are renderers: the groups none takes.
+                Array(rendererFormatSupports.size) { renderer ->
+                    val audio = renderer < mappedTrackInfo.rendererCount &&
+                        mappedTrackInfo.getRendererType(renderer) == C.TRACK_TYPE_AUDIO
+                    if (!audio) {
+                        rendererFormatSupports[renderer]
+                    } else {
+                        onlyNamed(mappedTrackInfo.getTrackGroups(renderer), rendererFormatSupports[renderer], originals)
+                    }
+                }
+            }
+            return super.selectAudioTrack(mappedTrackInfo, supports, rendererMixedMimeTypeAdaptationSupports, params)
+        }
+    }

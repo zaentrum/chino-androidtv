@@ -809,9 +809,10 @@ data class InfoTrack(
 )
 
 /** An audio track /play/info lists (`audio_tracks`): [original] where it is
- *  in the language the title was made in (change 12.C10). */
+ *  in the language the title was made in (change 12.C10) and no commentary or
+ *  described track beside a plain one. [name] is its NAME in the master. */
 @Serializable
-data class InfoAudio(val language: String? = null, val original: Boolean = false)
+data class InfoAudio(val language: String? = null, val original: Boolean = false, val name: String? = null)
 
 /**
  * An entry of /play/info's qualities: what ?q= the master is asked with to
