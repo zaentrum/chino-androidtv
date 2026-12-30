@@ -23,10 +23,16 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.auth.AccountStore
+import cloud.nalet.chino.tv.ui.devices.LocalRemoteFrame
+import cloud.nalet.chino.tv.ui.devices.RemoteFrame
+import cloud.nalet.chino.tv.ui.devices.RemoteHost
+import cloud.nalet.chino.tv.ui.theme.FocusMemory
+import cloud.nalet.chino.tv.ui.theme.LocalFocusMemory
 import cloud.nalet.chino.tv.ui.theme.LogoMark
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.LocalSignIn
@@ -424,12 +430,19 @@ fun ChinoTvNavHost(container: AppContainer) {
             noticesBell = noticesBell,
         )
     }
+    // This TV as the remote of the person's other devices: the button in the
+    // top bar of every page, and the full controls over it.
+    val remoteFrame = remember { RemoteFrame() }
+    val focusMemory = remember { FocusMemory() }
     CompositionLocalProvider(
         LocalSignIn provides goToSignIn,
         LocalAddonReads provides addonReads,
         LocalAddonGo provides addonGo,
         LocalAddonMore provides openMore,
+        LocalRemoteFrame provides remoteFrame,
+        LocalFocusMemory provides focusMemory,
     ) {
+        androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
         // Another account active - chosen, added, or the active one removed -
         // starts over, whichever screen changed it and even where that screen
         // is gone by then; and where the active account becomes unusable while
@@ -887,7 +900,29 @@ fun ChinoTvNavHost(container: AppContainer) {
                 PlayerRoute(navController, backStackEntry, vm)
             }
         }
+        // Over the frame: the player, a trailer and Zap are this app's own
+        // playing, and who's watching and sign-in have no account to steer
+        // for.
+        val page = navController.currentBackStackEntryAsState().value?.destination?.route
+        RemoteOverlay(container, remoteFrame, focusMemory, activeAccount?.id, page)
+        }
     }
+}
+
+/** The routes whose screens have no frame, or play something of this TV's
+ *  own: the full controls close there. */
+private val NO_REMOTE = setOf(Routes.PLAYER, Routes.TRAILER, Routes.ZAP, Routes.PICKER, Routes.AUTH, Routes.SERVER, Routes.SERVER_CHANGE)
+
+@Composable
+private fun RemoteOverlay(
+    container: AppContainer,
+    frame: RemoteFrame,
+    memory: FocusMemory,
+    account: String?,
+    page: String?,
+) {
+    if (page == null) return
+    RemoteHost(container, frame, memory, account, page, covered = page in NO_REMOTE)
 }
 
 /**

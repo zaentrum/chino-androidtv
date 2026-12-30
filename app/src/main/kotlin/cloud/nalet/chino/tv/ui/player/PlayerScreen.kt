@@ -2096,33 +2096,44 @@ internal fun SubtitlePanel(
     onSelect: (SubtitleEntry?) -> Unit,
 ) {
     val on = selected?.takeIf { id -> menu.all.any { it.id == id } }
-    val selectedInMore = on != null && menu.more.any { it.id == on }
-    var moreOpen by remember { mutableStateOf(selectedInMore) }
-    // The row the menu opens on: the subtitle on, else "off".
-    val focusOn = on
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     MenuPopover(header = "subtitles", minWidth = 380.dp) {
+        SubtitleRows(menu, on, offMarked = on == null, focusRequester = focusRequester, onSelect = onSelect)
+    }
+}
+
+/** The rows of a subtitle menu: the player's, and the one another device is
+ *  asked from. [on] is the row marked, "off" where [offMarked]; the focus
+ *  requester goes to the row marked, else to "off". */
+@Composable
+internal fun SubtitleRows(
+    menu: SubtitleMenu,
+    on: String?,
+    offMarked: Boolean,
+    focusRequester: FocusRequester?,
+    onSelect: (SubtitleEntry?) -> Unit,
+) {
+    var moreOpen by remember { mutableStateOf(on != null && menu.more.any { it.id == on }) }
+    ChoiceRow(
+        label = SUBTITLES_OFF_NAME,
+        selected = offMarked,
+        focusRequester = focusRequester.takeIf { on == null },
+        onClick = { onSelect(null) },
+    )
+    menu.top.forEach { entry ->
+        SubtitleRow(entry, entry.id == on, focusRequester.takeIf { entry.id == on }, onSelect)
+    }
+    if (menu.more.isNotEmpty()) {
         ChoiceRow(
-            label = SUBTITLES_OFF_NAME,
-            selected = on == null,
-            focusRequester = focusRequester.takeIf { focusOn == null },
-            onClick = { onSelect(null) },
+            label = "more languages",
+            selected = false,
+            trailing = { DisclosureArrow(open = moreOpen) },
+            onClick = { moreOpen = !moreOpen },
         )
-        menu.top.forEach { entry ->
-            SubtitleRow(entry, entry.id == on, focusRequester.takeIf { entry.id == focusOn }, onSelect)
-        }
-        if (menu.more.isNotEmpty()) {
-            ChoiceRow(
-                label = "more languages",
-                selected = false,
-                trailing = { DisclosureArrow(open = moreOpen) },
-                onClick = { moreOpen = !moreOpen },
-            )
-            if (moreOpen) {
-                menu.more.forEach { entry ->
-                    SubtitleRow(entry, entry.id == on, focusRequester.takeIf { entry.id == focusOn }, onSelect)
-                }
+        if (moreOpen) {
+            menu.more.forEach { entry ->
+                SubtitleRow(entry, entry.id == on, focusRequester.takeIf { entry.id == on }, onSelect)
             }
         }
     }

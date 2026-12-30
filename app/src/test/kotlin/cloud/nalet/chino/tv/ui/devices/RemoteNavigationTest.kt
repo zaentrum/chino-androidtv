@@ -1,0 +1,596 @@
+package cloud.nalet.chino.tv.ui.devices
+
+import android.app.Application
+import android.content.Context
+import android.os.Looper
+import android.view.KeyEvent as NativeKeyEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performKeyPress
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
+import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.data.AppContainer
+import cloud.nalet.chino.tv.data.ServerConfig
+import cloud.nalet.chino.tv.data.ServerConfigStore
+import cloud.nalet.chino.tv.data.addons.HeaderServer
+import cloud.nalet.chino.tv.data.addons.Reply
+import cloud.nalet.chino.tv.data.auth.Account
+import cloud.nalet.chino.tv.data.auth.AccountStore
+import cloud.nalet.chino.tv.data.devices.DevicePlaying
+import cloud.nalet.chino.tv.data.devices.OtherDevice
+import cloud.nalet.chino.tv.ui.navigation.ChinoTvNavHost
+import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * The button in the frame and the full controls in the app's own navigation
+ * (change 14.C22): from the first row of a page up to the button and back, the
+ * button coming and going without taking the focus along, and the remote's
+ * keys on the other device only while the controls are open.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, qualifiers = "w960dp-h540dp-xhdpi")
+@OptIn(ExperimentalTestApi::class)
+class RemoteNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+    /** The state the other device answers an ask with. */
+    @Volatile
+    private var answersWith = "playing"
+
+    private val server = HeaderServer { seen ->
+        val path = seen.path.substringBefore('?')
+        when {
+            path == "/api/config" -> Reply(200, """{"features":{}}""")
+            path == "/api/v1/items" -> Reply(200, """{"items":[{"id":"m1","title":"Quiet Orchard","type":"movie","year":2021}]}""")
+            path == "/api/v1/me/stream-token" -> Reply(200, """{"stream_token":"t"}""")
+            path == "/api/v1/items/x1/play/info" -> Reply(
+                200,
+                """{"audio_tracks":[{"language":"en","channels":2,"rendition":"a0"},{"language":"de","channels":2,"rendition":"a1"}]}""",
+            )
+            path == "/api/v1/items/x1/subtitles" -> Reply(200, """{"subtitles":[{"id":"s1","lang":"de","url":"u"}]}""")
+            path.endsWith("/ask") -> Reply(200, """{"state":"$answersWith","positionSec":100}""")
+            else -> Reply(404)
+        }
+    }
+
+    private val accounts = AccountStore(
+        ctx.getSharedPreferences("remote-navigation", Context.MODE_PRIVATE).also { it.edit().clear().commit() },
+    )
+
+    private lateinit var container: AppContainer
+
+    @After
+    fun stop() = server.stop()
+
+    private fun asks() = server.seen.filter { it.path.endsWith("/ask") }.map { it.body }
+
+    private val playing = DevicePlaying(
+        session = "s", itemId = "x1", title = "Show", code = "S01E03", state = "playing", positionSec = 100.0,
+        durationSec = 1_000.0, volume = 40.0, muted = false, startedAt = "2026-11-15T18:00:00Z",
+    )
+
+    private val bedroom = OtherDevice(
+        ref = "d_bed", name = "Bedroom", kind = "tv", playing = playing,
+        can = listOf("play", "pause", "seek", "back", "forward", "stop", "volume"),
+    )
+
+    private fun heard() = container.remoteDevices.heardFor("anna")
+
+    private fun says(vararg devices: OtherDevice) {
+        compose.runOnUiThread { heard().hello("d_own", devices.toList()) }
+        settle()
+    }
+
+    private fun device(device: OtherDevice) {
+        compose.runOnUiThread { heard().device(device) }
+        settle()
+    }
+
+    private fun settle() {
+        repeat(12) {
+            compose.mainClock.advanceTimeByFrame()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    private fun waitFor(what: String, done: () -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < end) { "$what: not in 20 s; the focus is on " + focusedNow() }
+            settle()
+            Thread.sleep(10)
+        }
+    }
+
+    /** What has the focus, by its name, its words or its state. */
+    private fun focusedNow(): List<String> = compose.onAllNodes(isFocused()).fetchSemanticsNodes().map { node ->
+        node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
+            ?: node.config.getOrNull(SemanticsProperties.StateDescription)?.let { "seek" }
+            ?: node.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }
+            ?: "unnamed ${node.id}"
+    }
+
+    private val clickable = SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)
+
+    private fun count(matcher: SemanticsMatcher) = compose.onAllNodes(matcher).fetchSemanticsNodes().size
+
+    private val button = hasText("on Bedroom", substring = true) and clickable
+    private val pause = hasContentDescription("pause") and clickable
+    private val play = hasContentDescription("play") and clickable
+    private val close = hasContentDescription("close") and clickable
+
+    private fun focused(what: String, matcher: SemanticsMatcher) = waitFor("the focus on $what") {
+        runCatching { compose.onNode(matcher).assertIsFocused() }.isSuccess
+    }
+
+    private fun press(key: Key) {
+        compose.onRoot().performKeyInput { pressKey(key) }
+        settle()
+    }
+
+    private fun native(code: Int, action: Int = NativeKeyEvent.ACTION_DOWN, repeat: Int = 0) {
+        compose.onRoot().performKeyPress(KeyEvent(NativeKeyEvent(0L, 0L, action, code, repeat)))
+        settle()
+    }
+
+    private fun tap(code: Int) {
+        native(code)
+        native(code, NativeKeyEvent.ACTION_UP)
+    }
+
+    private fun back() {
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        settle()
+    }
+
+    private fun click(what: String, matcher: SemanticsMatcher) {
+        waitFor(what) { count(matcher and clickable) == 1 }
+        compose.onNode(matcher and clickable).performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+    }
+
+    private fun start() {
+        runBlocking {
+            ServerConfigStore(ctx).save(
+                ServerConfig(baseUrl = "${server.origin}/api/", issuer = "${server.origin}/realms/test", clientId = "chino-tv"),
+            )
+            accounts.addOrUpdate(
+                Account(
+                    id = "anna", displayName = "anna", email = "", accessToken = "anna-token",
+                    refreshToken = "refresh", expiresAtEpochMillis = Long.MAX_VALUE, lastUsedAt = 0,
+                ),
+                setActive = true,
+            )
+        }
+        container = AppContainer(ctx, accounts)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ChinoTvTheme {
+                Keyboard()
+                ChinoTvNavHost(container)
+            }
+        }
+        compose.runOnUiThread { container.remoteDevices.account("anna") }
+        waitFor("home") { count(hasText("play") and clickable) == 1 }
+        focused("the hero's play", hasText("play") and clickable)
+    }
+
+    /** From what has the focus one UP to the button, the controls opened and
+     *  closed again, and DOWN back into the page. */
+    private fun upAndBack(page: String, first: SemanticsMatcher) {
+        says(bedroom)
+        focused("$page's first row", first)
+        press(Key.DirectionUp)
+        focused("$page: the button", button)
+        press(Key.DirectionCenter)
+        focused("$page: pause in the controls", pause)
+        back()
+        focused("$page: the button again", button)
+        // Gone while it has the focus: on to the bell or the account.
+        says()
+        waitFor("$page: no button") { count(button) == 0 }
+        assertEquals("$page: the focus is not lost", 1, focusedNow().size)
+        // Back while the focus is elsewhere: it stays where it is.
+        val there = focusedNow()
+        says(bedroom)
+        waitFor("$page: the button") { count(button) == 1 }
+        assertEquals("$page: the focus stays", there, focusedNow())
+    }
+
+    @Test
+    fun `up from the hero reaches the button, and ten times open and close`() {
+        start()
+        // Nothing plays elsewhere: no button, and UP goes where it goes.
+        assertEquals(0, count(button))
+        upAndBack("home", hasText("play") and clickable)
+    }
+
+    @Test
+    fun `ten times open and close`() {
+        start()
+        says(bedroom)
+        press(Key.DirectionUp)
+        focused("the button", button)
+        repeat(10) {
+            press(Key.DirectionCenter)
+            focused("pause", pause)
+            back()
+            focused("the button", button)
+        }
+        press(Key.DirectionDown)
+        focused("the hero's play", hasText("play") and clickable)
+    }
+
+    @Test
+    fun `the button comes and goes without moving the focus`() {
+        start()
+        val there = focusedNow()
+        says(bedroom)
+        assertEquals(1, count(button))
+        assertEquals(there, focusedNow())
+        device(bedroom.copy(playing = playing.copy(state = "paused")))
+        assertEquals(1, count(hasText("paused on Bedroom") and clickable))
+        assertEquals(there, focusedNow())
+        device(bedroom.copy(connected = false))
+        assertEquals(1, count(hasText("no connection to Bedroom") and clickable))
+        device(bedroom.copy(playing = null))
+        assertEquals(0, count(button))
+        assertEquals(there, focusedNow())
+    }
+
+    @Test
+    fun `the focus in the top bar stays while the button comes and goes`() {
+        start()
+        press(Key.DirectionUp)
+        var steps = 0
+        // Along the bar: the search field, then what stands right of it.
+        repeat(3) {
+            val there = focusedNow()
+            says(bedroom)
+            assertEquals(1, count(button))
+            assertEquals("the focus on $there stays", there, focusedNow())
+            says()
+            waitFor("no button") { count(button) == 0 }
+            assertEquals("the focus on $there stays", there, focusedNow())
+            press(Key.DirectionRight)
+            if (focusedNow() != there) steps++
+        }
+        assertTrue("the focus moved along the bar", steps > 0)
+    }
+
+    @Test
+    fun `without a title told the button has its line alone`() {
+        start()
+        says(bedroom.copy(playing = DevicePlaying(session = "s", state = "playing")))
+        assertEquals(1, count(hasText("playing on Bedroom") and clickable))
+        assertEquals(0, count(hasText("Show", substring = true)))
+    }
+
+    @Test
+    fun `back without the button puts the focus where the page had it`() {
+        start()
+        says(bedroom)
+        press(Key.DirectionUp)
+        press(Key.DirectionCenter)
+        focused("pause", pause)
+        // Gone while the controls are open: they close, and no button is left.
+        device(bedroom.copy(playing = null))
+        assertEquals(0, count(pause))
+        waitFor("a focus") { focusedNow().size == 1 }
+    }
+
+    @Test
+    fun `the controls close without a word of the title when it is gone while away`() {
+        start()
+        says(bedroom)
+        click("the button", hasText("on Bedroom", substring = true))
+        compose.runOnUiThread { container.remoteDevices.putAway() }
+        settle()
+        // Still open, and nothing of the title is drawn.
+        assertEquals(1, count(close))
+        assertEquals(0, count(hasText("Show")))
+        compose.runOnUiThread { container.remoteDevices.inFront() }
+        says(bedroom.copy(playing = null))
+        assertEquals(0, count(close))
+        assertEquals(0, count(button))
+    }
+
+    @Test
+    fun `the remote's keys reach the other device only while the controls are open`() {
+        answersWith = "paused"
+        start()
+        says(bedroom)
+        tap(NativeKeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        tap(NativeKeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        assertEquals(emptyList<String>(), asks())
+
+        click("the button", hasText("on Bedroom", substring = true))
+        focused("pause", pause)
+        // The TV's own stay the TV's; next where the title has none is nothing.
+        tap(NativeKeyEvent.KEYCODE_MEDIA_NEXT)
+        tap(NativeKeyEvent.KEYCODE_MEDIA_PLAY)
+        assertEquals(emptyList<String>(), asks())
+        tap(NativeKeyEvent.KEYCODE_MEDIA_PAUSE)
+        waitFor("the ask") { asks().size == 1 }
+        assertEquals("""{"by":"d_own","do":"pause"}""", asks().single())
+        // Its answer shows: paused, so the button says play.
+        focused("play", play)
+        tap(NativeKeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        waitFor("forward") { asks().size == 2 }
+        tap(NativeKeyEvent.KEYCODE_MEDIA_REWIND)
+        waitFor("back") { asks().size == 3 }
+        assertEquals(listOf("forward", "back"), asks().drop(1).map { it.substringAfter("\"do\":\"").substringBefore('"') })
+    }
+
+    @Test
+    fun `a key held down presses once`() {
+        start()
+        says(bedroom)
+        click("the button", hasText("on Bedroom", substring = true))
+        focused("pause", pause)
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER, repeat = 1)
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER, repeat = 2)
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.ACTION_UP)
+        waitFor("the ask") { asks().isNotEmpty() }
+        Thread.sleep(200)
+        settle()
+        assertEquals(1, asks().size)
+    }
+
+    /** The focus on the named element of the controls. */
+    private fun take(name: String) {
+        val matcher = if (name == "seek") {
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription) and
+                SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription)
+        } else {
+            hasContentDescription(name)
+        }
+        compose.onAllNodes(matcher and SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+            .onLast()
+            .performSemanticsAction(SemanticsActions.RequestFocus)
+        settle()
+    }
+
+    /** Every element the four directions lead to from where the controls
+     *  open, one step at a time: all of [expected], and nothing outside. */
+    private fun reaches(device: OtherDevice, expected: Set<String>) {
+        start()
+        says(device)
+        click("the button", hasText("on Bedroom", substring = true))
+        focused("pause", pause)
+        val ways = mutableMapOf<String, List<String>>()
+        val open = ArrayDeque(listOf("pause"))
+        val seen = mutableSetOf("pause")
+        while (open.isNotEmpty()) {
+            val from = open.removeFirst()
+            ways[from] = listOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight).map { key ->
+                take(from)
+                assertEquals(listOf(from), focusedNow().map { if (it in expected) it else "?$it" })
+                press(key)
+                val to = focusedNow().single()
+                if (seen.add(to)) open.add(to)
+                to
+            }
+        }
+        assertEquals("up, down, left, right: $ways", expected, seen)
+    }
+
+    @Test
+    fun `every button of the controls is reached, and the focus stays in them`() {
+        reaches(bedroom, setOf("close", "devices", "seek", "back 10 seconds", "pause", "forward 10 seconds", "mute", "volume", "stop"))
+    }
+
+    @Test
+    fun `reached without back and forward too`() {
+        reaches(bedroom.copy(can = listOf("play", "pause", "stop", "volume")), setOf("close", "devices", "pause", "mute", "volume", "stop"))
+    }
+
+    @Test
+    fun `reached without volume`() {
+        reaches(
+            bedroom.copy(can = listOf("play", "pause", "back", "forward", "stop"), playing = playing.copy(volume = null)),
+            setOf("close", "devices", "seek", "back 10 seconds", "pause", "forward 10 seconds", "stop"),
+        )
+    }
+
+    @Test
+    fun `skip is reached`() {
+        reaches(
+            bedroom.copy(can = listOf("play", "pause", "skip", "stop"), playing = playing.copy(part = "intro", volume = null)),
+            setOf("close", "devices", "skip intro", "pause", "stop"),
+        )
+    }
+
+    /** The focus on a page's [first] row, as the rail leaves it there. */
+    private fun intoThePage(what: String, first: SemanticsMatcher) {
+        waitFor(what) { count(first) == 1 }
+        compose.onNode(first).performSemanticsAction(SemanticsActions.RequestFocus)
+        focused(what, first)
+    }
+
+    @Test
+    fun `up from settings' first row reaches the button, and back`() {
+        start()
+        click("the rail's settings", hasContentDescription("Settings"))
+        intoThePage("the account row", hasText("anna") and clickable)
+        upAndBack("settings", hasText("anna") and clickable)
+    }
+
+    @Test
+    fun `up from the movies' first row reaches the button, and back`() {
+        start()
+        click("the rail's movies", hasContentDescription("Movies"))
+        // The first row is the topmost of the filters above the cards.
+        waitFor("movies") { count(hasText("play") and clickable) == 0 }
+        val first = hasText("all genres") and clickable
+        intoThePage("the first row", first)
+        upAndBack("movies", first)
+    }
+
+    private fun opened(device: OtherDevice = bedroom, vararg others: OtherDevice) {
+        start()
+        says(device, *others)
+        press(Key.DirectionUp)
+        focused("the button", button)
+        press(Key.DirectionCenter)
+        focused("pause", pause)
+    }
+
+    private val kitchen = OtherDevice(
+        ref = "d_kit", name = "Kitchen", kind = "tablet",
+        playing = playing.copy(itemId = "y1", title = "Station", code = null, startedAt = "2026-11-15T17:00:00Z"),
+        can = listOf("play", "pause"),
+    )
+
+    /** The controls' own, which unlike the frame's has no words on it. */
+    private val devicesButton =
+        hasContentDescription("devices") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Text)
+
+    @Test
+    fun `the list turns the controls to another device, and BACK closes it`() {
+        opened(bedroom, kitchen, OtherDevice(ref = "d_idle", name = "Attic"))
+        take("devices")
+        press(Key.DirectionCenter)
+        focused("the controls' device", hasText("Bedroom") and clickable)
+        assertEquals(1, count(hasText("this TV")))
+        assertEquals("a row to read", 0, count(hasText("Attic") and clickable))
+        back()
+        focused("devices", devicesButton)
+
+        press(Key.DirectionCenter)
+        focused("the controls' device", hasText("Bedroom") and clickable)
+        press(Key.DirectionDown)
+        focused("the other", hasText("Kitchen") and clickable)
+        press(Key.DirectionCenter)
+        focused("pause", pause)
+        assertEquals(1, count(hasText("playing on Kitchen") and !clickable))
+        // The button is about the chosen one from now on.
+        back()
+        assertEquals(1, count(hasText("playing on Kitchen") and clickable))
+    }
+
+    @Test
+    fun `OK on the controls' own device closes the list`() {
+        opened()
+        take("devices")
+        press(Key.DirectionCenter)
+        focused("the controls' device", hasText("Bedroom") and clickable)
+        press(Key.DirectionCenter)
+        assertEquals(0, count(hasText("this TV")))
+        focused("devices", devicesButton)
+    }
+
+    @Test
+    fun `a list longer than the screen is seen to its end and back to its start`() {
+        val many = (10..30).map { OtherDevice(ref = "d_$it", name = "Room $it") }.toTypedArray()
+        opened(bedroom, *many)
+        take("devices")
+        press(Key.DirectionCenter)
+        focused("the controls' device", hasText("Bedroom") and clickable)
+        compose.onNode(hasText("Room 30")).assertIsNotDisplayed()
+        repeat(30) { press(Key.DirectionDown) }
+        compose.onNode(hasText("Room 30")).assertIsDisplayed()
+        focused("the controls' device", hasText("Bedroom") and clickable)
+        repeat(30) { press(Key.DirectionUp) }
+        compose.onNode(hasText("this TV")).assertIsDisplayed()
+    }
+
+    private val tracks = bedroom.copy(can = listOf("play", "pause", "audio", "subtitles", "stop"))
+
+    @Test
+    fun `the menus ask for the row picked, and close back onto their button`() {
+        opened(tracks.copy(playing = playing.copy(audio = "a0")))
+        val captions = hasContentDescription("audio and subtitles")
+        waitFor("the button of the menus") { count(captions) == 1 }
+        take("audio and subtitles")
+        press(Key.DirectionCenter)
+        focused("the mark", hasText("English"))
+        back()
+        focused("audio and subtitles", captions)
+        press(Key.DirectionCenter)
+        focused("the mark", hasText("English"))
+        press(Key.DirectionDown)
+        press(Key.DirectionCenter)
+        waitFor("the ask") { asks().size == 1 }
+        assertEquals("""{"by":"d_own","do":"audio","track":"a1"}""", asks().single())
+        focused("audio and subtitles", captions)
+        assertEquals("never the master", 0, server.seen.count { it.path.contains("/x1/play/master.m3u8") })
+    }
+
+    @Test
+    fun `left and right on the level ask it, muted or not`() {
+        opened()
+        take("volume")
+        press(Key.DirectionRight)
+        waitFor("the ask") { asks().size == 1 }
+        assertEquals("""{"by":"d_own","do":"volume","level":50}""", asks().single())
+    }
+
+    @Test
+    fun `back held down with OK goes on only as each is answered`() {
+        opened()
+        take("back 10 seconds")
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        waitFor("the first") { asks().size == 1 }
+        // Answered by now: the next repeat is the next step.
+        repeat(20) {
+            settle()
+            Thread.sleep(10)
+        }
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER, repeat = 1)
+        waitFor("the second") { asks().size == 2 }
+        native(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.ACTION_UP)
+        assertEquals(listOf("back", "back"), asks().map { it.substringAfter("\"do\":\"").substringBefore('"') })
+    }
+
+    @Test
+    fun `no button and no controls without a list`() {
+        start()
+        assertEquals(0, count(button))
+        press(Key.DirectionUp)
+        assertEquals(0, count(close))
+        assertEquals(emptyList<String>(), asks())
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Composable
+    private fun Keyboard() {
+        val inputMode = LocalInputModeManager.current
+        LaunchedEffect(Unit) { inputMode.requestInputMode(InputMode.Keyboard) }
+    }
+}

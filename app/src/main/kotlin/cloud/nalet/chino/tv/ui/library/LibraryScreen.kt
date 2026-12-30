@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,7 +50,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import cloud.nalet.chino.tv.ui.devices.ElsewhereButton
+import cloud.nalet.chino.tv.ui.devices.ElsewhereLine
+import cloud.nalet.chino.tv.ui.devices.LocalRemoteFrame
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -387,7 +392,9 @@ internal fun LibraryContent(
                     heroIndex = heroIndex,
                     heroCount = heroCount,
                     playFocusRequester = heroPlayFocus,
-                    upTarget = searchFocus,
+                    // UP goes to the button for what plays elsewhere while
+                    // there is one, else to the search field.
+                    upTarget = LocalRemoteFrame.current?.takeIf { it.line != null }?.button ?: searchFocus,
                     onFocusWithin = { f -> heroFocused = f; onHeroFocusChanged(f) },
                     onPlay = { onHeroPlay(item.id) },
                     detailsFocus = back.requester(HERO_DETAILS),
@@ -752,6 +759,7 @@ internal fun TvRailButton(
  *  dropdown — DPAD typing through a soft keyboard is impractical inside a
  *  56dp pill, and the dedicated screen gives the keyboard the room it needs.
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvTopBar(
     onSearch: () -> Unit = {},
@@ -770,6 +778,22 @@ internal fun TvTopBar(
     // 63dp row + 1dp divider = 64dp, aligning with the rail's logo cell; at
     // the screen's top edge and out to its right edge, as chino-web's header
     // ([Shell]), the search field, the bell and the avatar 16 dp inside it.
+    // While something plays on another of the person's devices, its button
+    // stands before the bell (14.7.5, figure 14.18).
+    val remote = LocalRemoteFrame.current
+    val line = remote?.line
+    var buttonFocused by remember { mutableStateOf(false) }
+    // The button is taken away only once the focus is off it.
+    var kept by remember { mutableStateOf<ElsewhereLine?>(null) }
+    SideEffect { if (line != null) kept = line }
+    val button = line ?: kept
+    LaunchedEffect(line == null) {
+        if (line == null && kept != null) {
+            if (buttonFocused) runCatching { remote?.rest?.requestFocus() }
+            buttonFocused = false
+            kept = null
+        }
+    }
     androidx.compose.foundation.layout.Column(
         modifier = Modifier.fillMaxWidth().background(ChinoBg),
     ) {
@@ -777,36 +801,78 @@ internal fun TvTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(Shell.TopBarHeight - 1.dp)
-                .padding(horizontal = Shell.Gutter),
+                .padding(horizontal = Shell.Gutter)
+                // UP from a page's first row goes to the button. Only while
+                // there is one: without it the bar is no focus group, and
+                // every direction goes where it goes without this.
+                .then(
+                    if (remote != null && line != null) {
+                        Modifier
+                            .focusProperties {
+                                enter = { direction ->
+                                    if (direction == FocusDirection.Up) remote.button else FocusRequester.Default
+                                }
+                            }
+                            .focusGroup()
+                    } else {
+                        Modifier
+                    },
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Search fills the remaining width, capped at 576dp (web's
             // max-w-xl), then a 24dp gap to the right cluster; bell + avatar
             // the control gap apart - room for a focused one's grown ring,
-            // as between every two buttons on the TV.
-            if (searchSlot != null) {
-                Box(modifier = Modifier.widthIn(max = 576.dp).fillMaxWidth()) { searchSlot() }
-            } else {
-                TvSearchBar(
-                    modifier = Modifier.widthIn(max = 576.dp).fillMaxWidth(),
-                    onClick = onSearch,
-                    focusRequester = searchFocusRequester,
-                    downTarget = searchDownTarget,
-                )
+            // as between every two buttons on the TV. The search field gives
+            // the button for what plays elsewhere its room.
+            Box(modifier = Modifier.weight(1f)) {
+                if (searchSlot != null) {
+                    Box(modifier = Modifier.widthIn(max = 576.dp).fillMaxWidth()) { searchSlot() }
+                } else {
+                    TvSearchBar(
+                        modifier = Modifier.widthIn(max = 576.dp).fillMaxWidth(),
+                        onClick = onSearch,
+                        focusRequester = searchFocusRequester,
+                        downTarget = searchDownTarget,
+                    )
+                }
             }
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
             androidx.compose.foundation.layout.Row(
                 modifier = Modifier.padding(start = 24.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap),
             ) {
-                if (noticesBell != null && activeAccount != null) {
-                    cloud.nalet.chino.tv.ui.notices.NoticesBellCell(bell = noticesBell, account = activeAccount)
+                if (remote != null && button != null) {
+                    ElsewhereButton(
+                        line = button,
+                        onClick = { remote.open(button.ref) },
+                        modifier = Modifier
+                            .focusRequester(remote.button)
+                            .onFocusChanged { buttonFocused = it.isFocused }
+                            .then(
+                                if (searchDownTarget != null) {
+                                    Modifier.focusProperties { down = searchDownTarget }
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
                 }
-                if (activeAccount != null) {
-                    AccountAvatarButton(account = activeAccount, onClick = onAccountClick)
-                } else {
-                    TvIconCell(icon = Lucide.User, contentDescription = "Account", onClick = onAccountClick)
+                // The bell and the avatar: where the focus is once the button
+                // is gone.
+                androidx.compose.foundation.layout.Row(
+                    modifier = if (remote != null) Modifier.focusRequester(remote.rest) else Modifier,
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap),
+                ) {
+                    if (noticesBell != null && activeAccount != null) {
+                        cloud.nalet.chino.tv.ui.notices.NoticesBellCell(bell = noticesBell, account = activeAccount)
+                    }
+                    if (activeAccount != null) {
+                        AccountAvatarButton(account = activeAccount, onClick = onAccountClick)
+                    } else {
+                        TvIconCell(icon = Lucide.User, contentDescription = "Account", onClick = onAccountClick)
+                    }
                 }
             }
         }

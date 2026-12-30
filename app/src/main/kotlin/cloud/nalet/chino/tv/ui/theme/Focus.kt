@@ -213,6 +213,16 @@ class ItemFocus(
 @Composable
 fun rememberItemFocus(preFocused: Boolean = false): ItemFocus = remember { ItemFocus(preFocused) }
 
+/** The item with the focus style that had the focus last: where the focus
+ *  goes back to where what it went on to is gone (the button for what plays
+ *  elsewhere). */
+class FocusMemory {
+    var last: FocusRequester? = null
+}
+
+/** Null where nothing is remembered. */
+val LocalFocusMemory = staticCompositionLocalOf<FocusMemory?> { null }
+
 /** Room a scrolling list keeps clear above and below its focused item, as it
  *  scrolls it into view: where the list fades out at its edges
  *  ([ChoiceMenu]), the focused row stays out of the fade. */
@@ -261,6 +271,8 @@ fun Modifier.focusStyle(
     val scope = rememberCoroutineScope()
     var measured by remember { mutableStateOf(IntSize.Zero) }
     val along = LocalFocusAlong.current
+    val memory = LocalFocusMemory.current
+    val self = remember { FocusRequester() }
     val placed = remember { Placed() }
     val fill = surface?.let { if (focus.focused && kind.lightsUp && !filled) ChinoFocus.Surface else it }
     // The grown item and its ring, not only the item: a scrolling list
@@ -293,9 +305,13 @@ fun Modifier.focusStyle(
             // - keeps all of itself in view.
             if (focus.focused) showRoom(it)
         }
+        .focusRequester(self)
         .onFocusChanged { state ->
             focus.report(state.isFocused)
-            if (state.isFocused) showRoom(measured)
+            if (state.isFocused) {
+                memory?.last = self
+                showRoom(measured)
+            }
         }
         // UP from a page's first control shows the page's top, wherever the
         // focus goes: past the page's head there is nothing to scroll to.

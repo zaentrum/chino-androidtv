@@ -99,12 +99,16 @@ fun ChoiceMenu(
     modifier: Modifier = Modifier,
     maxWidth: Dp = CHOICE_MENU_MAX_WIDTH,
     maxHeight: Dp = 460.dp,
+    /** Where a menu holds rows that take no focus: the scroll that shows
+     *  them. */
+    scroll: ScrollState = rememberScrollState(),
+    /** False where the focus goes on to a menu beside this one. */
+    keepsFocus: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val scroll = rememberScrollState()
     Column(
         modifier = modifier
-            .focusProperties { exit = { FocusRequester.Cancel } }
+            .then(if (keepsFocus) Modifier.focusProperties { exit = { FocusRequester.Cancel } } else Modifier)
             .focusGroup()
             .widthIn(min = minWidth, max = maxOf(minWidth, maxWidth))
             .width(IntrinsicSize.Max)
