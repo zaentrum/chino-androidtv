@@ -581,11 +581,36 @@ class AppContainer internal constructor(
      *  left behind is paused, so nothing plays while it isn't. */
     private val inFront = kotlinx.coroutines.flow.MutableStateFlow(false)
 
+    /** The main thread's scope of [remoteDevices]. */
+    private val mainScope by lazy {
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+        )
+    }
+
+    /** This TV as the remote of the person's other devices: what the frame's
+     *  button and the full controls show and ask. Building it asks nothing. */
+    internal val remoteDevices: cloud.nalet.chino.tv.data.devices.RemoteDevices by lazy {
+        cloud.nalet.chino.tv.data.devices.RemoteDevices(
+            scope = mainScope,
+            now = android.os.SystemClock::elapsedRealtime,
+            asker = { account, ref, by, ask ->
+                cloud.nalet.chino.tv.data.devices.HttpDeviceAsker(retrofit.callFactory() as okhttp3.OkHttpClient, baseUrl)
+                    .ask(account, ref, by, ask)
+            },
+        )
+    }
+
     /** The app's one connection to the person's other devices, started the
      *  first time the app is in front and kept by [appScope] from then on. It
      *  builds nothing until an account is signed in, and nothing waits for
      *  it. */
     private val devices: kotlinx.coroutines.Job by lazy {
+        // Another account: nothing of the one before stays on the screen.
+        // The account store is read off the main thread.
+        appScope.launch {
+            accountStore.activeAccountId.collect { id -> mainScope.launch { remoteDevices.account(id) } }
+        }
         appScope.launch {
             cloud.nalet.chino.tv.data.devices.Devices(
                 inFront = inFront,
@@ -597,15 +622,22 @@ class AppContainer internal constructor(
         }
     }
 
-    /** The app's activity started, or stopped. */
+    /** The app's activity started, or stopped. On the main thread. */
     fun appIsInFront(front: Boolean) {
         inFront.value = front
-        if (front) devices
+        if (front) {
+            devices
+            remoteDevices.inFront()
+        } else {
+            remoteDevices.putAway()
+        }
     }
 
     private suspend fun keepDeviceConnection(account: String, shown: Boolean) {
         suspend fun expiresAt() =
             accountStore.snapshotBlocking().accounts.firstOrNull { it.id == account }?.expiresAtEpochMillis
+        // Before the first word of this connection, so that none is dropped.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { remoteDevices.account(account) }
         cloud.nalet.chino.tv.data.devices.DeviceConnection(
             transport = cloud.nalet.chino.tv.data.devices.HttpDeviceTransport(
                 client = retrofit.callFactory() as okhttp3.OkHttpClient,
@@ -615,6 +647,7 @@ class AppContainer internal constructor(
                 scope = appScope,
             ),
             players = askedPlayers,
+            heard = remoteDevices.heardFor(account),
             now = android.os.SystemClock::elapsedRealtime,
             main = kotlinx.coroutines.Dispatchers.Main.immediate,
             awaitNewBearer = {
