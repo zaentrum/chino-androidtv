@@ -791,8 +791,21 @@ internal fun TvTopBar(
         if (line == null && kept != null) {
             if (buttonFocused) runCatching { remote?.rest?.requestFocus() }
             buttonFocused = false
+            remote?.buttonFocused = false
             kept = null
         }
+    }
+    // UP from a page's first row goes to the button. The search field's place
+    // and the bell's each send it on, and only while there is a button: a
+    // group round the whole bar would also keep LEFT and RIGHT out of it.
+    val toButton = if (remote != null && line != null) {
+        Modifier
+            .focusProperties {
+                enter = { direction -> if (direction == FocusDirection.Up) remote.button else FocusRequester.Default }
+            }
+            .focusGroup()
+    } else {
+        Modifier
     }
     androidx.compose.foundation.layout.Column(
         modifier = Modifier.fillMaxWidth().background(ChinoBg),
@@ -801,23 +814,7 @@ internal fun TvTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(Shell.TopBarHeight - 1.dp)
-                .padding(horizontal = Shell.Gutter)
-                // UP from a page's first row goes to the button. Only while
-                // there is one: without it the bar is no focus group, and
-                // every direction goes where it goes without this.
-                .then(
-                    if (remote != null && line != null) {
-                        Modifier
-                            .focusProperties {
-                                enter = { direction ->
-                                    if (direction == FocusDirection.Up) remote.button else FocusRequester.Default
-                                }
-                            }
-                            .focusGroup()
-                    } else {
-                        Modifier
-                    },
-                ),
+                .padding(horizontal = Shell.Gutter),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Search fills the remaining width, capped at 576dp (web's
@@ -826,15 +823,23 @@ internal fun TvTopBar(
             // as between every two buttons on the TV. The search field gives
             // the button for what plays elsewhere its room.
             Box(modifier = Modifier.weight(1f)) {
-                if (searchSlot != null) {
-                    Box(modifier = Modifier.widthIn(max = 576.dp).fillMaxWidth()) { searchSlot() }
-                } else {
-                    TvSearchBar(
-                        modifier = Modifier.widthIn(max = 576.dp).fillMaxWidth(),
-                        onClick = onSearch,
-                        focusRequester = searchFocusRequester,
-                        downTarget = searchDownTarget,
-                    )
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 576.dp)
+                        .fillMaxWidth()
+                        .then(if (remote != null) Modifier.focusRequester(remote.first) else Modifier)
+                        .then(toButton),
+                ) {
+                    if (searchSlot != null) {
+                        searchSlot()
+                    } else {
+                        TvSearchBar(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = onSearch,
+                            focusRequester = searchFocusRequester,
+                            downTarget = searchDownTarget,
+                        )
+                    }
                 }
             }
             androidx.compose.foundation.layout.Row(
@@ -848,7 +853,10 @@ internal fun TvTopBar(
                         onClick = { remote.open(button.ref) },
                         modifier = Modifier
                             .focusRequester(remote.button)
-                            .onFocusChanged { buttonFocused = it.isFocused }
+                            .onFocusChanged {
+                                buttonFocused = it.isFocused
+                                remote.buttonFocused = it.isFocused
+                            }
                             .then(
                                 if (searchDownTarget != null) {
                                     Modifier.focusProperties { down = searchDownTarget }
@@ -861,7 +869,7 @@ internal fun TvTopBar(
                 // The bell and the avatar: where the focus is once the button
                 // is gone.
                 androidx.compose.foundation.layout.Row(
-                    modifier = if (remote != null) Modifier.focusRequester(remote.rest) else Modifier,
+                    modifier = (if (remote != null) Modifier.focusRequester(remote.rest) else Modifier).then(toButton),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(ChinoFocus.ControlGap),
                 ) {

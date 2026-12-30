@@ -1,6 +1,7 @@
 package cloud.nalet.chino.tv.ui.theme
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.geometry.Rect
@@ -11,6 +12,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
@@ -19,6 +21,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.ui.devices.ElsewhereLine
+import cloud.nalet.chino.tv.ui.devices.LocalRemoteFrame
+import cloud.nalet.chino.tv.ui.devices.RemoteFrame
 import cloud.nalet.chino.tv.ui.library.BrowseFilter
 import cloud.nalet.chino.tv.ui.library.LibraryContent
 import org.junit.Assert.assertEquals
@@ -49,27 +54,44 @@ class PageEdgesTest {
 
     private fun dp(px: Rect) = Rect(px.left / 2f, px.top / 2f, px.right / 2f, px.bottom / 2f)
 
-    private fun home() {
+    private fun home(frame: RemoteFrame? = null) {
         tv()
         compose.setContent {
             ChinoTvTheme {
                 Remote()
-                ShellScreen {
-                    ChinoPage {
-                        LibraryContent(
-                            movies = movies, series = shows, continueWatching = emptyList(),
-                            watchlist = emptySet(), baseUrl = "https://media.test", streamToken = "t",
-                            genres = emptyList(), filter = BrowseFilter(), heroItem = movies.first(), heroCount = 1,
-                            topRated = movies.reversed(),
-                            onItemSelected = {}, onHeroPlay = {}, onSearch = {}, onSettings = {}, onWatchlist = {},
-                            onAccountClick = {}, onMoviesNav = {}, onSeriesNav = {}, noticesBell = null,
-                            activeAccount = null, onFilterChange = {}, onZap = {},
-                        )
+                CompositionLocalProvider(LocalRemoteFrame provides frame) {
+                    ShellScreen {
+                        ChinoPage {
+                            LibraryContent(
+                                movies = movies, series = shows, continueWatching = emptyList(),
+                                watchlist = emptySet(), baseUrl = "https://media.test", streamToken = "t",
+                                genres = emptyList(), filter = BrowseFilter(), heroItem = movies.first(), heroCount = 1,
+                                topRated = movies.reversed(),
+                                onItemSelected = {}, onHeroPlay = {}, onSearch = {}, onSettings = {}, onWatchlist = {},
+                                onAccountClick = {}, onMoviesNav = {}, onSeriesNav = {}, noticesBell = null,
+                                activeAccount = null, onFilterChange = {}, onZap = {},
+                            )
+                        }
                     }
                 }
             }
         }
         compose.waitForIdle()
+    }
+
+    @Test
+    fun `14_C22 with the devices button a shelf is left as without it, the card below a gutter clear`() {
+        home(RemoteFrame().apply { line = ElsewhereLine("d", "Show", "playing on Bedroom") })
+        press(Key.DirectionDown)
+        // Along the first shelf to "see all", and one on: out to the account,
+        // as without the button.
+        repeat(movies.size + 1) { press(Key.DirectionRight) }
+        compose.onNode(isFocused() and hasContentDescription("Account")).assertExists()
+        repeat(3) {
+            press(Key.DirectionDown)
+            val r = focusedReach()
+            assertTrue("focused card reaches $r", r.right <= 948.5f && r.bottom <= 528.5f && r.top >= 47.5f)
+        }
     }
 
     private fun press(key: Key) {

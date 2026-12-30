@@ -68,6 +68,13 @@ internal class RemoteFrame {
     /** The bell of the page that shows, the avatar where there is none: where
      *  the focus is when the button goes while it has it. */
     val rest = FocusRequester()
+
+    /** The search field of the page that shows: the page's own first place is
+     *  the one below it. */
+    val first = FocusRequester()
+
+    /** Whether the button has the focus. */
+    var buttonFocused = false
 }
 
 internal val LocalRemoteFrame = staticCompositionLocalOf<RemoteFrame?> { null }
