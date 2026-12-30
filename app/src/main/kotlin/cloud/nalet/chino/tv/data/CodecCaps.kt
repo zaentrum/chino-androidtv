@@ -196,6 +196,13 @@ fun capsQuery(decoded: List<String>, eac3: Boolean, stereo: Boolean = false): St
     return tokens.filter { !stereo || it !in SURROUND_TOKENS }.joinToString(",")
 }
 
+/** [query] with `eac3` in it: a remote asks /play/info for the 5.1 tracks a
+ *  TV may have, whatever this one plays. */
+fun capsQueryWithEac3(query: String): String {
+    val tokens = query.split(',').filter { it.isNotEmpty() }
+    return if ("eac3" in tokens) query else (tokens + "eac3").joinToString(",")
+}
+
 /**
  * The tallest frame a ?caps= value says this device's hardware decodes: the
  * largest `:maxHeight` of its video tokens ("avc:2160,hvc:1080" is 2160), 0

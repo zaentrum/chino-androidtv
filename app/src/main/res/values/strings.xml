@@ -68,4 +68,44 @@
     <!-- Settings: the group, and its one switch (14.7). -->
     <string name="devices_group">devices</string>
     <string name="devices_shown">Show on my other devices</string>
+
+    <!-- This TV as the remote of what plays on another of the person's
+         devices (specification 14.7.4), in the words of 14.10. -->
+    <string name="remote_devices">devices</string>
+    <string name="remote_this_tv">this TV</string>
+    <string name="remote_playing">playing</string>
+    <string name="remote_paused">paused</string>
+    <string name="remote_loading">loading</string>
+    <string name="remote_no_connection">no connection</string>
+    <string name="remote_playing_on">playing on %1$s</string>
+    <string name="remote_paused_on">paused on %1$s</string>
+    <string name="remote_loading_on">loading on %1$s</string>
+    <string name="remote_no_connection_to">no connection to %1$s</string>
+    <!-- A device with no name, inside a sentence and at its start. -->
+    <string name="remote_the_device">the device</string>
+    <string name="remote_the_device_start">The device</string>
+    <string name="remote_no_answer">%1$s doesn\'t answer.</string>
+    <string name="remote_cannot_play">%1$s can\'t play this title.</string>
+    <string name="remote_needs_click">%1$s needs a click first.</string>
+    <!-- A title with its episode's code, and a code with the episode's name. -->
+    <string name="remote_title_code">%1$s — %2$s</string>
+    <string name="remote_code_name">%1$s · %2$s</string>
+    <!-- The controls' names for a screen reader. -->
+    <string name="remote_close">close</string>
+    <string name="remote_previous_episode">previous episode</string>
+    <string name="remote_back">back 10 seconds</string>
+    <string name="remote_play">play</string>
+    <string name="remote_pause">pause</string>
+    <string name="remote_forward">forward 10 seconds</string>
+    <string name="remote_next_episode">next episode</string>
+    <string name="remote_skip_intro">skip intro</string>
+    <string name="remote_skip_recap">skip recap</string>
+    <string name="remote_audio_subtitles">audio and subtitles</string>
+    <string name="remote_volume">volume</string>
+    <string name="remote_mute">mute</string>
+    <string name="remote_unmute">unmute</string>
+    <string name="remote_percent">%1$d %%</string>
+    <string name="remote_stop">stop</string>
+    <string name="remote_menu_audio">audio</string>
+    <string name="remote_menu_subtitles">subtitles</string>
 </resources>

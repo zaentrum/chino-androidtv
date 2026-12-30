@@ -812,7 +812,19 @@ data class InfoTrack(
  *  in the language the title was made in (change 12.C10) and no commentary or
  *  described track beside a plain one. [name] is its NAME in the master. */
 @Serializable
-data class InfoAudio(val language: String? = null, val original: Boolean = false, val name: String? = null)
+data class InfoAudio(
+    val language: String? = null,
+    val original: Boolean = false,
+    val name: String? = null,
+    val codec: String? = null,
+    val channels: Int? = null,
+    /** The tracks of one group are one track in several forms: a 5.1 track
+     *  and its stereo twin right after it. */
+    val group: String? = null,
+    /** The track's name to the players: the folder of its playlist. What a
+     *  remote asks another device for. */
+    val rendition: String? = null,
+)
 
 /**
  * An entry of /play/info's qualities: what ?q= the master is asked with to
