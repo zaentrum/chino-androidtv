@@ -104,6 +104,9 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** The audio tracks /play/info lists. */
     @Volatile var infoAudio = emptyList<InfoAudio>()
 
+    /** Whether the TV's audio output takes surround, as each load finds it. */
+    @Volatile var surround = false
+
     /** The server's subtitle languages, as the player is given them. */
     @Volatile var subtitleLanguages = emptyList<String>()
 
@@ -275,7 +278,7 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         progressSaves = ProgressSaves(),
         streamHttpClient = OkHttpClient(),
         baseUrl = server.origin,
-        playCaps = { PlayCaps(query = "", surround = false) },
+        playCaps = { PlayCaps(query = "", surround = surround) },
         takesReports = { true },
         playsFor = { account },
         clock = { 1_000_000L },

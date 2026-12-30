@@ -244,13 +244,18 @@ class PlayerViewModel(
      *  prepare on. */
     private var trackSettings: AppSettings? = null
 
-    /** The audio tracks the first load's play info marked as original, held
-     *  for the loads after: a reload must not change the audio because its
-     *  play info failed, or came late. */
+    /** The audio tracks marked as original, held for the loads after: a reload
+     *  must not change the audio because its play info failed, or came late.
+     *  Where the first load marked some, a later one that marks some says
+     *  them anew: the master's tracks and their names follow the caps. */
     private var originalAudio: List<InfoAudio>? = null
 
-    private fun originalAudio(info: PlayInfo?): List<InfoAudio> = originalAudio
-        ?: info?.audioTracks.orEmpty().filter { it.original }.also { originalAudio = it }
+    private fun originalAudio(info: PlayInfo?): List<InfoAudio> {
+        val marked = info?.audioTracks.orEmpty().filter { it.original }
+        val held = originalAudio
+        return (if (held == null || held.isNotEmpty() && marked.isNotEmpty()) marked else held)
+            .also { originalAudio = it }
+    }
 
     private suspend fun trackSettings(serverLanguages: List<String>): AppSettings = trackSettings ?: (
         runCatching {
