@@ -12,6 +12,7 @@ import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.capsMaxHeight
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.ProgressBody
 import cloud.nalet.chino.tv.data.api.QualityRung
@@ -68,6 +69,9 @@ sealed interface PlayerUiState {
         /** The language the title was made in, as /play/info marks an audio
          *  track of it; null where it marks none. */
         val originalLanguage: String? = null,
+        /** The audio tracks /play/info marks as original, by their names in
+         *  the master: those Original picks among. */
+        val originalTracks: Set<String> = emptySet(),
         /** The server's subtitle languages (BCP 47, its order): what the menu
          *  lists after the viewer's; none from an older server. */
         val serverSubtitleLanguages: List<String> = emptyList(),
@@ -240,15 +244,13 @@ class PlayerViewModel(
      *  prepare on. */
     private var trackSettings: AppSettings? = null
 
-    /** The title's original language as its first load's play info marked it,
-     *  held for the loads after: a reload must not change the audio because
-     *  its play info failed, or came late. */
-    private var originalLanguage: Lazy<String?>? = null
+    /** The audio tracks the first load's play info marked as original, held
+     *  for the loads after: a reload must not change the audio because its
+     *  play info failed, or came late. */
+    private var originalAudio: List<InfoAudio>? = null
 
-    private fun originalLanguage(info: PlayInfo?): String? = (
-        originalLanguage
-            ?: lazyOf(info?.audioTracks?.firstOrNull { it.original }?.language).also { originalLanguage = it }
-        ).value
+    private fun originalAudio(info: PlayInfo?): List<InfoAudio> = originalAudio
+        ?: info?.audioTracks.orEmpty().filter { it.original }.also { originalAudio = it }
 
     private suspend fun trackSettings(serverLanguages: List<String>): AppSettings = trackSettings ?: (
         runCatching {
@@ -639,7 +641,8 @@ class PlayerViewModel(
                     sideLoadedSubtitles = sideLoaded,
                     subtitlePreference = trackPrefs.preferredSubLang,
                     audioPreference = trackPrefs.preferredAudioLang,
-                    originalLanguage = originalLanguage(info),
+                    originalLanguage = originalAudio(info).firstOrNull()?.language,
+                    originalTracks = originalAudio(info).mapNotNullTo(mutableSetOf()) { it.name },
                     serverSubtitleLanguages = serverLanguages,
                     parentSeriesId = parentSeriesId,
                     playInfo = info,

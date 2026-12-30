@@ -74,10 +74,15 @@ class StreamLoadErrorPolicy : SessionLoadErrorPolicy() {
  * (over [streamDataSourceFactory], retrying by [StreamLoadErrorPolicy]),
  * adaptive video that starts on the master's first variant, the one
  * chino-stream warmed when the master was fetched
- * ([firstVariantTrackSelector]), and subtitles laid out by the one look
+ * ([firstVariantTrackSelector], which takes the [originals] audio tracks),
+ * and subtitles laid out by the one look
  * ([StreamRenderersFactory], SubtitleStyle.kt).
  */
-fun streamPlayerBuilder(context: Context, mediaSourceFactory: MediaSource.Factory): ExoPlayer.Builder =
+fun streamPlayerBuilder(
+    context: Context,
+    mediaSourceFactory: MediaSource.Factory,
+    originals: Set<String> = emptySet(),
+): ExoPlayer.Builder =
     ExoPlayer.Builder(context, StreamRenderersFactory(context))
         .setMediaSourceFactory(mediaSourceFactory)
-        .setTrackSelector(firstVariantTrackSelector(context))
+        .setTrackSelector(firstVariantTrackSelector(context, originals))

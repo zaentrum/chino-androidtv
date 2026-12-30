@@ -427,7 +427,8 @@ private fun ExoPlayback(
         // chino-stream warmed when the master was fetched (streamPlayerBuilder).
         // Built once the player before it is released (OnePlayer).
         onePlayer.next(release = ExoPlayer::release) {
-            streamPlayerBuilder(context, mediaSourceFactory).setLoadControl(loadControl).build()
+            val originals = originalTracksToPlay(ready.audioPreference, ready.originalTracks)
+            streamPlayerBuilder(context, mediaSourceFactory, originals).setLoadControl(loadControl).build()
         }.also {
             // Of a language's tracks Media3 picks the 5.1 one where the output
             // takes 5.1, else the stereo one; the other is the viewer's to
@@ -460,10 +461,12 @@ private fun ExoPlayback(
     // ExoPlayer's automatic track selector to pick the closest-matching audio
     // track - Media3 normalises 2- and 3-letter ISO codes, so "en" matches a
     // track tagged "eng". "orig" asks for the language the title was made
-    // in, as /play/info marks it (change 12.C10); where it marks none, the
-    // preference and any override are cleared and the file's default track
-    // plays. A track picked in the audio menu sets a hard override
-    // (setOverrideForType) which wins, for what is playing only.
+    // in, as /play/info marks it (change 12.C10) - and of that language the
+    // tracks it marks, by their names (the player's track selector,
+    // OriginalAudio.kt); where it marks none, the preference and any override
+    // are cleared and the file's default track plays. A track picked in the
+    // audio menu sets a hard override (setOverrideForType) which wins, for
+    // what is playing only.
     LaunchedEffect(player, ready.audioPreference, ready.originalLanguage) {
         val params = player.trackSelectionParameters.buildUpon()
         val original = ready.audioPreference == "orig" || ready.audioPreference.isBlank()
