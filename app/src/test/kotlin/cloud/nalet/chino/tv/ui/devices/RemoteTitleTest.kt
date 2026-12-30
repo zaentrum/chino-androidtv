@@ -1,9 +1,16 @@
 package cloud.nalet.chino.tv.ui.devices
 
+import cloud.nalet.chino.tv.data.api.Episode
 import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.InfoTrack
+import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.SidecarSubtitle
+import cloud.nalet.chino.tv.data.capsQueryWithEac3
+import cloud.nalet.chino.tv.data.devices.DevicePlaying
+import cloud.nalet.chino.tv.data.model.Item
+import cloud.nalet.chino.tv.data.model.fileEntries
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,6 +72,44 @@ class RemoteTitleTest {
         )!!
         assertEquals(setOf("side:s1", "emb:3"), menu.all.map { it.id }.toSet())
         assertNull(remoteSubtitles(emptyList(), emptyList(), languages))
+    }
+
+    private val can = setOf("previous", "next", "audio", "subtitles")
+
+    private fun parts(episode: Int, vararg tracks: InfoAudio) = TitleParts(
+        item = Item(id = "e$episode", title = "Part $episode", kind = "episode", parentId = "s1"),
+        entries = fileEntries((1..3).map { Episode(id = "e$it", title = "Part $it", parentId = "s1") }),
+        info = PlayInfo(audioTracks = tracks.toList()),
+    )
+
+    @Test
+    fun `14_C22 until the next title is read, previous, next and the menus' button stay where they were`() {
+        val second = readInto(null, "d", "e2", can, parts(2, audio("a0"), audio("a1", language = "de")))
+        val third = DevicePlaying(itemId = "e3", state = "playing")
+        val unread = heldTitle(second, "d", third, can)
+        assertTrue(unread.hasPrevious && unread.hasNext && unread.hasTracks)
+        assertNull(unread.episodeName)
+        assertTrue(unread.audio.isEmpty())
+
+        val read = heldTitle(readInto(second, "d", "e3", can, parts(3, audio("a0"))), "d", third, can)
+        assertTrue(read.hasPrevious)
+        assertFalse(read.hasNext || read.hasTracks)
+    }
+
+    @Test
+    fun `14_C22 what was read of a title stays where reading it again fails`() {
+        val playing = DevicePlaying(itemId = "e2", state = "playing")
+        val held = readInto(null, "d", "e2", can, parts(2, audio("a0"), audio("a1", language = "de")))
+        val read = heldTitle(held, "d", playing, can)
+        assertEquals("Part 2", read.episodeName)
+        assertEquals(read, heldTitle(readInto(held, "d", "e2", can, TitleParts()), "d", playing, can))
+    }
+
+    @Test
+    fun `14_C22 eac3 is among the caps the tracks are asked with`() {
+        assertEquals("avc:2160,eac3", capsQueryWithEac3("avc:2160"))
+        assertEquals("eac3,avc:2160", capsQueryWithEac3("eac3,avc:2160"))
+        assertEquals("eac3", capsQueryWithEac3(""))
     }
 
     @Test

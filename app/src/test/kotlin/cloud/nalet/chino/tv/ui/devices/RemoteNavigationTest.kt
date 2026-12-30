@@ -17,12 +17,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onRoot
@@ -30,7 +32,10 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.rememberNavController
 import androidx.test.core.app.ApplicationProvider
+import cloud.nalet.chino.tv.ChinoTvApp
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.ServerConfig
 import cloud.nalet.chino.tv.data.ServerConfigStore
@@ -41,10 +46,12 @@ import cloud.nalet.chino.tv.data.auth.AccountStore
 import cloud.nalet.chino.tv.data.devices.DevicePlaying
 import cloud.nalet.chino.tv.data.devices.OtherDevice
 import cloud.nalet.chino.tv.ui.navigation.ChinoTvNavHost
+import cloud.nalet.chino.tv.ui.navigation.Routes
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +59,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 
 /**
  * The button in the frame and the full controls in the app's own navigation
@@ -71,18 +79,32 @@ class RemoteNavigationTest {
     @Volatile
     private var answersWith = "playing"
 
+    /** Nothing of a title can be read. */
+    @Volatile
+    private var broken = false
+
+    private val episodes = (1..6).joinToString(",") {
+        """{"id":"e$it","title":"Part $it","season_number":1,"episode_number":$it,"parent_id":"p1"}"""
+    }
+
     private val server = HeaderServer { seen ->
         val path = seen.path.substringBefore('?')
         when {
             path == "/api/config" -> Reply(200, """{"features":{}}""")
             path == "/api/v1/items" -> Reply(200, """{"items":[{"id":"m1","title":"Quiet Orchard","type":"movie","year":2021}]}""")
             path == "/api/v1/me/stream-token" -> Reply(200, """{"stream_token":"t"}""")
-            path == "/api/v1/items/x1/play/info" -> Reply(
+            path.endsWith("/ask") -> Reply(200, """{"state":"$answersWith","positionSec":100}""")
+            broken -> Reply(503)
+            path == "/api/v1/series/p1/episodes" -> Reply(200, """{"seasons":[{"season":1,"episodes":[$episodes]}]}""")
+            path.matches(Regex("/api/v1/items/e\\d")) -> Reply(
+                200,
+                """{"id":"${path.takeLast(2)}","title":"Part ${path.takeLast(1)}","type":"episode","parent_id":"p1"}""",
+            )
+            path.matches(Regex("/api/v1/items/(x1|e\\d)/play/info")) -> Reply(
                 200,
                 """{"audio_tracks":[{"language":"en","channels":2,"rendition":"a0"},{"language":"de","channels":2,"rendition":"a1"}]}""",
             )
             path == "/api/v1/items/x1/subtitles" -> Reply(200, """{"subtitles":[{"id":"s1","lang":"de","url":"u"}]}""")
-            path.endsWith("/ask") -> Reply(200, """{"state":"$answersWith","positionSec":100}""")
             else -> Reply(404)
         }
     }
@@ -92,6 +114,7 @@ class RemoteNavigationTest {
     )
 
     private lateinit var container: AppContainer
+    private lateinit var nav: NavHostController
 
     @After
     fun stop() = server.stop()
@@ -139,7 +162,6 @@ class RemoteNavigationTest {
     /** What has the focus, by its name, its words or its state. */
     private fun focusedNow(): List<String> = compose.onAllNodes(isFocused()).fetchSemanticsNodes().map { node ->
         node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
-            ?: node.config.getOrNull(SemanticsProperties.StateDescription)?.let { "seek" }
             ?: node.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text }
             ?: "unnamed ${node.id}"
     }
@@ -201,7 +223,8 @@ class RemoteNavigationTest {
         compose.setContent {
             ChinoTvTheme {
                 Keyboard()
-                ChinoTvNavHost(container)
+                nav = rememberNavController()
+                ChinoTvNavHost(container, nav)
             }
         }
         compose.runOnUiThread { container.remoteDevices.account("anna") }
@@ -374,13 +397,7 @@ class RemoteNavigationTest {
 
     /** The focus on the named element of the controls. */
     private fun take(name: String) {
-        val matcher = if (name == "seek") {
-            SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription) and
-                SemanticsMatcher.keyNotDefined(SemanticsProperties.ContentDescription)
-        } else {
-            hasContentDescription(name)
-        }
-        compose.onAllNodes(matcher and SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        compose.onAllNodes(hasContentDescription(name) and SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
             .onLast()
             .performSemanticsAction(SemanticsActions.RequestFocus)
         settle()
@@ -576,6 +593,129 @@ class RemoteNavigationTest {
         waitFor("the second") { asks().size == 2 }
         native(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.ACTION_UP)
         assertEquals(listOf("back", "back"), asks().map { it.substringAfter("\"do\":\"").substringBefore('"') })
+    }
+
+    /** The bedroom at the second of six episodes, asked for everything. */
+    private val atEpisode = bedroom.copy(
+        playing = playing.copy(itemId = "e2", code = "S01E02"),
+        can = bedroom.can + listOf("next", "previous", "audio", "subtitles"),
+    )
+
+    private val byNames = listOf("previous episode", "next episode", "audio and subtitles")
+
+    private fun openedAtEpisode() {
+        opened(atEpisode)
+        waitFor("the title") { byNames.all { count(hasContentDescription(it)) == 1 } }
+    }
+
+    @Test
+    fun `14_C22 next episode keeps the focus while the next title is read`() {
+        openedAtEpisode()
+        take("next episode")
+        // The next one can't be read yet.
+        broken = true
+        device(atEpisode.copy(playing = atEpisode.playing!!.copy(itemId = "e3", code = "S01E03", positionSec = 0.0)))
+        waitFor("the reads") { server.seen.any { it.path.startsWith("/api/v1/items/e3") } }
+        settle()
+        assertEquals(listOf("next episode"), focusedNow())
+        press(Key.DirectionCenter)
+        waitFor("the ask") { asks().size == 1 }
+        assertEquals("""{"by":"d_own","do":"next"}""", asks().single())
+    }
+
+    @Test
+    fun `14_C22 a server that is away takes no button from the controls`() {
+        openedAtEpisode()
+        take("next episode")
+        broken = true
+        compose.runOnUiThread { heard().down() }
+        settle()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(11))
+        settle()
+        assertEquals(listOf(1, 1, 1), byNames.map { count(hasContentDescription(it)) })
+        assertEquals(1, count(hasContentDescription("next episode") and isNotEnabled()))
+        assertEquals(listOf("next episode"), focusedNow())
+    }
+
+    @Test
+    fun `14_C22 the focus goes to pause as the button that has it goes`() {
+        val skipping = bedroom.copy(can = bedroom.can + "skip", playing = playing.copy(part = "intro"))
+        opened(skipping)
+        take("skip intro")
+        device(skipping.copy(playing = playing.copy(part = null)))
+        assertEquals(listOf("pause"), focusedNow())
+    }
+
+    @Test
+    fun `14_C22 back without the button goes where the page had the focus`() {
+        start()
+        click("the rail's movies", hasContentDescription("Movies"))
+        waitFor("movies") { count(hasText("play") and clickable) == 0 }
+        val first = hasText("all genres") and clickable
+        intoThePage("the first row", first)
+        says(bedroom)
+        press(Key.DirectionUp)
+        focused("the button", button)
+        press(Key.DirectionCenter)
+        focused("pause", pause)
+        device(bedroom.copy(playing = null))
+        focused("the first row", first)
+    }
+
+    @Test
+    fun `14_C22 back goes to the card that had the focus as the controls opened`() {
+        start()
+        click("the rail's movies", hasContentDescription("Movies"))
+        val card = hasText("Quiet Orchard") and clickable
+        intoThePage("the card", card)
+        says(bedroom)
+        click("the button", hasText("on Bedroom", substring = true))
+        focused("pause", pause)
+        back()
+        focused("the card, not the button", card)
+        click("the button", hasText("on Bedroom", substring = true))
+        focused("pause", pause)
+        device(bedroom.copy(playing = null))
+        focused("the card, the button gone", card)
+    }
+
+    @Test
+    fun `14_C22 the button gone while it has the focus leaves the focus on the account`() {
+        start()
+        says(bedroom)
+        press(Key.DirectionUp)
+        focused("the button", button)
+        says()
+        waitFor("no button") { count(button) == 0 }
+        assertEquals(listOf("Avatar for anna"), focusedNow())
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `14_C22 the controls close as a player of this app opens`() {
+        opened()
+        // The player screen reads the app's container.
+        ChinoTvApp::class.java.getDeclaredField("container").apply { isAccessible = true }
+            .set(ctx as ChinoTvApp, container)
+        compose.runOnUiThread { nav.navigate(Routes.player("x1")) }
+        settle()
+        assertNull(container.remoteDevices.state.value.controls)
+        assertEquals(0, count(close))
+    }
+
+    @Test
+    fun `14_C22 the seek bar has a name and says its place`() {
+        opened()
+        compose.onNode(hasContentDescription("seek"))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1:40 of 16:40"))
+    }
+
+    @Test
+    fun `14_C22 the tracks are asked for with eac3 among this TV's caps`() {
+        opened(bedroom.copy(can = bedroom.can + "audio"))
+        fun infos() = server.seen.filter { it.path.substringBefore('?') == "/api/v1/items/x1/play/info" }
+        waitFor("play info") { infos().isNotEmpty() }
+        assertTrue(infos().all { "eac3" in it.path })
     }
 
     @Test

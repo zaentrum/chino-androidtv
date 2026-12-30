@@ -109,7 +109,7 @@ internal fun RemoteControls(
     val view = controlsView(state, device, title, nowMs, blank)
     var menu by remember(view.ref) { mutableStateOf(false) }
     var list by remember { mutableStateOf(false) }
-    val menuShown = menu && view.tracks && !view.off
+    val menuShown = menu && view.tracksRead && !view.off
     var spot by remember { mutableStateOf(Spot.Toggle) }
     val spots = remember { Spot.entries.associateWith { FocusRequester() } }
     // `hasFocus`: the seek bar's focus is on a child of what this is put on.
@@ -120,7 +120,7 @@ internal fun RemoteControls(
         add(Spot.Devices)
         add(Spot.Toggle)
         if (view.skip != null) add(Spot.Skip)
-        if (view.durationSec != null && view.positionSec != null && view.steps) add(Spot.Seek)
+        if (view.barSec != null && view.steps) add(Spot.Seek)
         if (view.previous) add(Spot.Previous)
         if (view.back) add(Spot.Back)
         if (view.forward) add(Spot.Forward)
@@ -154,8 +154,11 @@ internal fun RemoteControls(
     // It opens on play or pause, and goes back there where what had the focus
     // is gone.
     LaunchedEffect(view.ref) { runCatching { spots.getValue(Spot.Toggle).requestFocus() } }
+    // Read as the frame is composed: once the button is gone the focus has
+    // moved on by itself, to close, and says nothing of where it was.
+    val gone = spot !in present
     LaunchedEffect(present, menuShown, list) {
-        if (!menuShown && !list && spot !in present) runCatching { spots.getValue(Spot.Toggle).requestFocus() }
+        if (!menuShown && !list && gone) runCatching { spots.getValue(Spot.Toggle).requestFocus() }
     }
     // A menu or the list closed: back to what opened it.
     var backTo by remember { mutableStateOf<Spot?>(null) }
@@ -227,14 +230,13 @@ internal fun RemoteControls(
                     Heading(device, title, view, blank)
                     Spacer(Modifier.height(tvDp(15f)))
                     Box(modifier = Modifier.fillMaxWidth().height(tvDp(32f))) {
-                        val position = view.positionSec
-                        val duration = view.durationSec
-                        if (position != null && duration != null) {
+                        val length = view.barSec
+                        if (length != null) {
                             // Left to right in every language, as a player's.
                             LeftToRight {
                                 RemoteSeekBar(
-                                    positionSec = position,
-                                    durationSec = duration,
+                                    positionSec = view.positionSec,
+                                    durationSec = length,
                                     segments = title.segments,
                                     modifier = go(Spot.Seek),
                                     step = if (!view.steps) {
@@ -269,7 +271,7 @@ internal fun RemoteControls(
                                     name = stringResource(R.string.remote_audio_subtitles),
                                     onPress = { menu = true },
                                     icon = Lucide.Captions,
-                                    enabled = !view.off,
+                                    enabled = !view.off && view.tracksRead,
                                     busy = Control.Audio in view.busy || Control.Subtitles in view.busy,
                                     modifier = Modifier.align(Alignment.CenterStart).then(at(Spot.Tracks)),
                                 )
@@ -590,7 +592,7 @@ private fun TrackMenus(title: RemoteTitle, device: OtherDevice, view: ControlsVi
 
 /** The remote's own keys, while the controls are open: they act on the other
  *  device and reach nothing of this TV. Volume, mute and home stay the TV's. */
-private fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, view: ControlsView, onAsk: (Ask) -> Unit): Boolean {
+internal fun mediaKey(e: androidx.compose.ui.input.key.KeyEvent, view: ControlsView, onAsk: (Ask) -> Unit): Boolean {
     val code = e.nativeKeyEvent.keyCode
     if (code !in MEDIA_KEYS) return false
     if (e.type != KeyEventType.KeyDown || view.off) return true

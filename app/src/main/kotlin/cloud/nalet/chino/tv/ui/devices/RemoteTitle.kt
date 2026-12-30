@@ -1,11 +1,15 @@
 package cloud.nalet.chino.tv.ui.devices
 
 import cloud.nalet.chino.tv.data.api.ChinoApi
+import cloud.nalet.chino.tv.data.api.Episode
 import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.InfoTrack
+import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.api.SidecarSubtitle
 import cloud.nalet.chino.tv.data.devices.DevicePlaying
+import cloud.nalet.chino.tv.data.model.FileEntry
+import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.fileEntries
 import cloud.nalet.chino.tv.ui.player.AudioLabelInput
 import cloud.nalet.chino.tv.ui.player.EMBEDDED_ID
@@ -41,7 +45,96 @@ internal data class RemoteTitle(
     val audio: List<AudioRow> = emptyList(),
     /** The subtitles to choose from; null where there is none. */
     val subtitles: SubtitleMenu? = null,
-)
+    /** The tracks are not read yet: the menus' button stands where the title
+     *  before had it, off. */
+    val tracksPending: Boolean = false,
+) {
+    /** Whether the menus have their button. */
+    val hasTracks: Boolean get() = audio.isNotEmpty() || subtitles != null || tracksPending
+}
+
+/** What has been read of one title. A part is null until it is read, and
+ *  where it could not be. */
+internal data class TitleParts(
+    val item: Item? = null,
+    /** The episodes of its series, one entry a file. */
+    val entries: List<FileEntry<Episode>>? = null,
+    val info: PlayInfo? = null,
+    val sidecars: List<SidecarSubtitle>? = null,
+    val languages: MenuLanguages? = null,
+    val segments: List<Segment>? = null,
+) {
+    /** This read over [before], one of the same title: what this one missed
+     *  stays. */
+    fun over(before: TitleParts) = TitleParts(
+        item = item ?: before.item,
+        entries = entries ?: before.entries,
+        info = info ?: before.info,
+        sidecars = sidecars ?: before.sidecars,
+        languages = languages ?: before.languages,
+        segments = segments ?: before.segments,
+    )
+}
+
+/** What the controls keep of the title they read: of the device [ref], the
+ *  item [id], its [parts], and what showed [before] it. */
+internal data class HeldTitle(val ref: String, val id: String, val parts: TitleParts, val before: RemoteTitle = RemoteTitle())
+
+/** The item a title is read of: none of an extra, which has its film's item
+ *  id, and none of which the server names no title. */
+internal val DevicePlaying.readId: String? get() = itemId?.takeIf { extraId == null }
+
+/**
+ * The title of the item [id] as its [parts] say it, for a device that [can] do
+ * these things. Until its episodes are read, previous and next stay where
+ * [before] had them, and until its tracks are, the menus' button.
+ */
+internal fun titleOf(id: String, can: Set<String>, parts: TitleParts, before: RemoteTitle): RemoteTitle {
+    val item = parts.item
+    val series = item?.seriesId
+    // A film has no episode before or after it.
+    val film = item != null && series == null
+    val entries = parts.entries
+    val at = entries?.indexOfFirst { id in it.ids }
+    val audio = if ("audio" in can) audioRows(parts.info?.audioTracks.orEmpty()) else emptyList()
+    val languages = parts.languages
+    val subtitles = if ("subtitles" in can && languages != null && (parts.info != null || parts.sidecars != null)) {
+        remoteSubtitles(parts.sidecars.orEmpty(), parts.info?.subtitleTracks.orEmpty(), languages)
+    } else {
+        null
+    }
+    return RemoteTitle(
+        episodeName = item?.title?.takeIf { series != null },
+        segments = parts.segments.orEmpty().filter { it.kind.lowercase() in MARKED },
+        hasPrevious = !film && (if (at != null) at > 0 else before.hasPrevious),
+        hasNext = !film && (if (at != null) at >= 0 && at < entries.lastIndex else before.hasNext),
+        audio = audio,
+        subtitles = subtitles,
+        tracksPending = parts.info == null && audio.isEmpty() && subtitles == null && before.hasTracks,
+    )
+}
+
+/** The title [playing] on the device [ref], as far as [held] knows it: of
+ *  another item than the one read, what stays until that is read. */
+internal fun heldTitle(held: HeldTitle?, ref: String, playing: DevicePlaying?, can: Set<String>): RemoteTitle {
+    val id = playing?.readId ?: return RemoteTitle()
+    val mine = held?.takeIf { it.ref == ref } ?: return RemoteTitle()
+    val read = titleOf(mine.id, can, mine.parts, mine.before)
+    return if (mine.id == id) read else titleOf(id, can, TitleParts(), before = read)
+}
+
+/** [held] once [parts] have been read of the item [id] on the device [ref]. */
+internal fun readInto(held: HeldTitle?, ref: String, id: String, can: Set<String>, parts: TitleParts): HeldTitle {
+    val mine = held?.takeIf { it.ref == ref }
+    return if (mine?.id == id) {
+        HeldTitle(ref, id, parts.over(mine.parts), mine.before)
+    } else {
+        HeldTitle(ref, id, parts, heldTitle(mine, ref, DevicePlaying(itemId = id), can))
+    }
+}
+
+/** The series of an episode; null of a film. */
+private val Item.seriesId: String? get() = parentId?.takeIf { kind == null || kind == "episode" }
 
 /** The settings the subtitle menu is ordered by. */
 internal data class MenuLanguages(
@@ -107,39 +200,28 @@ internal fun markedSubtitle(menu: SubtitleMenu, said: String?): String? {
 
 internal const val NOTHING_MARKED = "?"
 
-/** Loads [playing]'s title for a device that [can] do these things. What
- *  can't be read is left out. */
-internal suspend fun loadRemoteTitle(
+/** Reads the title of the item [id] for a device that [can] do these things.
+ *  A part that can't be read is null. */
+internal suspend fun readTitle(
     api: ChinoApi,
-    playing: DevicePlaying,
+    id: String,
     can: Set<String>,
     /** This TV's caps, `eac3` added. */
     caps: () -> String,
     languages: suspend () -> MenuLanguages,
-): RemoteTitle {
-    // An extra has its film's item id: nothing of the film is its own.
-    val id = playing.itemId?.takeIf { playing.extraId == null } ?: return RemoteTitle()
+): TitleParts {
     val item = attempt { api.getItem(id) }
-    val series = item?.parentId?.takeIf { item.kind == null || item.kind == "episode" }
-    val entries = series?.takeIf { "next" in can || "previous" in can }?.let { parent ->
-        attempt { fileEntries(api.seriesEpisodes(parent).seasons.flatMap { it.episodes }) }
-    }.orEmpty()
-    val at = entries.indexOfFirst { id in it.ids }
-    val info = if ("audio" in can || "subtitles" in can) attempt { api.playInfo(id, caps = caps(), quality = "high") } else null
-    val subtitles = if ("subtitles" in can) {
-        val sidecars = attempt { api.itemSubtitles(id).subtitles }.orEmpty()
-        remoteSubtitles(sidecars, info?.subtitleTracks.orEmpty(), languages())
-    } else {
-        null
+    val entries = item?.seriesId?.takeIf { "next" in can || "previous" in can }?.let { series ->
+        attempt { fileEntries(api.seriesEpisodes(series).seasons.flatMap { it.episodes }) }
     }
-    return RemoteTitle(
-        episodeName = item?.title?.takeIf { series != null },
-        segments = attempt { api.itemSegments(id).segments }.orEmpty()
-            .filter { it.kind.lowercase() in MARKED },
-        hasPrevious = at > 0,
-        hasNext = at >= 0 && at < entries.lastIndex,
-        audio = if ("audio" in can) audioRows(info?.audioTracks.orEmpty()) else emptyList(),
-        subtitles = subtitles,
+    val tracks = "audio" in can || "subtitles" in can
+    return TitleParts(
+        item = item,
+        entries = entries,
+        info = if (tracks) attempt { api.playInfo(id, caps = caps(), quality = "high") } else null,
+        sidecars = if ("subtitles" in can) attempt { api.itemSubtitles(id).subtitles } else null,
+        languages = if ("subtitles" in can) attempt { languages() } else null,
+        segments = attempt { api.itemSegments(id).segments },
     )
 }
 

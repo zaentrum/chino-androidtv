@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -25,7 +26,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.ui.player.PreparingSpinner
 import cloud.nalet.chino.tv.ui.player.SeekBarLook
@@ -188,22 +192,26 @@ internal fun clockText(seconds: Double): String {
 /**
  * The seek bar between the place and the length, intro, recap and credits
  * marked as the player marks them. Left and right [step] ten seconds; where
- * it can't be asked for that, the bar takes no focus.
+ * it can't be asked for that, the bar takes no focus. A screen reader calls it
+ * “seek”, with its place. Without a [positionSec] it stands there empty.
  */
 @Composable
 internal fun RemoteSeekBar(
-    positionSec: Double,
+    positionSec: Double?,
     durationSec: Double,
     segments: List<Segment>,
     modifier: Modifier = Modifier,
     step: ((direction: Int, repeat: Boolean) -> Unit)? = null,
 ) {
+    val name = stringResource(R.string.remote_seek)
+    val place = positionSec?.let { stringResource(R.string.remote_seek_place, clockText(it), clockText(durationSec)) }
     Row(
         modifier = modifier.fillMaxWidth().height(tvDp(32f)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(tvDp(4f)),
     ) {
-        TimeText(clockText(positionSec))
+        // Without a place the times keep their room, and say nothing.
+        TimeText(clockText(positionSec ?: durationSec), shown = positionSec != null)
         val focus = rememberItemFocus()
         Box(
             modifier = Modifier
@@ -219,15 +227,19 @@ internal fun RemoteSeekBar(
                         Modifier
                     },
                 )
-                .semantics { stateDescription = "${clockText(positionSec)} / ${clockText(durationSec)}" }
+                .semantics {
+                    contentDescription = name
+                    place?.let { stateDescription = it }
+                }
                 .padding(horizontal = tvDp(8f)),
         ) {
             Canvas(modifier = Modifier.fillMaxWidth().height(tvDp(32f))) {
                 val bar = tvDp(6f).toPx()
                 val top = (size.height - bar) / 2f
                 val length = durationSec.coerceAtLeast(1.0)
-                val at = (positionSec / length).toFloat().coerceIn(0f, 1f) * size.width
                 drawRect(SeekBarLook.Track, Offset(0f, top), Size(size.width, bar))
+                if (positionSec == null) return@Canvas
+                val at = (positionSec / length).toFloat().coerceIn(0f, 1f) * size.width
                 drawRect(SeekBarLook.Played, Offset(0f, top), Size(at, bar))
                 segments.forEach { segment ->
                     val from = (segment.startMs / 1000.0 / length).toFloat().coerceIn(0f, 1f) * size.width
@@ -238,13 +250,20 @@ internal fun RemoteSeekBar(
                 drawRect(SeekBarLook.Thumb, Offset(at - thumb / 2f, (size.height - thumb) / 2f), Size(thumb, thumb))
             }
         }
-        TimeText(clockText(durationSec))
+        TimeText(clockText(durationSec), shown = positionSec != null)
     }
 }
 
 @Composable
-private fun TimeText(text: String) {
-    Text(text = text, color = ChinoText, fontSize = tvSp(13f), fontFamily = ChinoMonoFamily, fontWeight = FontWeight.Bold)
+private fun TimeText(text: String, shown: Boolean) {
+    Text(
+        text = text,
+        color = ChinoText,
+        fontSize = tvSp(13f),
+        fontFamily = ChinoMonoFamily,
+        fontWeight = FontWeight.Bold,
+        modifier = if (shown) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
+    )
 }
 
 /** The level on the other device, left and right ten: [state] is what a

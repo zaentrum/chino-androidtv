@@ -228,7 +228,11 @@ private data class BootState(
 )
 
 @Composable
-fun ChinoTvNavHost(container: AppContainer) {
+fun ChinoTvNavHost(
+    container: AppContainer,
+    /** Which page shows; a test hands its own in, to send the app to one. */
+    navController: NavHostController = rememberNavController(),
+) {
     // Boot snapshot resolved off the main thread. accountStore is `by lazy`
     // inside AppContainer, so its first access materialises both the
     // MasterKey + the EncryptedSharedPreferences — operations that round-
@@ -281,7 +285,6 @@ fun ChinoTvNavHost(container: AppContainer) {
         return
     }
     val snapshot = bootState.accounts
-    val navController = rememberNavController()
     // Settings opened from home's manage home: at the group home, with the focus on it.
     var settingsAtHome by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     // The bell in every top bar: the person's notices, and the way to them.

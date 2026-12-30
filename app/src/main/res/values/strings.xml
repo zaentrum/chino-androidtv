@@ -102,6 +102,8 @@
     <string name="remote_skip_recap">skip recap</string>
     <string name="remote_audio_subtitles">audio and subtitles</string>
     <string name="remote_volume">volume</string>
+    <string name="remote_seek">seek</string>
+    <string name="remote_seek_place">%1$s of %2$s</string>
     <string name="remote_mute">mute</string>
     <string name="remote_unmute">unmute</string>
     <string name="remote_percent">%1$d %%</string>
