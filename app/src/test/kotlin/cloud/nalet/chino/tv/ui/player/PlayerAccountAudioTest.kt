@@ -149,6 +149,25 @@ class PlayerAccountAudioTest {
     }
 
     @Test
+    fun `a new load that marks more tracks has Original pick among them`() {
+        // A TV: Media3 holds no other device to the output's channels.
+        org.robolectric.Shadows.shadowOf(compose.activity.getSystemService(android.app.UiModeManager::class.java))
+            .setCurrentModeType(android.content.res.Configuration.UI_MODE_TYPE_TELEVISION)
+        // Stereo out: the master has no 5.1 track, and the stereo one is marked.
+        screen.master = withCommentary.lines().filterNot { "English 5.1" in it }.joinToString("\n")
+        val vm = play("original", plainMarked.filterNot { it.name == "English 5.1" })
+        val player = screen.player()
+        screen.waitFor("the plain track") { player.audioName() == "English" }
+        // The output changed: the next load is served the 5.1 one too.
+        screen.surround = true
+        screen.master = withCommentary
+        screen.infoAudio = plainMarked
+        compose.runOnIdle { vm.recoverFromError(2_400_000, httpStatus = 401) }
+        val again = screen.player(after = player)
+        screen.waitFor("the 5.1 track") { again.audioName() == "English 5.1" }
+    }
+
+    @Test
     fun `a commentary picked in the menu plays with Original set`() {
         screen.master = withCommentary
         play("original", plainMarked)
