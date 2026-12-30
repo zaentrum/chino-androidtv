@@ -4,10 +4,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.data.ServerConfigStore
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
@@ -31,9 +35,14 @@ import org.robolectric.annotation.Config
 class ConnectToAServerTest {
     @get:Rule val compose = createComposeRule()
 
-    private fun show() {
+    private fun show(address: String = "") {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
-        val vm = ServerSetupViewModel(store = ServerConfigStore(ctx), presetUrl = "", forgetAccount = {})
+        val vm = ServerSetupViewModel(
+            store = ServerConfigStore(ctx),
+            presetUrl = "",
+            prefillUrl = address,
+            forgetAccount = {},
+        )
         compose.setContent {
             ChinoTvTheme {
                 Remote()
@@ -77,6 +86,16 @@ class ConnectToAServerTest {
         assertTrue(bounds("Server address").bottom <= field.top)
         assertTrue(bounds("The app adds https:// when you leave it out.").top >= field.bottom)
         assertTrue(bounds("connect").top >= bounds("The app adds https:// when you leave it out.").bottom)
+    }
+
+    @Test
+    fun `connect with an address that is none says so and keeps it`() {
+        val typed = "localhost:8765http:"
+        show(typed)
+        compose.onNode(hasText("connect") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        val says = "Couldn't reach that server. Check the address and that it's online."
+        compose.waitUntil(10_000) { count(says) == 1 }
+        compose.onNode(hasTestTag(SERVER_ADDRESS_TAG)).assertTextEquals(typed)
     }
 
     /** The remote's input: a TV is in keyboard mode. */
