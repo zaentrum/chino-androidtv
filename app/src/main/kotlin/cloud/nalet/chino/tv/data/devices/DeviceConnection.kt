@@ -96,6 +96,8 @@ internal class DeviceConnection(
     private val awaitNewBearer: suspend () -> Unit = { awaitCancellation() },
     /** 0 to 1, how far this pause is stretched. */
     private val spread: () -> Double = Math::random,
+    /** What it says of the person's other devices; told on [main]. */
+    private val heard: DevicesHeard = DevicesHeard.NONE,
 ) {
     /** Keeps [body]'s connection until it is cancelled; returns only where the
      *  server said another one took its place: then no other is opened. */
@@ -110,11 +112,13 @@ internal class DeviceConnection(
                 throw e
             } catch (e: DeviceRefused) {
                 // An answer, and it says no: not the pauses of a cut line.
+                tell { down() }
                 delay(e.pauseMs)
                 continue
             } catch (e: Exception) {
                 null
             }
+            if (link == null) tell { down() }
             if (link != null) {
                 val opened = now()
                 val ended = read(link, asks)
@@ -122,9 +126,12 @@ internal class DeviceConnection(
                 // One greeted and closed at once did not.
                 if (now() - opened >= DEVICE_STOOD_MS) failures = 0
                 when (ended) {
-                    Ended.Replaced -> break
+                    Ended.Replaced -> {
+                        tell { down() }
+                        break
+                    }
                     Ended.Renewed -> continue
-                    Ended.Lost -> Unit
+                    Ended.Lost -> tell { down() }
                 }
             }
             val pause = DEVICE_PAUSES_MS[failures.coerceAtMost(DEVICE_PAUSES_MS.lastIndex)]
@@ -158,7 +165,12 @@ internal class DeviceConnection(
                 when (val said = reader.line(line)) {
                     is Said.Comment -> if (said.text == "replaced") ended = Ended.Replaced
                     is Said.Event -> when (said.name) {
-                        "hello" -> ahead = decode(DeviceHello.serializer(), said.data)?.arrived?.minus(link.sentAtMs)
+                        "hello" -> {
+                            ahead = decode(DeviceHello.serializer(), said.data)?.arrived?.minus(link.sentAtMs)
+                            decode(HelloDevices.serializer(), said.data)?.let { tell { hello(it.ref, it.devices) } }
+                        }
+                        "device" -> decode(OtherDevice.serializer(), said.data)?.let { tell { device(it) } }
+                        "gone" -> decode(DeviceGone.serializer(), said.data)?.let { tell { gone(it.ref) } }
                         "ask" -> decode(DeviceAsk.serializer(), said.data)?.let { ask ->
                             asks.trySend(Waiting(ask, lateness(ask.until, ahead)))
                         }
@@ -207,6 +219,10 @@ internal class DeviceConnection(
                 }
             }
         }
+    }
+
+    private suspend fun tell(what: DevicesHeard.() -> Unit) {
+        if (heard !== DevicesHeard.NONE) withContext(main) { heard.what() }
     }
 
     private fun <T> decode(serializer: kotlinx.serialization.KSerializer<T>, data: String): T? =
