@@ -165,8 +165,10 @@ object ServerBootstrap {
     }
 
     private fun <T> getJson(url: String, serializer: KSerializer<T>): Fetch<T> {
-        val req = Request.Builder().url(url).get().build()
         return try {
+            // Inside the try: the address is as typed, and url() throws on
+            // one that is no address.
+            val req = Request.Builder().url(url).get().build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return Fetch.Err("HTTP ${resp.code}")
                 Fetch.Ok(json.decodeFromString(serializer, resp.body?.string().orEmpty()))
