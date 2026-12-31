@@ -85,6 +85,9 @@ sealed interface PlayerUiState {
         /** chino-stream's transcode decision + ladder. Null on pre-probe
          *  failure, and for an extra, which has none. */
         val playInfo: PlayInfo?,
+        /** [playInfo]'s audio tracks, or the last load's that had some: their
+         *  kinds (11.C56). */
+        val markedAudio: List<InfoAudio> = emptyList(),
         /** The q the master is asked with: "auto" or a rung's name ("v1") for
          *  a packaged title, "high" / "medium" / "low" on the fly. "auto" for
          *  an extra, whose master is asked with no q: its whole ladder. */
@@ -363,6 +366,14 @@ class PlayerViewModel(
      *  kept across the players this screen builds, as the subtitles are. */
     val choices = PlayChoices()
 
+    /** The server has said what was picked for the title, or there is nothing
+     *  to ask (11.C56). */
+    private var picksAsked = !mode.takesStoredPicks
+
+    /** The play info's audio tracks, held for a load whose play info failed:
+     *  what says a track's kind (11.C56). */
+    private var markedAudio: List<InfoAudio> = emptyList()
+
     /** The loads of the title so far ([PlayerUiState.Ready.reloadKey]). */
     private var loads = 0
 
@@ -505,9 +516,20 @@ class PlayerViewModel(
                     // When the user clicked "Play from start", skip the
                     // resume-position lookup entirely — the saved progress
                     // is stale by intent. Saves a round-trip too.
+                    // The same answer holds what was picked for the title
+                    // (11.C56), asked for also where the second is known: a
+                    // start over, a Resume that names it.
                     val progressDef = async {
-                        explicitStart
-                            ?: runCatching { api.getProgress(itemId).positionSec }.getOrDefault(0)
+                        val answer = if (explicitStart == null || !picksAsked) {
+                            runCatching { api.getProgress(itemId) }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (!picksAsked && answer != null) {
+                            picksAsked = true
+                            answer.tracks?.let(choices::restores)
+                        }
+                        explicitStart ?: answer?.positionSec ?: 0
                     }
                     val segDef = async {
                         if (!requests.segments) emptyList()
@@ -685,6 +707,7 @@ class PlayerViewModel(
                     serverSubtitleLanguages = serverLanguages,
                     parentSeriesId = parentSeriesId,
                     playInfo = info,
+                    markedAudio = info?.audioTracks.orEmpty().ifEmpty { markedAudio }.also { markedAudio = it },
                     currentQuality = resolvedQuality,
                     trickplayCues = trickplayCues,
                     trickplayBaseUrl = trickplayBase,
@@ -1045,7 +1068,12 @@ class PlayerViewModel(
         // Named as the save leaves, not once it goes out: the session may have
         // ended by then.
         val session = play
-        val body = ProgressBody(positionSec = positionSec, durationSec = durationSec, session = session?.lastId)
+        val body = ProgressBody(
+            positionSec = positionSec,
+            durationSec = durationSec,
+            session = session?.lastId,
+            tracks = choices.sent.takeIf { it.audio != null || it.subtitle != null },
+        )
         return progressSaves.send(appScope) {
             runCatching {
                 val account = playsForAccount.account() ?: return@runCatching

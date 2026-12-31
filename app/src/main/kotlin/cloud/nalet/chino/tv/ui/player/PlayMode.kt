@@ -28,13 +28,15 @@ sealed interface PlayMode {
      * The title [itemId], from where the viewer left off — or from the start
      * ([fromStart]: Detail's Play from start), or at [resumeSec] when above 0
      * (Zap's handoff, Detail's Resume). [fromBinge]: auto-play-next opened it,
-     * so an intro at its head is skipped.
+     * so an intro at its head is skipped. [fromZap]: [resumeSec] is the scene
+     * Zap showed, not the saved place.
      */
     data class Title(
         override val itemId: String,
         val fromStart: Boolean = false,
         val fromBinge: Boolean = false,
         val resumeSec: Int = 0,
+        val fromZap: Boolean = false,
     ) : PlayMode
 
     /** The extra [extraId] of the title [itemId]: Detail's Trailer. */
@@ -111,6 +113,12 @@ fun startSec(mode: PlayMode, atSec: Int?): Int? = when {
     mode is PlayMode.Title && mode.fromStart -> 0
     else -> null
 }
+
+/** Whether a play of [mode] takes on what was picked for the title
+ *  (11.C56): one that starts at its saved place, or starts over - not Zap's
+ *  scene, and no extra. */
+val PlayMode.takesStoredPicks: Boolean
+    get() = this is PlayMode.Title && !(fromZap && resumeSec > 0)
 
 /** The player closes at the end of the media, back to where it was opened:
  *  an extra does, back to its title. A title stays, or goes on to the next

@@ -499,7 +499,7 @@ internal fun regionOf(tag: String): String? =
 /** The language, script and region of a canonical tag ([languageTag]) - what
  *  a name says; a variant, an extension or a private use names nothing
  *  ("de-1901" is "de", "en-US-x-custom" "en-US"). */
-private fun namedTag(tag: String): String {
+internal fun namedTag(tag: String): String {
     val parts = tag.split('-')
     var script = ""
     var region = ""

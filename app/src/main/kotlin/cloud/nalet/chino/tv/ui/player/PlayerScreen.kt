@@ -590,8 +590,17 @@ private fun ExoPlayback(
         // language changes, and a pick in the menu holds either way - it only
         // spares a subtitle for the language the new player started on, shown
         // for a moment.
-        if (restoreAudio(player, audioTracks, choices.audio)) return@LaunchedEffect
+        // Else the one picked for the title before (11.C56).
+        if (restoreAudio(player, audioTracks, choices, ready)) return@LaunchedEffect
         val session = viewModel.subtitleSession
+        // The subtitles picked for the title before, off included: the
+        // viewer's from now on (11.C56). Where it has none such, the settings
+        // decide, below.
+        val kept = choices.stored.subtitle
+        if (kept != null && !session.viewerPicked) {
+            val entry = storedSubtitle(subtitleMenu, tracks.map { it.info }, kept)
+            if (entry != null || kept.language == SUBTITLES_OFF) session.viewerPicks(entry?.id)
+        }
         val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
         if (session.playerDecides(audioLanguage)) {
             val auto = autoSubtitle(subtitleMenu, audioLanguage, ready.subtitlePreference)
@@ -1166,6 +1175,11 @@ private fun ExoPlayback(
             ),
         )
     }
+    // A pick is saved with the place at once, paused or not (11.C56).
+    fun savePick() {
+        val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+        viewModel.reportProgress((player.currentPosition / 1000L).toInt(), (dur / 1000L).toInt())
+    }
     fun pickSubtitle(entry: SubtitleEntry?) {
         // The viewer's from now on, for the rest of the playback: no listed
         // subtitle comes on by itself any more. After their Off the
@@ -1174,6 +1188,8 @@ private fun ExoPlayback(
         viewModel.subtitleSession.viewerPicks(entry?.id)
         val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
         selectSubtitle(player, tracks, viewModel.subtitleSession.on(subtitleMenu, audioLanguage))
+        choices.sends(subtitlePickOf(entry, tracks.firstOrNull { it.id == entry?.id }?.info))
+        savePick()
         val label = if (entry == null) "Subtitles off" else "Subtitles: ${entry.label}"
         bannerMessage = label
         showSubtitlePanel = false
@@ -1181,6 +1197,8 @@ private fun ExoPlayback(
     }
     fun pickAudio(track: AudioTrack) {
         choices.picksAudio(track)
+        choices.sends(audioPickOf(track, ready.markedAudio))
+        savePick()
         val label = applyAudioSelection(player, track)
         bannerMessage = label
         showAudioPanel = false
@@ -2316,6 +2334,7 @@ private fun collectSubtitleTracks(tracks: Tracks): List<SubtitleTrack> =
                     forced = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0,
                     sdh = (fmt.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0,
                     image = isImageSubtitle(fmt.sampleMimeType, fmt.codecs),
+                    commentary = (fmt.roleFlags and C.ROLE_FLAG_COMMENTARY) != 0,
                 ),
             )
         }
@@ -2423,11 +2442,22 @@ private fun applyAudioSelection(player: ExoPlayer, track: AudioTrack): String {
     return "Audio: ${track.label}"
 }
 
-/** Switches the viewer's [pick] on where [player] plays another track of
- *  [tracks]; true where it did, and the tracks change once more. Nothing
- *  where it plays, was asked for already, or is not in the stream. */
-private fun restoreAudio(player: ExoPlayer, tracks: List<AudioTrack>, pick: AudioPick?): Boolean {
-    val track = pick?.let { pickedAudio(tracks, it) } ?: return false
+/** Switches the viewer's pick on where [player] plays another track of
+ *  [tracks], else the one the server kept (11.C56); true where it did, and
+ *  the tracks change once more. Nothing where it plays, was asked for
+ *  already, or is not in the stream. */
+private fun restoreAudio(
+    player: ExoPlayer,
+    tracks: List<AudioTrack>,
+    choices: PlayChoices,
+    ready: PlayerUiState.Ready,
+): Boolean {
+    val picked = choices.audio
+    val track = if (picked != null) {
+        pickedAudio(tracks, picked)
+    } else {
+        choices.stored.audio?.let { storedAudio(tracks, it, ready.markedAudio, ready.surroundAudio) }
+    } ?: return false
     if (track.selected) return false
     val asked = player.trackSelectionParameters.overrides[track.group.mediaTrackGroup]
     if (asked?.trackIndices == listOf(track.trackIndex)) return false

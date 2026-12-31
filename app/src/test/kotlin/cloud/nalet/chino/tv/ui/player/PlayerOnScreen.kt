@@ -39,6 +39,7 @@ import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.PlayInfo
 import cloud.nalet.chino.tv.data.api.ProgressBody
 import cloud.nalet.chino.tv.data.api.ProgressResponse
+import cloud.nalet.chino.tv.data.api.RetrofitFactory
 import cloud.nalet.chino.tv.data.api.QualityRung
 import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.api.SegmentsResponse
@@ -60,6 +61,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.encodeToString
 import okhttp3.OkHttpClient
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.MediaCodecInfoBuilder
@@ -146,6 +148,12 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
     /** The places saved, in seconds. */
     val saved = CopyOnWriteArrayList<Int>()
 
+    /** What chino-api kept of the title's picks, as its JSON; null sends none. */
+    @Volatile var savedTracks: String? = null
+
+    /** The bodies of the saves, as the app's JSON writes them. */
+    val savedBodies = CopyOnWriteArrayList<String>()
+
     /** What the master's answer waits for; null while it doesn't. */
     @Volatile var masterHeld: CountDownLatch? = null
 
@@ -185,9 +193,12 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
                 NextEpisodeResponse(next = after?.let { Item(id = it, title = "A title", kind = "episode") })
             }
             "seriesEpisodes" -> SeriesEpisodes(listOf(Season(1, episodes.map { Episode(id = it, title = "A title") })))
-            "getProgress" -> ProgressResponse(positionSec = savedSec)
+            "getProgress" -> RetrofitFactory.json.decodeFromString<ProgressResponse>(
+                """{"position_sec":$savedSec""" + (savedTracks?.let { ""","tracks":$it""" } ?: "") + "}",
+            )
             "postProgress" -> {
                 saved += (args[1] as ProgressBody).positionSec
+                savedBodies += RetrofitFactory.json.encodeToString(ProgressBody.serializer(), args[1] as ProgressBody)
                 Unit
             }
             "playInfo" -> if (infoFails) throw java.io.IOException("no play info") else PlayInfo(

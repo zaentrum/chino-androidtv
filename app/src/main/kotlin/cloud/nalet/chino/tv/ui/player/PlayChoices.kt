@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import cloud.nalet.chino.tv.data.api.AudioTrackPick
+import cloud.nalet.chino.tv.data.api.SubtitleTrackPick
+import cloud.nalet.chino.tv.data.api.TrackPicks
 
 /**
  * What the viewer set for the title that plays (issue 68): the speed, the
@@ -12,7 +15,8 @@ import androidx.compose.runtime.setValue
  * every player built for the title takes it on: after a new stream token, a
  * recovery, a step down, a quality picked in the menu. Another title has a
  * view model of its own, and starts at normal speed, at full volume, on the
- * preferred audio.
+ * preferred audio - or, resumed at its own saved place or started over, on
+ * what was picked for it (11.C56, StoredPicks.kt).
  */
 class PlayChoices {
     var speed by mutableFloatStateOf(1f)
@@ -28,6 +32,38 @@ class PlayChoices {
 
     fun picksAudio(track: AudioTrack) {
         audio = AudioPick(id = track.id, label = track.label, language = track.language)
+    }
+
+    /** What the server kept for the title, as it was fetched (11.C56): what
+     *  the players switch on over the settings. */
+    @Volatile
+    var stored: TrackPicks = TrackPicks()
+        private set
+
+    /** What every save of the place carries (11.C56): what the viewer picked
+     *  in this play, else what the server kept - never a default of the
+     *  settings or the file. A kept one this device has no track for is sent
+     *  back as it came: a save in a title's first 30 seconds, after start
+     *  over, has the server forget it. */
+    @Volatile
+    var sent: TrackPicks = TrackPicks()
+        private set
+
+    /** The server's [picks] for the title; the viewer's own stay. */
+    @Synchronized
+    fun restores(picks: TrackPicks) {
+        stored = picks
+        sent = TrackPicks(audio = sent.audio ?: picks.audio, subtitle = sent.subtitle ?: picks.subtitle)
+    }
+
+    @Synchronized
+    fun sends(audio: AudioTrackPick) {
+        sent = sent.copy(audio = audio)
+    }
+
+    @Synchronized
+    fun sends(subtitle: SubtitleTrackPick) {
+        sent = sent.copy(subtitle = subtitle)
     }
 }
 

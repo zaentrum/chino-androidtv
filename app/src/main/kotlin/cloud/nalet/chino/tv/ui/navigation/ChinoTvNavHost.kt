@@ -99,7 +99,7 @@ object Routes {
     /** Person / Filmography surface — reached from the Search people row and
      *  from tappable Detail cast chips. */
     const val PERSON = "person/{personId}"
-    const val PLAYER = "player/{itemId}?fromStart={fromStart}&fromBinge={fromBinge}&resume={resume}"
+    const val PLAYER = "player/{itemId}?fromStart={fromStart}&fromBinge={fromBinge}&resume={resume}&zap={zap}"
     /** A title's trailer from this server (one of its extras) — from
      *  Detail's Trailer button. The full player plays it, in extra mode
      *  (PlayMode.Extra), and closes; no progress. */
@@ -123,8 +123,14 @@ object Routes {
      *  segment beginning inside the first 60 s. Set only by the auto-play-
      *  next chain (PlayerScreen's PendingSkip.PlayNext fire path) so manual
      *  next/prev/detail entry still lets the user watch the intro. */
-    fun player(itemId: String, fromStart: Boolean = false, fromBinge: Boolean = false, resumeSec: Int = 0) =
-        "player/$itemId?fromStart=$fromStart&fromBinge=$fromBinge&resume=$resumeSec"
+    fun player(
+        itemId: String,
+        fromStart: Boolean = false,
+        fromBinge: Boolean = false,
+        resumeSec: Int = 0,
+        fromZap: Boolean = false,
+    ) = "player/$itemId?fromStart=$fromStart&fromBinge=$fromBinge&resume=$resumeSec" +
+        if (fromZap) "&zap=true" else ""
 }
 
 /** The server's name, as sign in names it (3.C24): the host of its address,
@@ -512,7 +518,7 @@ fun ChinoTvNavHost(
                     viewModel(factory = cloud.nalet.chino.tv.ui.zap.ZapViewModel.factory(container))
                 cloud.nalet.chino.tv.ui.zap.ZapScreen(
                     viewModel = vm,
-                    onExpand = { id, resume -> navController.navigate(Routes.player(id, resumeSec = resume)) },
+                    onExpand = { id, resume -> navController.navigate(Routes.player(id, resumeSec = resume, fromZap = true)) },
                     onHome = {
                         navController.navigate(Routes.LIBRARY) { popUpTo(Routes.LIBRARY) { inclusive = true } }
                     },
@@ -896,6 +902,7 @@ fun ChinoTvNavHost(
                     navArgument("fromStart") { type = NavType.BoolType; defaultValue = false },
                     navArgument("fromBinge") { type = NavType.BoolType; defaultValue = false },
                     navArgument("resume") { type = NavType.IntType; defaultValue = 0 },
+                    navArgument("zap") { type = NavType.BoolType; defaultValue = false },
                 ),
             ) { backStackEntry ->
                 val itemId = backStackEntry.arguments?.getString("itemId").orEmpty()
@@ -905,11 +912,12 @@ fun ChinoTvNavHost(
                 // at the channel-surf playhead, not the saved progress (0 for a
                 // never-watched teaser). >0 wins over the server progress lookup.
                 val resume = backStackEntry.arguments?.getInt("resume") ?: 0
+                val fromZap = backStackEntry.arguments?.getBoolean("zap") ?: false
                 OpenedPlayerRoute(navController, backStackEntry, container.startOpenings) { opening ->
                     viewModel(
                         factory = cloud.nalet.chino.tv.ui.player.PlayerViewModel.factory(
                             container,
-                            PlayMode.Title(itemId, fromStart, fromBinge, resume),
+                            PlayMode.Title(itemId, fromStart, fromBinge, resume, fromZap),
                             opening?.order,
                             opening?.again,
                             opening?.paused == true,
@@ -919,7 +927,7 @@ fun ChinoTvNavHost(
                         // → Play from start, or manual Next → auto-play-next)
                         // rebuilds the VM and re-runs prepare() with the new flags
                         // instead of reusing the cached Ready state.
-                        key = "player/$itemId/fromStart=$fromStart/fromBinge=$fromBinge/resume=$resume",
+                        key = "player/$itemId/fromStart=$fromStart/fromBinge=$fromBinge/resume=$resume/zap=$fromZap",
                     )
                 }
             }

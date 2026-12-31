@@ -8,6 +8,7 @@ import cloud.nalet.chino.tv.data.play.OpenedPlaySession
 import cloud.nalet.chino.tv.data.play.PlayBeat
 import cloud.nalet.chino.tv.data.play.TakePlaySession
 import cloud.nalet.chino.tv.data.play.TookPlaySession
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
@@ -838,6 +839,9 @@ data class InfoAudio(
     /** The track's name to the players: the folder of its playlist. What a
      *  remote asks another device for. */
     val rendition: String? = null,
+    /** A commentary, or a track that describes the picture (11.C56). */
+    val commentary: Boolean = false,
+    val described: Boolean = false,
 )
 
 /**
@@ -999,6 +1003,37 @@ data class ProgressResponse(
      *  which has no resume point and is watched (false from a chino-api
      *  older than its one rule). */
     val finished: Boolean = false,
+    /** What was picked for the title, kept with its resume point (11.C56):
+     *  null without one, and from an older chino-api. */
+    val tracks: TrackPicks? = null,
+)
+
+/** The audio and the subtitles picked for a title (11.C56), as progress
+ *  carries them both ways. A member left null is not sent, and the server
+ *  keeps what it holds. */
+@Serializable
+data class TrackPicks(val audio: AudioTrackPick? = null, val subtitle: SubtitleTrackPick? = null)
+
+/** An audio track as it is found again: its language, in the short form the
+ *  account settings use ("und" when not known), and its kind. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class AudioTrackPick(
+    /** Sent also as "und": the server drops a pick without a language. */
+    @EncodeDefault val language: String = "und",
+    val commentary: Boolean? = null,
+    val described: Boolean? = null,
+)
+
+/** A subtitle as it is found again, as [AudioTrackPick]; subtitles off is the
+ *  [language] "off" alone. */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class SubtitleTrackPick(
+    @EncodeDefault val language: String = "und",
+    val sdh: Boolean? = null,
+    val forced: Boolean? = null,
+    val commentary: Boolean? = null,
 )
 
 @Serializable
@@ -1012,6 +1047,8 @@ data class ProgressBody(
     /** The play session it was played in, where there was one: the server
      *  writes no place of one another device took over (410, moved). */
     val session: String? = null,
+    /** What the viewer picked, or the server kept of it (11.C56). */
+    val tracks: TrackPicks? = null,
 )
 
 @Serializable

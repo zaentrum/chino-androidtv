@@ -171,6 +171,8 @@ data class SubtitleTrackInfo(
     val sdh: Boolean = false,
     /** Pictures (PGS and the other bitmap formats), not text. */
     val image: Boolean = false,
+    /** A commentary, as its role says (11.C56). */
+    val commentary: Boolean = false,
 ) {
     /** One of the title's sidecars: attached to the title, where an embedded
      *  stream or a rendition is part of its file. */
@@ -527,7 +529,7 @@ class SubtitleSession {
      *  chosen, where the menu still has it, else that audio's foreign-language
      *  parts; null for none. */
     fun on(menu: SubtitleMenu, audioLang: String?): String? =
-        chosen?.takeIf { id -> menu.all.any { it.id == id } } ?: foreignParts(menu, audioLang)?.id
+        chosen?.takeIf { id -> (menu.all + menu.parts).any { it.id == id } } ?: foreignParts(menu, audioLang)?.id
 
     /** The viewer picked [id] in the menu, or Off (null): theirs from now on. */
     fun viewerPicks(id: String?) {
