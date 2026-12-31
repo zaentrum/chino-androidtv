@@ -593,8 +593,12 @@ class DeviceStartTest {
             assertFalse(players.takesKey(key, down = false, repeat = 0))
         }
         assertTrue(start.isActive)
-        // Held since before it: its repeats are the screen's, as its press was.
-        assertFalse(players.takesKey(KeyEvent.KEYCODE_DPAD_LEFT, down = true, repeat = 3))
+        // Held since before it: its repeats and its release do nothing, and
+        // end nothing. So does the release of one pressed just before.
+        assertTrue(players.takesKey(KeyEvent.KEYCODE_DPAD_LEFT, down = true, repeat = 3))
+        assertTrue(players.takesKey(KeyEvent.KEYCODE_DPAD_LEFT, down = false, repeat = 0))
+        assertTrue(players.takesKey(KeyEvent.KEYCODE_DPAD_UP, down = false, repeat = 0))
+        stage.pass(500)
         assertTrue(start.isActive)
         // The first press ends it, and is its own to the release.
         assertTrue(players.takesKey(KeyEvent.KEYCODE_DPAD_CENTER, down = true, repeat = 0))
@@ -603,6 +607,33 @@ class DeviceStartTest {
         assertTrue(players.takesKey(KeyEvent.KEYCODE_DPAD_CENTER, down = false, repeat = 0))
         assertFalse(players.takesKey(KeyEvent.KEYCODE_DPAD_CENTER, down = false, repeat = 0))
         assertFalse(players.takesKey(KeyEvent.KEYCODE_DPAD_CENTER, down = true, repeat = 0))
+    }
+
+    @Test
+    fun `a title that began just in time is not closed while its place is saved`() = stage { stage ->
+        stage.loadsInMs = 15_700
+        stage.saveMs = 1_000
+        stage.server.other.pause()
+        val start = stage.start(session = null)
+        stage.pass(15_950)
+        assertTrue("it began", stage.top.plays)
+        assertEquals("playing", stage.outcome(start)?.state)
+        assertEquals(1, stage.screens.size)
+    }
+
+    @Test
+    fun `a key held over the start's end stays without effect to its release`() = stage { stage ->
+        stage.loadsInMs = 1_000
+        stage.server.other.pause()
+        val players = stage.players
+        val start = stage.start(session = null)
+        stage.pass(500)
+        assertTrue(players.takesKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, down = true, repeat = 1))
+        assertEquals(true, stage.outcome(start)?.done)
+        // The title plays by now.
+        assertTrue(players.takesKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, down = true, repeat = 9))
+        assertTrue(players.takesKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, down = false, repeat = 0))
+        assertFalse(players.takesKey(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, down = true, repeat = 0))
     }
 
     @Test

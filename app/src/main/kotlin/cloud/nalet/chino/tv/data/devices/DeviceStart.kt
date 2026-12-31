@@ -91,7 +91,8 @@ class StartOrder internal constructor(
     /** The title may play from here on: until then it is held. */
     internal var going = false
 
-    /** The app was put away after the take was sent: the title stands. */
+    /** The app was put away while this was under way: what is here as the
+     *  person comes back stands. */
     internal var away = false
 
     /** It was ended by a stop: what was here before stays closed. */
@@ -104,7 +105,8 @@ class StartOrder internal constructor(
 
     private val timer: Job = scope.launch {
         delay((untilMs - TAKE_ROOM_MS - now()).coerceAtLeast(0))
-        if (!sending && !taken) fail("not_now")
+        // A title that began is not closed again while its place is saved.
+        if (!sending && !taken && !going) fail("not_now")
     }
 
     /** Whether there is time to begin a take, or to go on loading for one. */
@@ -144,7 +146,8 @@ class StartOrder internal constructor(
 
     /** The app left the front. */
     fun putAway() {
-        if (sent) away = true else fail("not_now")
+        away = true
+        if (!sent) fail("not_now")
     }
 
     /** Its player went before the end: somebody here left it. */

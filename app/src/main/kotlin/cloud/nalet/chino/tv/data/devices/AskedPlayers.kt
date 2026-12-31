@@ -105,14 +105,19 @@ class AskedPlayers(
      * A key of the TV's own remote: true where a start under way takes it. Any
      * but the volume's ends one before its take, and does nothing else; after
      * the take none does anything until the title plays, for as long as the
-     * start's own time at most.
+     * start's own time at most. A key held since before the start does
+     * nothing either - its repeats and its release would work the player the
+     * start opened - and ends nothing.
      */
     fun takesKey(code: Int, down: Boolean, repeat: Int): Boolean {
         if (code in VOLUME_KEYS) return false
-        if (!down) return taken.remove(code)
-        // Held since before: its repeats go with its press.
-        if (repeat > 0) return code in taken
         val order = starting?.takeIf { it.over?.done != true && now() < it.untilMs }
+        if (!down) return taken.remove(code) || order != null
+        if (repeat > 0) {
+            // Its release is the start's too, however late it comes.
+            if (order != null) taken.add(code)
+            return code in taken
+        }
         if (order == null) {
             taken.remove(code)
             return false
