@@ -511,6 +511,7 @@ private fun DetailContent(
                     onTrailerLaunch = onTrailerLaunch,
                     onPlayTrailer = onPlayTrailer,
                     playFocus = playFocus,
+                    back = back,
                 )
                 }
                 // How often this account watched it; for a show, its
@@ -687,11 +688,13 @@ internal fun DetailActions(
     onPlayTrailer: (extraId: String) -> Unit,
     /** Play's requester: where the page gives it the focus. */
     playFocus: FocusRequester? = null,
+    /** The page's return focus: these controls are among its items. */
+    back: ReturnFocus? = null,
 ) {
     val watched = item.watchedAt != null
     val trailer = trailerChoice(item)
     val markAgain = onMarkAgain.takeIf { watched }
-    val order = remember(canResume, trailer != null, playFocus, watched, markAgain != null) {
+    val order = remember(canResume, trailer != null, playFocus, watched, markAgain != null, back) {
         ReadingOrder(
             buildList {
                 add("play")
@@ -702,6 +705,7 @@ internal fun DetailActions(
                 add("liked")
             },
             requester = { key -> if (key == "play" && playFocus != null) playFocus else FocusRequester() },
+            tracked = { key -> back?.target("action/$key") ?: Modifier },
         )
     }
     FlowRow(
@@ -1603,7 +1607,7 @@ private fun MoreLikeThisSection(
                     posterUrl = "$baseUrl/v1/items/${entry.id}/poster?stream=$streamToken",
                     saved = entry.id in watchlist,
                     onClick = { back?.opens(key); onSelect(entry.id) },
-                    modifier = back?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier,
+                    modifier = back?.target(key) ?: Modifier,
                     lastRow = lastRow,
                 )
             }
@@ -1743,7 +1747,7 @@ private fun CreditsSection(
                             streamArtworkUrl(baseUrl, "/api/v1/people/${Uri.encode(id)}/profile", streamToken)
                         },
                         onClick = actor.personId?.let { id -> { back?.opens(key); onPersonSelected(id) } },
-                        modifier = (back?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier)
+                        modifier = (back?.target(key) ?: Modifier)
                             .focusProperties { down = starringDown },
                     )
                 }
@@ -1848,7 +1852,7 @@ private fun CrewLine(
                 CrewName(
                     name = person.name,
                     onClick = person.personId?.let { id -> { back?.opens(key); onPersonSelected(id) } },
-                    modifier = back?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier,
+                    modifier = back?.target(key) ?: Modifier,
                 )
             }
         }

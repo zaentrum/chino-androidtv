@@ -58,6 +58,7 @@ import cloud.nalet.chino.tv.data.addons.Toasts
 import cloud.nalet.chino.tv.data.addons.actionFailed
 import cloud.nalet.chino.tv.data.addons.questionOf
 import cloud.nalet.chino.tv.data.addons.withinTime
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -221,6 +222,7 @@ fun rememberPageActions(c: Contribution, reads: ContentPlace, timers: Timers? = 
 @Composable
 fun AddonQuestion(action: ContentAction, onCancel: () -> Unit, onConfirm: () -> Unit) {
     val q = questionOf(action) ?: return
+    AsksSomething()
     BackHandler(onBack = onCancel)
     val cancel = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }

@@ -1,5 +1,6 @@
 package cloud.nalet.chino.tv.ui.watchlist
 
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoPage
 import cloud.nalet.chino.tv.ui.theme.scrim
@@ -831,6 +832,7 @@ internal fun ConfirmDeleteListDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    AsksSomething()
     BackHandler(onBack = onDismiss)
     val cancel = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
@@ -877,6 +879,7 @@ private fun NameDialog(
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    AsksSomething()
     BackHandler(onBack = onDismiss)
     var value by remember { mutableStateOf(initial) }
     val focusRequester = remember { FocusRequester() }

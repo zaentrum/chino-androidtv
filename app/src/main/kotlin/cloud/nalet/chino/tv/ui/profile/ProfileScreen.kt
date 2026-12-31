@@ -127,7 +127,7 @@ private fun ReadyContent(
         ) {
             ChinoButton(
                 onClick = onSignOut,
-                modifier = Modifier.focusRequester(back.requester("sign-out")),
+                modifier = back.target("sign-out"),
             ) {
                 Icon(imageVector = Lucide.LogOut, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
@@ -135,7 +135,7 @@ private fun ReadyContent(
             }
             ChinoDangerButton(
                 onClick = { back.opens("delete"); onDeleteAccount() },
-                modifier = Modifier.focusRequester(back.requester("delete")),
+                modifier = back.target("delete"),
             ) {
                 Icon(imageVector = Lucide.Trash2, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))

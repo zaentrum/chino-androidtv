@@ -3,7 +3,10 @@ package cloud.nalet.chino.tv.ui.player
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import cloud.nalet.chino.tv.data.devices.AskingDialogs
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertIsFocused
@@ -68,6 +71,18 @@ class PlayingElsewhereDialogTest {
         elsewhere.value = PlayingElsewhere(2, listOf(phone))
         compose.waitForIdle()
         compose.onNode(hasText("cancel")).assertIsFocused()
+    }
+
+    /** No title is started from another device over a dialog that asks. */
+    @Test
+    fun `while it is up the app is asking something`() {
+        var shown by mutableStateOf(true)
+        show { if (shown) PlayingElsewhereDialog(elsewhere = elsewhere.value, onStop = {}, onCancel = {}) }
+        compose.waitForIdle()
+        assertEquals(true, AskingDialogs.up)
+        shown = false
+        compose.waitForIdle()
+        assertEquals(false, AskingDialogs.up)
     }
 
     @Test

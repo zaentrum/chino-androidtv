@@ -397,7 +397,7 @@ internal fun LibraryContent(
                     upTarget = LocalRemoteFrame.current?.takeIf { it.line != null }?.button ?: searchFocus,
                     onFocusWithin = { f -> heroFocused = f; onHeroFocusChanged(f) },
                     onPlay = { onHeroPlay(item.id) },
-                    detailsFocus = back.requester(HERO_DETAILS),
+                    details = back.target(HERO_DETAILS),
                     onMoreInfo = { back.opens(HERO_DETAILS); onItemSelected(item.id) },
                 )
             }
@@ -1095,7 +1095,7 @@ private fun ContinueWatchingRow(
                 showProgress = showProgress,
                 onClick = { returnFocus?.opens(key); onItemSelected(item.id) },
                 onLongPress = openMenu,
-                modifier = returnFocus?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier,
+                modifier = returnFocus?.target(key) ?: Modifier,
             )
         }
     }
@@ -1288,7 +1288,7 @@ private fun HeroBanner(
     playFocusRequester: FocusRequester? = null,
     upTarget: FocusRequester? = null,
     /** On "see details": where BACK from the title's page gives the focus. */
-    detailsFocus: FocusRequester? = null,
+    details: Modifier = Modifier,
     onFocusWithin: (Boolean) -> Unit = {},
     onPlay: () -> Unit,
     onMoreInfo: () -> Unit,
@@ -1412,7 +1412,7 @@ private fun HeroBanner(
             ChinoButton(
                 onClick = onMoreInfo,
                 modifier = Modifier
-                    .then(if (detailsFocus != null) Modifier.focusRequester(detailsFocus) else Modifier)
+                    .then(details)
                     .then(if (upTarget != null) Modifier.focusProperties { up = upTarget } else Modifier),
             ) {
                 Icon(Lucide.Info, contentDescription = null, modifier = Modifier.size(20.dp))
@@ -1482,7 +1482,7 @@ internal fun ItemGrid(
                 posterUrl = "$baseUrl/v1/items/${item.id}/poster?stream=$streamToken",
                 onItemSelected = { id -> returnFocus?.opens(key); onItemSelected(id) },
                 saved = item.id in saved,
-                modifier = returnFocus?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier,
+                modifier = returnFocus?.target(key) ?: Modifier,
                 // Hold-OK opens the shared menu: a movie's play, the watched
                 // toggle. Marking watched drops the card from this rail
                 // (rails are unwatched=true).
@@ -1510,7 +1510,7 @@ internal fun ItemGrid(
                 val key = "$shelf/see-all"
                 SeeAllCard(
                     onClick = { returnFocus?.opens(key); onSeeAll() },
-                    modifier = returnFocus?.let { Modifier.focusRequester(it.requester(key)) } ?: Modifier,
+                    modifier = returnFocus?.target(key) ?: Modifier,
                 )
             }
         }

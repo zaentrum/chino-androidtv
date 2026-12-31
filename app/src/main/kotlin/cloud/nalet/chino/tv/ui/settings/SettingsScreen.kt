@@ -5,6 +5,7 @@ import androidx.compose.foundation.focusGroup
 import cloud.nalet.chino.tv.data.HomeRow
 import cloud.nalet.chino.tv.data.PlaybackField
 import cloud.nalet.chino.tv.data.api.LoadFailure
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
 import cloud.nalet.chino.tv.ui.theme.ChinoPage
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -157,7 +158,7 @@ fun SettingsScreen(
         "report".takeIf { reportsTaken },
         "privacy",
     )
-    val order = remember(keys) { ReadingOrder(keys, back::requester, start = railFocus) }
+    val order = remember(keys) { ReadingOrder(keys, back::requester, start = railFocus, tracked = back::target) }
     val scroll = rememberScrollState()
     LaunchedEffect(Unit) {
         if (!focusHomeGroup && !back.restore()) requestSoon(railFocus)
@@ -456,6 +457,7 @@ private fun ReportProblemDialog(
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    AsksSomething()
     BackHandler { onDismiss() }
     val firstRow = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstRow.requestFocus() } }

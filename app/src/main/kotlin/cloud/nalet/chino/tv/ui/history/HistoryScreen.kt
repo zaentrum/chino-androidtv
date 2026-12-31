@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ReturnFocus
 import cloud.nalet.chino.tv.ui.theme.focusFirstOf
 import cloud.nalet.chino.tv.ui.theme.rememberReturnFocus
@@ -226,6 +227,7 @@ private class RowAsk(val item: Item, val month: String, val delete: Boolean, val
  */
 @Composable
 private fun ConfirmDeleteViewingDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AsksSomething()
     BackHandler(onBack = onDismiss)
     val cancel = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
@@ -360,7 +362,7 @@ private fun LazyListScope.listedItems(
             // is scrolled away.
             onFocused = { back.returnsTo(title.id) },
             listed = true,
-            modifier = Modifier.focusRequester(back.requester(title.id)),
+            modifier = back.target(title.id),
         )
     }
 }

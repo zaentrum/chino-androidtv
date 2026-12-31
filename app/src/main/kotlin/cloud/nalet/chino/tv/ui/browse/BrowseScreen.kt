@@ -250,7 +250,7 @@ private fun BrowseGrid(
                 item = item,
                 posterUrl = "${s.baseUrl}/v1/items/${item.id}/poster?stream=${s.streamToken}",
                 onClick = { returnFocus?.opens(item.id); onItemSelected(item.id) },
-                modifier = returnFocus?.let { Modifier.focusRequester(it.requester(item.id)) } ?: Modifier,
+                modifier = returnFocus?.target(item.id) ?: Modifier,
                 saved = item.id in savedItems,
                 // The number only while the grid is ordered by it.
                 timesWatched = item.timesWatched?.takeIf { isMostWatched(s.filters.sort) },

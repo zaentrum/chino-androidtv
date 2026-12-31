@@ -270,7 +270,7 @@ fun MoreScreen(nav: FrameNav, activeAccount: Account?, onOpen: (Contribution) ->
                     },
                     modifier = Modifier
                         .then(if (i == 0) Modifier.focusRequester(first) else Modifier)
-                        .focusRequester(back.requester(key))
+                        .then(back.target(key))
                         .then(if (i == pages.lastIndex) Modifier.focusProperties { down = FocusRequester.Cancel } else Modifier),
                 )
             }

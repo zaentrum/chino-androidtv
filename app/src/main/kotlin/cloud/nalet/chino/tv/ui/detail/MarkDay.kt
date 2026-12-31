@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
 import cloud.nalet.chino.tv.ui.theme.ChinoButton
@@ -127,6 +128,7 @@ fun MarkDayDialog(
      *  for a viewing of the watch history (16.C31). */
     confirmLabel: String = "mark as watched",
 ) {
+    AsksSomething()
     BackHandler(onBack = onDismiss)
     val scope = rememberCoroutineScope()
     var choosing by remember { mutableStateOf(false) }

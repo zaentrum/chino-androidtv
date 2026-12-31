@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
@@ -618,6 +619,30 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
         lastFocused = key
     }
 
+    /** The item that has the focus now; null where it is on none of these. */
+    private var focusedNow: String? = null
+
+    /** What goes on the item [key]: the focus comes back to it where it opened
+     *  something, or where something came over the screen while it had it
+     *  ([covered]). */
+    fun target(key: String): Modifier = Modifier
+        .focusRequester(requester(key))
+        .onFocusChanged { state ->
+            if (state.isFocused) {
+                focusedNow = key
+                sawFocus(key)
+            } else if (focusedNow == key) {
+                focusedNow = null
+            }
+        }
+
+    /** Something comes over the screen that none of its items opened - a
+     *  title another device starts here: the focus is to come back to where
+     *  it is. */
+    fun covered() {
+        focusedNow?.let(::opens)
+    }
+
     /** The screen comes back from what one of its items opened, the focus
      *  not given back to it yet ([restore]). */
     val pending: Boolean get() = opened.value != null
@@ -679,8 +704,33 @@ private const val RESTORE_FRAMES = 4
 @Composable
 fun rememberReturnFocus(): ReturnFocus {
     val opened = rememberSaveable { mutableStateOf<String?>(null) }
-    return remember(opened) { ReturnFocus(opened) }
+    val back = remember(opened) { ReturnFocus(opened) }
+    val shown = LocalShownReturns.current
+    DisposableEffect(shown, back) {
+        shown?.add(back)
+        onDispose { shown?.remove(back) }
+    }
+    return back
 }
+
+/** The [ReturnFocus]es of the screens that show. */
+class ShownReturns {
+    private val shown = mutableListOf<ReturnFocus>()
+
+    internal fun add(back: ReturnFocus) {
+        shown += back
+    }
+
+    internal fun remove(back: ReturnFocus) {
+        shown -= back
+    }
+
+    /** Something comes over what shows ([ReturnFocus.covered]). */
+    fun covered() = shown.forEach { it.covered() }
+}
+
+/** Null where nothing comes over a screen by itself. */
+val LocalShownReturns = staticCompositionLocalOf<ShownReturns?> { null }
 
 /** Asks [target] for the focus, over the next few frames until it is laid
  *  out - a row's card, a page's first control; true once it has the focus.
@@ -726,13 +776,16 @@ suspend fun focusFirstOf(targets: List<FocusRequester>, frames: Int = 2): Boolea
  * the last stays on the page rather than leaving it for the rail. Focus
  * coming into the page from the rail lands on the first
  * ([readingOrderGroup]). [requester] gives each its requester: a
- * [ReturnFocus]'s, so BACK finds it.
+ * [ReturnFocus]'s, so BACK finds it. [tracked] goes on each control besides:
+ * a [ReturnFocus.target], so the focus comes back after a screen came over it
+ * by itself.
  */
 class ReadingOrder(
     private val keys: List<String>,
     requester: (String) -> FocusRequester = { FocusRequester() },
     /** Where LEFT from the first control goes: the rail's item of the page. */
     val start: FocusRequester? = null,
+    internal val tracked: (String) -> Modifier = { Modifier },
 ) {
     private val requesters = keys.associateWith(requester)
 
@@ -756,7 +809,7 @@ class ReadingOrder(
  *  DOWN as anywhere. Before its focus target. */
 @OptIn(ExperimentalComposeUiApi::class)
 fun Modifier.inWrappingRow(order: ReadingOrder, key: String): Modifier =
-    focusRequester(order[key]).focusProperties {
+    focusRequester(order[key]).then(order.tracked(key)).focusProperties {
         right = order.after(key) ?: FocusRequester.Cancel
         order.before(key)?.let { left = it }
     }
@@ -766,7 +819,7 @@ fun Modifier.inWrappingRow(order: ReadingOrder, key: String): Modifier =
  *  its DOWN on the page where it is the last. Before its focus target. */
 @OptIn(ExperimentalComposeUiApi::class)
 fun Modifier.inReadingOrder(order: ReadingOrder, key: String): Modifier =
-    focusRequester(order[key]).focusProperties {
+    focusRequester(order[key]).then(order.tracked(key)).focusProperties {
         right = order.after(key) ?: FocusRequester.Cancel
         left = order.before(key) ?: order.start ?: FocusRequester.Default
         if (order.isLast(key)) down = FocusRequester.Cancel

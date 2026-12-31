@@ -473,7 +473,7 @@ fun AddonCardLine(
                     .then(if (i == 0 && first != null) Modifier.focusRequester(first) else Modifier)
                     .then(
                         if (back != null) {
-                            Modifier.focusRequester(back.requester(key)).onFocusChanged { if (it.isFocused) back.sawFocus(key) }
+                            back.target(key)
                         } else {
                             Modifier
                         },

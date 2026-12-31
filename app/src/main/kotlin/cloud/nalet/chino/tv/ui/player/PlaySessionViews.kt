@@ -34,6 +34,7 @@ import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.api.LoadFailure
 import cloud.nalet.chino.tv.data.play.OtherPlaySession
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
 import cloud.nalet.chino.tv.ui.theme.ChinoButton
 import cloud.nalet.chino.tv.ui.theme.ChinoError
@@ -82,6 +83,7 @@ internal fun PlayingElsewhereDialog(
     onStop: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
+    AsksSomething()
     BackHandler(onBack = onCancel)
     val cancel = remember { FocusRequester() }
     // Also when a stream stopped took its row, and the focus with it.
