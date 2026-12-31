@@ -3,6 +3,7 @@ package cloud.nalet.chino.tv.data.api
 import cloud.nalet.chino.tv.data.model.FileMember
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
+import cloud.nalet.chino.tv.data.model.WrongSaid
 import cloud.nalet.chino.tv.data.play.OpenPlaySession
 import cloud.nalet.chino.tv.data.play.OpenedPlaySession
 import cloud.nalet.chino.tv.data.play.PlayBeat
@@ -21,6 +22,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
@@ -69,6 +71,15 @@ interface ChinoApi {
 
     @GET("v1/items/{id}")
     suspend fun getItem(@Path("id") id: String): Item
+
+    /** The word of [account] that title [id] is the wrong one (6.C31): 200
+     *  with the state it is in now. */
+    @PUT("v1/items/{id}/wrong")
+    suspend fun reportWrong(@Path("id") id: String, @Tag account: RequestAccount): Response<WrongAnswer>
+
+    /** The word of [account] on title [id] taken back. */
+    @DELETE("v1/items/{id}/wrong")
+    suspend fun takeBackWrong(@Path("id") id: String, @Tag account: RequestAccount): Response<WrongAnswer>
 
     /** "More like this" — katalog-scored recommendations for the detail page. */
     @GET("v1/items/{id}/similar")
@@ -630,7 +641,14 @@ data class Episode(
     /** On a holder: how long its file is, as measured — the length of the
      *  one thing that plays, not of any one episode it holds. */
     @SerialName("file_duration_ms") val fileDurationMs: Long? = null,
+    /** What this account said of the episode (6.C31), where the server takes
+     *  such a word. */
+    val wrong: WrongSaid = WrongSaid.Unsaid,
 ) : FileMember
+
+/** The answer to a press on wrong movie, wrong show or wrong episode. */
+@Serializable
+data class WrongAnswer(val state: WrongSaid = WrongSaid.Unsaid)
 
 @Serializable
 data class Season(
@@ -736,7 +754,14 @@ data class ServerConfigResponse(val features: Features = Features()) {
         /** A title is started on another of the account's devices, and moved
          *  there (14.C24). */
         @SerialName("device_moves") val deviceMoves: Boolean = false,
-    )
+        /** features.wrongTitle as the server wrote it (camelCase, unlike the
+         *  others); read through [wrongTitle]. */
+        @SerialName("wrongTitle") val wrongTitleSaid: JsonElement? = null,
+    ) {
+        /** The server takes a person's word that a title is the wrong one
+         *  (6.C31). Only `true` counts. */
+        val wrongTitle: Boolean get() = wrongTitleSaid == JsonPrimitive(true)
+    }
 }
 
 /** GET and PATCH /v1/me/settings: what the account keeps. */

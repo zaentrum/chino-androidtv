@@ -169,6 +169,10 @@ class AppContainer internal constructor(
 
     val chinoApi: ChinoApi by lazy { retrofit.create(ChinoApi::class.java) }
 
+    /** What each account said of a title being the wrong one (6.C31), for
+     *  as long as the app runs; a press outlives the screen it was made on. */
+    val wrongTitles: WrongTitles by lazy { WrongTitles(chinoApi, appScope) }
+
     /**
      * One stream token, the active account's, for every poster/backdrop/play URL.
      * It outlives the sign-in's silent renewals, so <img src> and <video src> URLs

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonPrimitive
 import retrofit2.HttpException
 
 /** The request [ServerFeatures.datedViewings] hears the server by: the months
@@ -238,6 +239,15 @@ class ServerFeatures(
      *  again as [mostWatched] is. */
     suspend fun historyMostWatched(): Boolean =
         yesHolds({ it.historyMostWatched }) { it.copy(historyMostWatched = true) }
+
+    /** Whether the server takes a person's word that a title is the wrong one
+     *  (features.wrongTitle, change 6.C31), held and asked again as
+     *  [mostWatched] is. */
+    suspend fun wrongTitle(): Boolean =
+        yesHolds({ it.wrongTitle }) { it.copy(wrongTitleSaid = JsonPrimitive(true)) }
+
+    /** [wrongTitle] as far as is known now, asking nothing. */
+    fun wrongTitleNow(): Boolean = features?.wrongTitle == true
 
     /** A feature whose yes holds for the session and whose no is asked again:
      *  [said] reads it from an answer, [keepYes] adds a later yes to the
