@@ -86,6 +86,7 @@ import cloud.nalet.chino.tv.data.model.episodeCode
 import cloud.nalet.chino.tv.data.model.fileEntries
 import cloud.nalet.chino.tv.ui.player.languageOrLabel
 import cloud.nalet.chino.tv.ui.player.saysForced
+import cloud.nalet.chino.tv.ui.theme.AsksSomething
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
 import cloud.nalet.chino.tv.ui.theme.ChinoBorder
@@ -965,6 +966,7 @@ private fun NewListField(
     onSubmit: (String) -> Unit,
     onCancel: () -> Unit,
 ) {
+    AsksSomething()
     BackHandler(onBack = onCancel)
     var value by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }

@@ -41,7 +41,9 @@ import cloud.nalet.chino.tv.ui.theme.ChinoFocus
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
 import cloud.nalet.chino.tv.ui.theme.UI_SCALE
+import cloud.nalet.chino.tv.data.devices.AskingDialogs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -213,6 +215,20 @@ class TitleRowWrapTest {
     fun `a series resumed at S01E03 with a trailer - the row wraps, every control whole`() {
         show(series)
         assertWrapsWhole("resume S01E03")
+    }
+
+    @Test
+    fun `while a new list is named, no title is started over the page`() {
+        show(movie)
+        compose.onNode(hasContentDescription("choose lists") and hasClickAction())
+            .performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertFalse("a menu inside the page refuses nothing", AskingDialogs.up)
+
+        // The menu opens on its first row, which answers the remote's keys.
+        press(Key.DirectionCenter)
+        compose.onNode(hasText("List name…"), useUnmergedTree = true).assertExists()
+        assertTrue(AskingDialogs.up)
     }
 
     @Test
