@@ -89,8 +89,12 @@ class ConnectToAServerTest {
     }
 
     @Test
-    fun `connect with an address that is none says so and keeps it`() {
-        val typed = "localhost:8765http:"
+    fun `connect with an address that is none says so and keeps it`() = saysUnreachable("localhost:8765http:")
+
+    @Test
+    fun `connect with only https says so and keeps it`() = saysUnreachable("https://")
+
+    private fun saysUnreachable(typed: String) {
         show(typed)
         compose.onNode(hasText("connect") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
         val says = "Couldn't reach that server. Check the address and that it's online."

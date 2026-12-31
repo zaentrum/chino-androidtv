@@ -37,6 +37,9 @@ object ServerBootstrap {
         .build()
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** At most a scheme and slashes: an address that names no host. */
+    private val NO_HOST = Regex("(https?:)?[/\\\\]*", RegexOption.IGNORE_CASE)
+
     /**
      * Trims, defaults the scheme to https, strips a trailing slash. Used for
      * the recents key and same-server comparison; [probe] derives its own
@@ -54,11 +57,13 @@ object ServerBootstrap {
      * trimmed. If the raw input carries no scheme we infer one and try https
      * THEN http (most self-host servers are https, but a LAN box may only
      * speak plain http on :80 or a custom port). If a scheme is present we
-     * honour it first, then try the other scheme as a fallback.
+     * honour it first, then try the other scheme as a fallback. Input that
+     * names no host has no candidates: a URL made of a scheme alone would be
+     * read as naming the host that follows it (`api`).
      */
     fun candidates(raw: String): List<String> {
         val s = raw.trim()
-        if (s.isEmpty()) return emptyList()
+        if (s.isEmpty() || NO_HOST.matches(s)) return emptyList()
         return when {
             s.startsWith("https://") -> {
                 val host = s.removePrefix("https://")

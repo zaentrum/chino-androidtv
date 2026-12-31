@@ -27,5 +27,23 @@ class ServerAddressThatIsNoneTest {
     fun `an empty host`() = refused(":8765", "https://:8765", "name@")
 
     @Test
+    fun `no host at all, and no host is asked`() {
+        // Every request would go to this server, as to a proxy, so one to a
+        // host that does not resolve is seen as well.
+        val proxy = LocalServer { _, _ -> null }
+        val keys = listOf("http.proxyHost", "http.proxyPort", "https.proxyHost", "https.proxyPort")
+        val before = keys.map { System.getProperty(it) }
+        try {
+            val port = proxy.origin.substringAfterLast(':')
+            keys.zip(listOf("127.0.0.1", port, "127.0.0.1", port)).forEach { (k, v) -> System.setProperty(k, v) }
+            refused("https://", "http://", " https:// ", "https:///", "HTTPS://", "https:", "https:/", "/", "//")
+            assertEquals(emptyList<String>(), proxy.seen.toList())
+        } finally {
+            keys.zip(before).forEach { (k, v) -> if (v == null) System.clearProperty(k) else System.setProperty(k, v) }
+            proxy.stop()
+        }
+    }
+
+    @Test
     fun `an unknown scheme`() = refused("ftp:media.example.org", "no-such.invalid://media.example.org")
 }
