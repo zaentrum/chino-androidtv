@@ -270,9 +270,11 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         account: String = "viewer",
         order: StartOrder? = null,
         again: Stands? = null,
+        startsPaused: Boolean = false,
     ) = PlayerViewModel(
         order = order,
         again = again,
+        startsPaused = startsPaused,
         sessions = sessions,
         api = api,
         streamTokens = tokens,

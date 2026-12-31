@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.ui.player
 
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.CompositionLocalProvider
@@ -22,10 +23,16 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.tv.material3.Text
+import cloud.nalet.chino.tv.KeyEventBus
+import cloud.nalet.chino.tv.data.api.RequestAccount
+import cloud.nalet.chino.tv.data.api.Segment
 import cloud.nalet.chino.tv.data.devices.AskAnswer
 import cloud.nalet.chino.tv.data.devices.AskedPlayers
 import cloud.nalet.chino.tv.data.devices.DeviceAsk
+import cloud.nalet.chino.tv.data.devices.StartOrder
+import cloud.nalet.chino.tv.data.devices.StartWish
 import cloud.nalet.chino.tv.data.play.SessionApi
+import cloud.nalet.chino.tv.data.play.SessionState
 import cloud.nalet.chino.tv.ui.navigation.NavStartPages
 import cloud.nalet.chino.tv.ui.navigation.OpenedPlayerRoute
 import cloud.nalet.chino.tv.ui.navigation.Routes
@@ -35,6 +42,7 @@ import cloud.nalet.chino.tv.ui.theme.LocalShownReturns
 import cloud.nalet.chino.tv.ui.theme.ShownReturns
 import cloud.nalet.chino.tv.ui.theme.rememberReturnFocus
 import cloud.nalet.chino.tv.ui.theme.requestSoon
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +52,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -74,6 +84,7 @@ class DeviceStartScreenTest {
     private val routes = SessionApi { method, _ -> throw IllegalStateException("not a session route: $method") }
     private val players = AskedPlayers(now = SystemClock::elapsedRealtime, mayStart = { true })
     private val openings = StartOpenings()
+    private val sessions by lazy { routes.sessions(appScope) }
     private lateinit var nav: NavHostController
 
     @Before
@@ -88,7 +99,6 @@ class DeviceStartScreenTest {
 
     /** A home of two controls, and the player's route as the app has it. */
     private fun open() {
-        val sessions = routes.sessions(appScope)
         screen.show {
             nav = rememberNavController()
             val shown = remember { ShownReturns() }
@@ -126,7 +136,13 @@ class DeviceStartScreenTest {
                             viewModel(
                                 factory = viewModelFactory {
                                     initializer {
-                                        screen.viewModel(id, sessions = sessions, order = opening?.order, again = opening?.again)
+                                        screen.viewModel(
+                                            id,
+                                            sessions = sessions,
+                                            order = opening?.order,
+                                            again = opening?.again,
+                                            startsPaused = opening?.paused == true,
+                                        )
                                     }
                                 },
                             )
@@ -215,6 +231,121 @@ class DeviceStartScreenTest {
 
         assertEquals(AskAnswer.done(), stopped.getCompleted())
         assertEquals(AskAnswer.NOT_NOW, started.getCompleted())
+    }
+
+    /** A key as MainActivity passes it on: the start first, then the player's
+     *  own keys, then what has the focus. */
+    private fun key(code: Int, down: Boolean, repeat: Int = 0) {
+        val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        val event = KeyEvent(0L, 0L, action, code, repeat)
+        compose.runOnIdle {
+            if (!players.takesKey(code, down, repeat) && !KeyEventBus.dispatch(event)) compose.activity.dispatchKeyEvent(event)
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `a key held since before the start neither plays nor moves the title that loads`() {
+        open()
+        val started = start()
+        val player = screen.player()
+        val at = compose.runOnIdle { player.currentPosition }
+
+        for (code in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)) {
+            key(code, down = true, repeat = 5)
+            key(code, down = false)
+        }
+
+        assertEquals(false, compose.runOnIdle { player.playWhenReady })
+        assertEquals(at, compose.runOnIdle { player.currentPosition })
+        assertTrue("it ends nothing", started.isActive)
+    }
+
+    @Test
+    fun `while the title is held no part of it is counted down or skipped`() {
+        screen.segments = listOf(Segment("intro", 0, 7_200_000))
+        open()
+        start()
+        val player = screen.player()
+        val at = compose.runOnIdle { player.currentPosition }
+
+        compose.mainClock.advanceTimeBy(8_000)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Skipping intro", substring = true).assertDoesNotExist()
+        assertEquals(at, compose.runOnIdle { player.currentPosition })
+    }
+
+    @Test
+    fun `the started player takes over its own session, not one a player before it handed on`() {
+        open()
+        val handed = sessions.play("t2", null) { RequestAccount("viewer") }
+        screen.waitFor("the session before") { handed.state.value is SessionState.Open }
+        compose.runOnIdle { sessions.handOn(handed) }
+
+        start()
+
+        screen.waitFor("the session that takes over") { routes.opens.any { it.from == "old" } }
+    }
+
+    @Test
+    fun `put away under a start, the player that was there is back and stands`() {
+        open()
+        screen.ok("second")
+        val before = screen.player()
+        assertEquals("it played", true, compose.runOnIdle { before.playWhenReady })
+        val started = start()
+        screen.waitFor("the started title") { title == "t1" }
+
+        compose.runOnIdle { players.putAway() }
+        until("the answer") { started.isCompleted && title == "t2" }
+        compose.waitForIdle()
+
+        assertTrue("an ordinary player", !loading)
+        val back = screen.player(after = before)
+        assertEquals(false, compose.runOnIdle { back.playWhenReady })
+    }
+
+    @Test
+    fun `put away under a start over a player that was still loading, that one stands too`() {
+        open()
+        val token = CompletableDeferred<Unit>()
+        screen.tokenHeld = token
+        screen.ok("second")
+        compose.waitForIdle()
+        val started = start()
+        screen.waitFor("the started title") { title == "t1" }
+
+        compose.runOnIdle { players.putAway() }
+        until("the answer") { started.isCompleted && title == "t2" }
+        compose.waitForIdle()
+        token.complete(Unit)
+
+        val back = screen.player()
+        assertEquals(false, compose.runOnIdle { back.playWhenReady })
+    }
+
+    @Test
+    fun `nothing is started over who's watching, signing in, the server or the deleting of an account`() {
+        val closed = listOf(Routes.PICKER, Routes.AUTH, Routes.SERVER, Routes.SERVER_CHANGE, Routes.DELETE_ACCOUNT)
+        screen.show {
+            nav = rememberNavController()
+            NavHost(nav, startDestination = "home") {
+                (listOf("home", Routes.PLAYER) + closed).forEach { composable(it) {} }
+            }
+        }
+        compose.waitForIdle()
+        val order = StartOrder(StartWish("t1"), "", SystemClock.elapsedRealtime() + 20_000, SystemClock::elapsedRealtime, mainScope)
+
+        for (page in closed) {
+            compose.runOnIdle { nav.navigate(page) }
+            compose.waitForIdle()
+            assertNull(page, compose.runOnIdle { NavStartPages(nav, openings).open(order, null, false) })
+            assertEquals(page, route)
+        }
+        compose.runOnIdle { nav.popBackStack("home", inclusive = false) }
+        compose.waitForIdle()
+        assertNotNull(compose.runOnIdle { NavStartPages(nav, openings).open(order, null, false) })
     }
 
     @Test

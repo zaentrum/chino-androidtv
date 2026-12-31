@@ -2,7 +2,9 @@ package cloud.nalet.chino.tv.data.devices
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
+import android.view.KeyEvent
 import androidx.test.core.app.ApplicationProvider
 import cloud.nalet.chino.tv.ChinoTvApp
 import cloud.nalet.chino.tv.MainActivity
@@ -28,6 +30,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * A person's own devices as the app's graph builds it (change 14.C16): the
@@ -49,8 +53,15 @@ class DevicesWiringTest {
     /** When it was asked, by the server's clock. */
     @Volatile private var askMadeAt = SERVER_TIME
 
+    /** What the answer about a title waits for. */
+    @Volatile private var item: CountDownLatch? = null
+
     private val server = HeaderServer { seen ->
         when {
+            seen.path == "/api/v1/items/t1" -> {
+                item?.await(20, TimeUnit.SECONDS)
+                Reply(404)
+            }
             seen.path == "/api/config" -> Reply(200, """{"features":{"devices":true,"device_moves":$moves}}""")
             // A stream that says its piece and ends: the app comes again.
             seen.path == "/api/v1/me/devices/connect" -> Reply(200, hello() + ask("q1", asks, askMadeAt))
@@ -126,6 +137,66 @@ class DevicesWiringTest {
     @Test
     fun `looked at, it asks whether the account can have the title first`() {
         assertEquals("""{"done":false,"reason":"title_not_found"}""", answerToAStart(looked = true))
+    }
+
+    @Test
+    fun `under a dialog that asks something nothing is started`() {
+        val gone = AskingDialogs.shown()
+        try {
+            assertEquals("""{"done":false,"reason":"not_now"}""", answerToAStart(looked = true))
+            assertTrue(server.seen.none { it.path == "/api/v1/items/t1" })
+        } finally {
+            gone()
+        }
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `MainActivity gives a start the remote's keys first`() {
+        moves = true
+        asks = """"do":"start","itemId":"t1""""
+        askMadeAt = SERVER_TIME + 17_000
+        val look = CountDownLatch(1)
+        item = look
+        val container = AppContainer(ctx, accounts)
+        ChinoTvApp::class.java.getDeclaredField("container").apply { isAccessible = true }.set(ctx as ChinoTvApp, container)
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create()
+        container.front.resumed = true
+        container.front.focused = true
+        container.appIsInFront(true)
+        // The title is being looked at: a start is under way.
+        waitFor("the look") { server.seen.any { it.path == "/api/v1/items/t1" } }
+        fun key(action: Int, repeat: Int) =
+            activity.get().dispatchKeyEvent(KeyEvent(0L, 0L, action, KeyEvent.KEYCODE_DPAD_CENTER, repeat))
+
+        assertTrue("held since before", key(KeyEvent.ACTION_DOWN, repeat = 4))
+        assertTrue("its release", key(KeyEvent.ACTION_UP, repeat = 0))
+        assertTrue("a press", key(KeyEvent.ACTION_DOWN, repeat = 0))
+        look.countDown()
+        waitFor("the answer") { server.seen.any { it.path == "/api/v1/me/devices/asks/q1" } }
+
+        assertEquals("""{"done":false,"reason":"not_now"}""", server.seen.first { it.path == "/api/v1/me/devices/asks/q1" }.body)
+        container.appIsInFront(false)
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `no title is started under the screen saver`() {
+        val app = ctx as ChinoTvApp
+        val front = app.container.front
+        front.resumed = true
+        front.focused = true
+        fun says(action: String) {
+            app.sendBroadcast(Intent(action).setPackage(app.packageName))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        assertTrue(front.canStart())
+
+        says(Intent.ACTION_DREAMING_STARTED)
+        assertFalse(front.canStart())
+
+        says(Intent.ACTION_DREAMING_STOPPED)
+        assertTrue(front.canStart())
     }
 
     @Test
