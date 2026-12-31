@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,9 @@ data class OidcEndpoints(
  *
  * device_authorization_endpoint is required for Chino's RFC 8628 sign-in;
  * a provider that does not advertise it cannot drive the TV flow.
+ *
+ * The issuer and the endpoints are a server's words and may be no address:
+ * discovery fails then, so that none reaches a later request.
  */
 object OidcDiscovery {
     private val http = OkHttpClient.Builder()
@@ -44,8 +48,8 @@ object OidcDiscovery {
         val trimmed = issuer.trimEnd('/')
         for (url in candidateUrls(trimmed)) {
             val doc = fetch(url) ?: continue
-            val device = doc.deviceAuthorizationEndpoint ?: continue
-            val token = doc.tokenEndpoint ?: continue
+            val device = doc.deviceAuthorizationEndpoint?.takeIf { it.toHttpUrlOrNull() != null } ?: continue
+            val token = doc.tokenEndpoint?.takeIf { it.toHttpUrlOrNull() != null } ?: continue
             return@withContext OidcEndpoints(
                 issuer = doc.issuer ?: trimmed,
                 deviceAuthEndpoint = device,
@@ -77,8 +81,9 @@ object OidcDiscovery {
     }
 
     private fun fetch(url: String): ProviderMetadata? {
-        val req = Request.Builder().url(url).get().build()
         return runCatching {
+            // Inside: url() throws on an issuer that is no address.
+            val req = Request.Builder().url(url).get().build()
             http.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 json.decodeFromString(ProviderMetadata.serializer(), resp.body?.string().orEmpty())
