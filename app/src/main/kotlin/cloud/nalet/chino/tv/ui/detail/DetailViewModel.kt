@@ -145,13 +145,17 @@ class DetailViewModel(
      * [read], with what it says of the person's word ([said], by title id)
      * taken for the page's account - only where no account was chosen since
      * the page opened: after one was, the read went out with another's bearer.
+     * The read is not held back until the account is known: the page shows no
+     * later for it.
      */
     private suspend fun <T> reading(read: suspend () -> T, said: (T) -> List<Pair<String, WrongSaid>>): T {
         val askedAt = wrongTitles.mark()
         val answer = read()
-        val id = writesUnder.account()?.accountId
-        if (id != null && activeChanges() == openedAt) {
-            said(answer).forEach { (title, word) -> wrongTitles.read(id, title, word, askedAt) }
+        if (activeChanges() == openedAt) {
+            viewModelScope.launch {
+                val id = writesUnder.account()?.accountId ?: return@launch
+                said(answer).forEach { (title, word) -> wrongTitles.read(id, title, word, askedAt) }
+            }
         }
         return answer
     }

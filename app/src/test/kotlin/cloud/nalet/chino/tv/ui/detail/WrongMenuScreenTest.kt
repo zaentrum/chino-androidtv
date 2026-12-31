@@ -32,6 +32,7 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import cloud.nalet.chino.tv.data.WrongKey
 import cloud.nalet.chino.tv.data.model.WrongState
 import cloud.nalet.chino.tv.ui.library.hungUnder
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
@@ -45,6 +46,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Wrong movie, wrong show, wrong episode on the title page with the remote
@@ -336,6 +339,31 @@ class WrongMenuScreenTest {
         show("m1")
         open("Quiet Orchard")
         item("wrong movie · not sent").assertIsFocused()
+    }
+
+    @Test
+    fun `the page does not wait to know who it was opened for, and takes what was read once it does`() {
+        server.said["ada/m1"] = WrongState.Checked
+        val known = CountDownLatch(1)
+        try {
+            val page = server.page("m1") {
+                known.await(30, TimeUnit.SECONDS)
+                "ada"
+            }
+            compose.waitUntil(3_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                page.state.value is DetailUiState.Ready
+            }
+            assertEquals("not known yet", null, page.account.value)
+
+            known.countDown()
+            compose.waitUntil(3_000) {
+                shadowOf(Looper.getMainLooper()).idle()
+                server.titles.shown.value[WrongKey("ada", "m1")]?.state == WrongState.Checked
+            }
+        } finally {
+            known.countDown()
+        }
     }
 
     @Test

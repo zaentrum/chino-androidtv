@@ -136,14 +136,15 @@ internal class WrongServer {
     /** The app's, for every page of a test. */
     val titles = WrongTitles(api, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
 
-    /** The page of title [id], as the app builds it, for who is signed in. */
-    fun page(id: String): DetailViewModel {
+    /** The page of title [id], as the app builds it, for who is signed in;
+     *  [openedFor] is how it learns who that is. */
+    fun page(id: String, openedFor: () -> String? = { active }): DetailViewModel {
         val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
         return DetailViewModel(
             api = api,
             streamTokens = StreamTokenManager(api) { ActiveChoice(active, changes) },
             userFlags = UserFlagsRepository(api, activeChanges = { changes }) { ActiveChoice(active, changes) },
-            openedFor = { active },
+            openedFor = openedFor,
             telemetry = Telemetry(ctx) { null },
             baseUrl = "https://media.test/api",
             itemId = id,
