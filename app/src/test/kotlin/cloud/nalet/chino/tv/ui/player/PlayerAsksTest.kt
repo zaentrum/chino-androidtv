@@ -573,6 +573,34 @@ class PlayerAsksTest {
     }
 
     @Test
+    fun `handed over, the place is saved, the state from before is answered and the player leaves`() {
+        val player = playing(sessions = true)
+        screen.waitFor("the first beat") { routes.beats.isNotEmpty() }
+
+        val handover = CoroutineScope(Dispatchers.Main.immediate).async {
+            players.obey(DeviceAsk("q", "Alex's phone", 0, "handover", itemId = "t1"), "viewer") { false }
+        }
+        screen.waitFor("handed over") { handover.isCompleted }
+
+        assertEquals(AskAnswer.done("playing", 600), handover.getCompleted())
+        assertEquals(listOf(600), screen.saved.toList())
+        assertEquals(1, left)
+        assertFalse(onMain { player.isPlaying })
+    }
+
+    @Test
+    fun `a title another device took over ends the player`() {
+        playing(sessions = true)
+        routes.everyBeat = { refusal(410, """{"error":"session_ended","by":"self","moved":true}""") }
+        // The pause is a change: its beat hears of the move.
+        ask("pause")
+
+        screen.waitFor("the player gone") { !screen.playerIsUp }
+
+        assertEquals(1, left)
+    }
+
+    @Test
     fun `a player that could not load answers not now`() {
         screen.tokenFails = IOException("unreachable")
         show()
