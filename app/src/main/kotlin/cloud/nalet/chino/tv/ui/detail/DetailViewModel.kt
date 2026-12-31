@@ -8,7 +8,13 @@ import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.ServerFeatures
 import cloud.nalet.chino.tv.data.UserFlagsRepository
+import cloud.nalet.chino.tv.data.WrongKey
+import cloud.nalet.chino.tv.data.WrongShown
+import cloud.nalet.chino.tv.data.WrongTitles
 import cloud.nalet.chino.tv.data.askForViewingMonths
+import cloud.nalet.chino.tv.data.model.WrongSaid
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import cloud.nalet.chino.tv.data.api.RequestAccount
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.ContinueWatchingItem
@@ -107,7 +113,63 @@ class DetailViewModel(
         keep = {},
         probeViewings = { api.askForViewingMonths() },
     ) { api.serverConfig().features },
+    /** What each account said of a title being the wrong one (6.C31): the
+     *  app's, so that it outlives the page. */
+    private val wrongTitles: WrongTitles = WrongTitles(api, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)),
+    /** How often the active account has changed so far, read without the
+     *  account store. */
+    private val activeChanges: () -> Long = { 0L },
 ) : ViewModel() {
+
+    /** The server takes a person's word that a title is the wrong one, as far
+     *  as is known: only then does the page have the menu. */
+    private val _wrongOffered = MutableStateFlow(features.wrongTitleNow())
+    val wrongOffered: StateFlow<Boolean> = _wrongOffered.asStateFlow()
+
+    /** The account the page was opened for, once known: whose word the menu
+     *  shows and sends. */
+    private val _account = MutableStateFlow<String?>(null)
+    val account: StateFlow<String?> = _account.asStateFlow()
+
+    /** What every account said of each title; the page shows [account]'s. */
+    val wrongShown: StateFlow<Map<WrongKey, WrongShown>> = wrongTitles.shown
+
+    /** [activeChanges] as the page was opened. */
+    private val openedAt = activeChanges()
+
+    private suspend fun askWrongOffered() {
+        _wrongOffered.value = features.wrongTitle()
+    }
+
+    /**
+     * [read], with what it says of the person's word ([said], by title id)
+     * taken for the page's account - only where no account was chosen since
+     * the page opened: after one was, the read went out with another's bearer.
+     */
+    private suspend fun <T> reading(read: suspend () -> T, said: (T) -> List<Pair<String, WrongSaid>>): T {
+        val askedAt = wrongTitles.mark()
+        val answer = read()
+        val id = writesUnder.account()?.accountId
+        if (id != null && activeChanges() == openedAt) {
+            said(answer).forEach { (title, word) -> wrongTitles.read(id, title, word, askedAt) }
+        }
+        return answer
+    }
+
+    private suspend fun readItem(id: String): Item = reading({ api.getItem(id) }) { listOf(it.id to it.wrong) }
+
+    private suspend fun readSeasons(seriesId: String): List<Season> =
+        reading({ api.seriesEpisodes(seriesId).seasons }) { seasons ->
+            seasons.flatMap { season -> season.episodes.map { it.id to it.wrong } }
+        }
+
+    /** The menu's item pressed for title [id], under the page's account. */
+    fun pressWrong(id: String) {
+        viewModelScope.launch {
+            val under = writesUnder.account() ?: return@launch
+            wrongTitles.press(under, id)
+        }
+    }
 
     /** The server keeps dated viewings, as far as is known
      *  ([ServerFeatures.datedViewings]): only then does a mark ask for its
@@ -210,6 +272,7 @@ class DetailViewModel(
         telemetry.event("screen_view", itemId = itemId, extra = mapOf("screen" to "detail"))
         load()
         viewModelScope.launch { userFlags.warm() }
+        viewModelScope.launch { _account.value = writesUnder.account()?.accountId }
     }
 
     fun load() {
@@ -220,7 +283,7 @@ class DetailViewModel(
                 // *also* fetch episodes if it's a series — held off until after
                 // getItem so we don't burn a request on movies that don't have
                 // an episodes endpoint server-side.
-                val itemDef = async { api.getItem(itemId) }
+                val itemDef = async { readItem(itemId) }
                 val progressDef = async {
                     runCatching { api.getProgress(itemId).positionSec }.getOrNull()
                 }
@@ -241,7 +304,7 @@ class DetailViewModel(
                 val focusEpisodeId = requested.takeIf { it.kind == "episode" && it.parentId != null }?.id
                 val parentId = requested.parentId
                 val item = if (focusEpisodeId != null && parentId != null) {
-                    runCatching { api.getItem(parentId) }.getOrDefault(requested)
+                    runCatching { readItem(parentId) }.getOrDefault(requested)
                 } else requested
                 confirmedWatched = item.watchedAt
                 // The id whose season list we render — the parent series for an
@@ -257,7 +320,7 @@ class DetailViewModel(
                 // known so none of them serially delays Ready.
                 val seasonsDef = async {
                     if (isSeries) {
-                        runCatching { api.seriesEpisodes(seasonsId).seasons }.getOrDefault(emptyList())
+                        runCatching { readSeasons(seasonsId) }.getOrDefault(emptyList())
                     } else emptyList()
                 }
                 val continueWatchingDef = async {
@@ -272,6 +335,8 @@ class DetailViewModel(
                 val viewingsDef = async { readViewings(item.id) }
                 // With them, for mark again to be there at once.
                 val datedDef = async { askDatedViewings() }
+                // And the menu's button.
+                val wrongDef = async { askWrongOffered() }
                 val seasons = seasonsDef.await()
                 val continueWatching = continueWatchingDef.await()
                 val episodeResume = continueWatching?.let(::episodeResumeOf).orEmpty()
@@ -287,6 +352,7 @@ class DetailViewModel(
                 withTimeoutOrNull(VIEWINGS_WAIT_MS) {
                     viewingsDef.await()
                     datedDef.await()
+                    wrongDef.await()
                 }
                 _state.value = DetailUiState.Ready(
                     item = item,
@@ -379,6 +445,7 @@ class DetailViewModel(
             return
         }
         viewModelScope.launch { askDatedViewings() }
+        viewModelScope.launch { askWrongOffered() }
         reread()
     }
 
@@ -403,9 +470,9 @@ class DetailViewModel(
                 val progress = async { runCatching { api.getProgress(itemId).positionSec }.getOrNull() }
                 // A movie's watched mark: chino-api marks one finished in
                 // the player watched.
-                val item = async { if (!isSeries) runCatching { api.getItem(itemId) }.getOrNull() else null }
+                val item = async { if (!isSeries) runCatching { readItem(itemId) }.getOrNull() else null }
                 val cw = async { if (isSeries) runCatching { api.continueWatching().items }.getOrNull() else null }
-                val eps = async { if (isSeries) runCatching { api.seriesEpisodes(seriesId).seasons }.getOrNull() else null }
+                val eps = async { if (isSeries) runCatching { readSeasons(seriesId) }.getOrNull() else null }
                 val nx = async {
                     if (wantsSeriesPlay) runCatching { api.nextEpisode(seriesId) }.getOrNull() else null
                 }
@@ -822,6 +889,8 @@ class DetailViewModel(
                     progressSaves = container.progressSaves,
                     openedFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
                     features = container.serverFeatures,
+                    wrongTitles = container.wrongTitles,
+                    activeChanges = container.accountStore::activeChangesNow,
                 ) as T
         }
     }

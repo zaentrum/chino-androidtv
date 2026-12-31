@@ -4,7 +4,19 @@ import cloud.nalet.chino.tv.ui.search.SEARCH_PLACEHOLDER
 import cloud.nalet.chino.tv.ui.theme.CardPlace
 import cloud.nalet.chino.tv.ui.theme.cardWords
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import cloud.nalet.chino.tv.ui.theme.SafeArea
+import kotlin.math.roundToInt
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import cloud.nalet.chino.tv.ui.theme.ChinoSurfaceHi
@@ -558,10 +570,14 @@ internal fun LibraryContent(
  * the one before.
  */
 internal data class CardMenuRequest(
-    val title: String,
+    /** The menu's header; none for a menu under its button. */
+    val title: String?,
     val actions: List<CardAction>,
     val opener: FocusRequester? = null,
     val besides: List<FocusRequester> = emptyList(),
+    /** As [CardActionsMenu]'s. */
+    val name: String? = null,
+    val under: (() -> Rect)? = null,
 )
 
 /** The cards beside the one at [index] of [count], the one after it first:
@@ -590,6 +606,8 @@ internal fun CardMenuOverlay(
             title = req.title,
             actions = req.actions,
             onDismiss = { closed = req; onClose() },
+            name = req.name,
+            under = req.under,
         )
     }
     LaunchedEffect(closed) {
@@ -1677,6 +1695,9 @@ internal data class CardAction(
     val icon: androidx.compose.ui.graphics.vector.ImageVector?,
     val label: String,
     val destructive: Boolean = false,
+    /** A pick leaves the menu open, the focus on the row: what became of it
+     *  stands in its label, which a screen reader is told as it changes. */
+    val keepsOpen: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -1751,40 +1772,86 @@ internal val CARD_MENU_MIN_WIDTH = 320.dp
 /** A card menu's widest: past it, a label wraps rather than being cut. */
 internal val CARD_MENU_MAX_WIDTH = 560.dp
 
+/** How narrow a menu under its button gets. */
+private val HUNG_MENU_MIN_WIDTH = 160.dp
+
+/** Between a button and the menu under it. */
+private val HUNG_MENU_GAP = 4.dp
+
+/** Where a menu of [menu] hangs under [button] on a screen of [screen]: its
+ *  right edge under the button's, or their left edges where that leaves it no
+ *  room; [gap] under the button, less where the screen's foot is that near,
+ *  and above the button where under it there is no room at all; and [margin]
+ *  clear of the screen's edges whatever the button's place. */
+internal fun hungUnder(button: Rect, menu: IntSize, screen: IntSize, margin: IntOffset, gap: Int): IntOffset {
+    var x = button.right.roundToInt() - menu.width
+    if (x < margin.x) x = button.left.roundToInt()
+    val foot = screen.height - margin.y - menu.height
+    var y = minOf(button.bottom.roundToInt() + gap, foot)
+    if (y < button.bottom.roundToInt()) y = button.top.roundToInt() - gap - menu.height
+    return IntOffset(
+        x.coerceAtMost(screen.width - margin.x - menu.width).coerceAtLeast(margin.x),
+        y.coerceAtMost(screen.height - margin.y - menu.height).coerceAtLeast(margin.y),
+    )
+}
+
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun CardActionsMenu(
-    title: String,
+    title: String?,
     actions: List<CardAction>,
     onDismiss: () -> Unit,
     /** What a screen reader calls the menu - "actions for Wing It!"; none
      *  for its title alone. */
     name: String? = null,
+    /** Where the button is, in the window, for a menu that hangs under one:
+     *  no scrim and no header. None: in the middle, over a scrim. */
+    under: (() -> Rect)? = null,
 ) {
     androidx.activity.compose.BackHandler { onDismiss() }
     val firstFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
+    var origin by remember { mutableStateOf(Offset.Zero) }
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onGloballyPositioned { origin = it.positionInWindow() }
             // Scrim — dim the page behind so the focused menu reads at 10ft.
             // A tap on it outside the menu closes it; it is no stop of the
             // focus - a clickable would be one, the parent of the rows, which
             // the remote's BACK leaves the rows for before it closes the menu.
-            .scrim()
+            .then(if (under == null) Modifier.scrim() else Modifier)
             .pointerInput(onDismiss) { detectTapGestures { onDismiss() } },
-        contentAlignment = Alignment.Center,
+        contentAlignment = if (under == null) Alignment.Center else Alignment.TopStart,
     ) {
+        val hung = if (under == null) Modifier else Modifier.layout { measurable, constraints ->
+            val marginX = SafeArea.Horizontal.roundToPx()
+            val marginY = SafeArea.Vertical.roundToPx()
+            val menu = measurable.measure(
+                Constraints(maxWidth = constraints.maxWidth - 2 * marginX, maxHeight = constraints.maxHeight - 2 * marginY),
+            )
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                menu.place(
+                    hungUnder(
+                        under().translate(-origin),
+                        IntSize(menu.width, menu.height),
+                        IntSize(constraints.maxWidth, constraints.maxHeight),
+                        IntOffset(marginX, marginY),
+                        HUNG_MENU_GAP.roundToPx(),
+                    ),
+                )
+            }
+        }
         // Its rows set in from its sides, so a focused row's growth stays
         // inside it, as in every menu (ChoiceMenu). As wide as its longest
         // label, so none is cut ("remove from continue watching"); past its
         // widest a label wraps. The focus stays inside while it is open.
         Column(
-            modifier = Modifier
+            modifier = hung
                 .then(if (name != null) Modifier.semantics { paneTitle = name } else Modifier)
                 .focusProperties { exit = { FocusRequester.Cancel } }
                 .focusGroup()
-                .widthIn(min = CARD_MENU_MIN_WIDTH, max = CARD_MENU_MAX_WIDTH)
+                .widthIn(min = if (under == null) CARD_MENU_MIN_WIDTH else HUNG_MENU_MIN_WIDTH, max = CARD_MENU_MAX_WIDTH)
                 .width(IntrinsicSize.Max)
                 .background(ChinoSurface)
                 .border(1.dp, ChinoBorder, RectangleShape)
@@ -1794,23 +1861,27 @@ internal fun CardActionsMenu(
         ) {
             // Title row — the item being acted on, muted like the player menu
             // header so it reads as a label not an action.
-            Text(
-                text = title,
-                color = ChinoMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            )
+            if (title != null) {
+                Text(
+                    text = title,
+                    color = ChinoMuted,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             actions.forEachIndexed { idx, action ->
                 CardActionRow(
                     action = action,
                     focusRequester = firstFocus.takeIf { idx == 0 },
                     // CENTER fires the action AND closes the menu (the actions
                     // are one-shot — toggle watched / remove — so leaving the
-                    // menu open would be stale).
-                    onSelected = { action.onClick(); onDismiss() },
+                    // menu open would be stale); one that keeps it open
+                    // ([CardAction.keepsOpen]) says in its label what became
+                    // of it.
+                    onSelected = { action.onClick(); if (!action.keepsOpen) onDismiss() },
                 )
             }
         }
@@ -1836,6 +1907,7 @@ private fun CardActionRow(
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .focusStyle(focus, FocusKind.Row, surface = Color.Transparent)
+            .then(if (action.keepsOpen) Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite } else Modifier)
             .focusable()
             // The OK that opened the menu by being held is still down: its
             // repeats land here and pick nothing. Only a fresh press does.

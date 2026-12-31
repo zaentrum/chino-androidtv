@@ -39,7 +39,25 @@ private fun filled(name: String, path: String): ImageVector =
         )
     }.build()
 
+/** The design system's action menu's trigger: three squares, as chino-web
+ *  draws it. */
+private fun threeSquares(): ImageVector =
+    ImageVector.Builder(
+        name = "Chino.More",
+        defaultWidth = 16.dp,
+        defaultHeight = 16.dp,
+        viewportWidth = 16f,
+        viewportHeight = 16f,
+    ).apply {
+        for (x in listOf("2", "6.75", "11.5")) {
+            addPath(pathData = PathParser().parsePathString("M$x 7h2.5v2.5h-2.5z").toNodes(), fill = SolidColor(Color.Black))
+        }
+    }.build()
+
 object StateIcons {
+    /** A menu's button. */
+    val More: ImageVector by lazy { threeSquares() }
+
     /** A title in the Watchlist. */
     val BookmarkFilled: ImageVector by lazy { filled("BookmarkFilled", BOOKMARK_PATH) }
 

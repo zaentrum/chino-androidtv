@@ -1,6 +1,8 @@
 package cloud.nalet.chino.tv.ui.detail
 
 import android.net.Uri
+import cloud.nalet.chino.tv.data.WrongKey
+import cloud.nalet.chino.tv.data.WrongShown
 import cloud.nalet.chino.tv.data.streamArtworkUrl
 import cloud.nalet.chino.tv.ui.person.PersonPortrait
 import cloud.nalet.chino.tv.ui.theme.CardPlace
@@ -195,6 +197,13 @@ fun DetailScreen(
     val memberships by viewModel.memberships.collectAsState()
     val likes by viewModel.likes.collectAsState()
     val viewings by viewModel.viewings.collectAsState()
+    // Wrong movie, show or episode (6.C31): whether the server takes the
+    // word, what the page's account said of its titles, and the menu open.
+    val wrongOffered by viewModel.wrongOffered.collectAsState()
+    val wrongShown by viewModel.wrongShown.collectAsState()
+    val account by viewModel.account.collectAsState()
+    var wrongMenu by remember { mutableStateOf<WrongMenuTarget?>(null) }
+    val onWrongMenu = remember { { target: WrongMenuTarget -> wrongMenu = target } }
     // Refresh the per-episode resume map whenever this screen comes back to
     // the foreground — covers "user played an episode and pressed BACK"
     // (LocalLifecycleOwner here is the NavBackStackEntry, which returns to
@@ -265,8 +274,17 @@ fun DetailScreen(
                 onPlayEpisode = onPlayEpisode,
                 onSimilarSelected = onSimilarSelected,
                 onPersonSelected = onPersonSelected,
+                onWrongMenu = onWrongMenu.takeIf { wrongOffered },
             )
         }
+        // The menu of the button pressed: its one item, what was said.
+        val menu = wrongMenu?.takeIf { state is DetailUiState.Ready }
+        WrongMenu(
+            target = menu,
+            shown = menu?.let { at -> account?.let { wrongShown[WrongKey(it, at.itemId)] } } ?: WrongShown(),
+            onPress = viewModel::pressWrong,
+            onClose = { wrongMenu = null },
+        )
         // "When did you watch it?": Today marks as it always did.
         val asking = markDayFor
         if (asking != null && state is DetailUiState.Ready) {
@@ -325,6 +343,9 @@ private fun DetailContent(
     onPlayEpisode: (String) -> Unit,
     onSimilarSelected: (String) -> Unit,
     onPersonSelected: (String) -> Unit,
+    /** Opens the menu of a title's or an episode's button; null where the
+     *  server takes no word, and there is no button. */
+    onWrongMenu: ((WrongMenuTarget) -> Unit)?,
 ) {
     val backdropUrl = "${s.baseUrl}/v1/items/${s.item.id}/backdrop?stream=${s.streamToken}"
     // A series plays the episode the viewer is in (resume S02E03) or the next
@@ -513,6 +534,7 @@ private fun DetailContent(
                     onPlayTrailer = onPlayTrailer,
                     playFocus = playFocus,
                     back = back,
+                    onWrongMenu = onWrongMenu,
                 )
                 }
                 // How often this account watched it; for a show, its
@@ -585,6 +607,7 @@ private fun DetailContent(
                     onAddEpisodeToList = onAddEpisodeToList,
                     watchlist = watchlist,
                     onToggleEpisodeWatchlist = onToggleEpisodeWatchlist,
+                    onWrongMenu = onWrongMenu,
                 )
             }
             // "More like this" — katalog recommendations. Focusable poster
@@ -661,7 +684,8 @@ private fun RowToScreenEdge(content: @Composable () -> Unit) =
 
 /** Detail action row, the order and states every app has (docs/chino, title
  *  actions): Play (or Resume) · Start over · Trailer, then add to list - the
- *  Watchlist's bookmark with its "⌄" - · watched · liked (TitleActions.kt).
+ *  Watchlist's bookmark with its "⌄" - · watched · liked (TitleActions.kt),
+ *  and last the menu's button, wrong movie or wrong show (WrongTitle.kt).
  *  Their names say the state. Where the column is too narrow for all of them
  *  ("resume 1:40:05", start over and trailer) the row wraps, a control as a
  *  whole - never one cut or squeezed to nothing - the next line a control
@@ -691,11 +715,16 @@ internal fun DetailActions(
     playFocus: FocusRequester? = null,
     /** The page's return focus: these controls are among its items. */
     back: ReturnFocus? = null,
+    /** Opens the title's menu; null where there is none. */
+    onWrongMenu: ((WrongMenuTarget) -> Unit)? = null,
 ) {
     val watched = item.watchedAt != null
     val trailer = trailerChoice(item)
     val markAgain = onMarkAgain.takeIf { watched }
-    val order = remember(canResume, trailer != null, playFocus, watched, markAgain != null, back) {
+    // The menu's button is the row's last, where the title is of a kind it
+    // names.
+    val wrong = wrongKind(item.kind).takeIf { onWrongMenu != null }
+    val order = remember(canResume, trailer != null, playFocus, watched, markAgain != null, back, wrong != null) {
         ReadingOrder(
             buildList {
                 add("play")
@@ -704,6 +733,7 @@ internal fun DetailActions(
                 addAll(listOf("watchlist", "lists", "watched"))
                 if (markAgain != null) add("mark again")
                 add("liked")
+                if (wrong != null) add("more")
             },
             requester = { key -> if (key == "play" && playFocus != null) playFocus else FocusRequester() },
             tracked = { key -> back?.target("action/$key") ?: Modifier },
@@ -786,6 +816,9 @@ internal fun DetailActions(
         // Marked: another viewing can be logged by hand (16.C30).
         if (markAgain != null) MarkAgainButton(onClick = markAgain, modifier = Modifier.inWrappingRow(order, "mark again"))
         LikedToggle(liked = liked, onToggle = { onToggleLike(!liked) }, modifier = Modifier.inWrappingRow(order, "liked"))
+        if (wrong != null && onWrongMenu != null) {
+            WrongMenuButton(item.id, wrong, item.title, onWrongMenu, modifier = Modifier.inWrappingRow(order, "more"))
+        }
     }
 }
 
@@ -1022,6 +1055,7 @@ private fun EpisodesBlock(
     /** The focus lands on [focusEpisodeId]'s row - not where the page comes
      *  back from what a card opened, the focus going back to that card. */
     landOnEpisode: Boolean = true,
+    onWrongMenu: ((WrongMenuTarget) -> Unit)? = null,
 ) {
     // Vertical accordion matching chino-web's EpisodesList: an "Episodes"
     // heading, then one collapsible season card per season expanding into a
@@ -1064,6 +1098,7 @@ private fun EpisodesBlock(
                 onAddEpisodeToList = onAddEpisodeToList,
                 watchlist = watchlist,
                 onToggleEpisodeWatchlist = onToggleEpisodeWatchlist,
+                onWrongMenu = onWrongMenu,
             )
         }
     }
@@ -1086,6 +1121,7 @@ private fun SeasonSection(
     onAddEpisodeToList: (String) -> Unit,
     watchlist: Set<String>,
     onToggleEpisodeWatchlist: (String) -> Unit,
+    onWrongMenu: ((WrongMenuTarget) -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     val headerFocus = rememberItemFocus()
@@ -1168,6 +1204,7 @@ private fun SeasonSection(
                     onAddToList = { onAddEpisodeToList(ep.id) },
                     inWatchlist = ep.id in watchlist,
                     onToggleWatchlist = { onToggleEpisodeWatchlist(ep.id) },
+                    onWrongMenu = onWrongMenu,
                 )
             }
         }
@@ -1219,9 +1256,16 @@ internal fun EpisodeRow(
     selected: Boolean = false,
     focusRequester: FocusRequester? = null,
     focus: ItemFocus = rememberItemFocus(),
+    /** Opens the episode's menu, the last at the row's end; null where there
+     *  is none. */
+    onWrongMenu: ((WrongMenuTarget) -> Unit)? = null,
 ) {
     val focused = focus.focused
     val several = held.size > 1
+    // "S01E03", a file of several "S03E18–21"; none without a number.
+    val code = episode.episodeNumber?.let { number ->
+        episodeCode(episode.seasonNumber ?: 0, number, lastEpisodeNumber.takeIf { several })
+    }
     // Watched is the file's: chino-api marks every episode it holds together.
     val watched = held.any { it.watchedAt != null }
     // The entry's length is the file's: for a file of several, its measured
@@ -1306,12 +1350,9 @@ internal fun EpisodeRow(
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val label = episode.episodeNumber?.let { ep ->
-                        episodeCode(episode.seasonNumber ?: 0, ep, lastEpisodeNumber.takeIf { several })
-                    }
-                    if (label != null) {
+                    if (code != null) {
                         Text(
-                            text = label,
+                            text = code,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
@@ -1397,6 +1438,9 @@ internal fun EpisodeRow(
         WatchedToggle(watched = watched, onToggle = onToggleWatched)
         if (watched && onMarkAgain != null) MarkAgainButton(onClick = onMarkAgain)
         AddToListControl(inWatchlist = inWatchlist, onToggleWatchlist = onToggleWatchlist, onChooseLists = onAddToList)
+        // One button for a file of several episodes: the word is its first
+        // one's.
+        if (onWrongMenu != null) WrongMenuButton(episode.id, WrongKind.Episode, code ?: episode.title, onWrongMenu)
     }
 }
 
