@@ -3,13 +3,17 @@ package cloud.nalet.chino.tv.data.devices
 import cloud.nalet.chino.tv.data.play.PlayDevice
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** What this app can be asked: the body says it as it connects. Volume is not
- *  among it - the TV's volume belongs to its own remote - and no title is
- *  started here yet. */
+ *  among it - the TV's volume belongs to its own remote. */
 internal val DEVICE_CAN = listOf(
     "play", "pause", "seek", "back", "forward", "skip", "next", "previous", "audio", "subtitles", "stop",
 )
+
+/** The same where the server starts a title on a device and moves one there
+ *  ([moves]). */
+internal fun deviceCan(moves: Boolean): List<String> = if (moves) DEVICE_CAN + listOf("start", "handover") else DEVICE_CAN
 
 /** `POST /v1/me/devices/connect`: who connects, whether it shows on the
  *  account's other devices, and what it can be asked. */
@@ -30,13 +34,31 @@ data class DeviceAsk(
     /** The server's time, in milliseconds, after which it no longer holds. */
     val until: Long? = null,
     @SerialName("do") val what: String,
-    /** `seek`: where to. */
+    /** `seek`: where to. `start`: where to begin; none is the title's own
+     *  saved place. */
     val positionSec: Int? = null,
     /** `skip`: the part it means - a late one skips nothing else. */
     val part: String? = null,
     /** `audio` and `subtitles`: the track, as the title's tracks are named;
      *  none is no subtitles. */
     val track: String? = null,
+    /** `start` and `handover`: the title, or one of its extras. */
+    val itemId: String? = null,
+    val extraId: String? = null,
+    /** `start`: the audio track; none is this device's own choice. */
+    val audio: String? = null,
+    /** `start`: with [subtitleSaid], none is no subtitles; else this device's
+     *  own choice. */
+    val subtitle: String? = null,
+    /** `start`: the title is to stand. */
+    val paused: Boolean? = null,
+    /** `start`: the play session to take over. */
+    val session: String? = null,
+    /** Whether the ask names a subtitle at all: it may name none, by null. */
+    @Transient val subtitleSaid: Boolean = false,
+    /** [until] by this app's clock, set as the ask arrives; null where it
+     *  can't be told. */
+    @Transient val endsAtMs: Long? = null,
 )
 
 /** The answer to an ask: the state after it, or why it could not be. */

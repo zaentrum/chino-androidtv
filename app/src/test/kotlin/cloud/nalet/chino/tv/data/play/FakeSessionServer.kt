@@ -58,7 +58,18 @@ internal class FakeSessionServer : PlaySessionPort {
         opens += body
         answer(openAnswers.removeFirstOrNull() ?: everyOpen)
         opened++
-        return OpenedPlaySession(id = "s$opened", stream = "pass-$opened")
+        return OpenedPlaySession(id = "s$opened", stream = "pass-$opened", from = body.from)
+    }
+
+    /** The takes, the session taken over and the one that takes it; answered
+     *  from [takeAnswers]. */
+    val takes = mutableListOf<Pair<String, String>>()
+    val takeAnswers = ArrayDeque<Answer>()
+
+    override suspend fun take(old: String, session: String): TookPlaySession {
+        takes += old to session
+        answer(takeAnswers.removeFirstOrNull() ?: Answer.Ok)
+        return TookPlaySession(600, "paused")
     }
 
     override suspend fun beat(id: String, body: PlayBeat) {
@@ -92,6 +103,8 @@ internal fun TestScope.playSession(
     known: Boolean = false,
     /** The server has `features.devices`. */
     tellsMore: Boolean = false,
+    /** The session of another device it is opened to take over. */
+    from: String? = null,
 ) = PlaySession(
     port = server,
     kind = kind,
@@ -104,4 +117,5 @@ internal fun TestScope.playSession(
     known = { known },
     itemId = "t1",
     tellsMore = { tellsMore },
+    from = from,
 )

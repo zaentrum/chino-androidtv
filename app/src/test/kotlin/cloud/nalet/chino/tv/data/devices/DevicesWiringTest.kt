@@ -18,6 +18,7 @@ import cloud.nalet.chino.tv.data.play.PlayReport
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,11 +40,17 @@ import java.time.Duration
 class DevicesWiringTest {
     private val ctx = ApplicationProvider.getApplicationContext<Context>()
 
+    /** The server moves titles between the person's devices. */
+    @Volatile private var moves = false
+
+    /** What the connection asks of the TV. */
+    @Volatile private var asks = """"do":"pause""""
+
     private val server = HeaderServer { seen ->
         when {
-            seen.path == "/api/config" -> Reply(200, """{"features":{"devices":true}}""")
+            seen.path == "/api/config" -> Reply(200, """{"features":{"devices":true,"device_moves":$moves}}""")
             // A stream that says its piece and ends: the app comes again.
-            seen.path == "/api/v1/me/devices/connect" -> Reply(200, hello() + ask("q1", """"do":"pause""""))
+            seen.path == "/api/v1/me/devices/connect" -> Reply(200, hello() + ask("q1", asks))
             seen.path.startsWith("/api/v1/me/devices/asks/") -> Reply(204, "")
             seen.path == "/api/v1/play/sessions" -> Reply(201, """{"id":"s1","stream":"pass-1","beatSeconds":30}""")
             seen.path == "/api/v1/play/sessions/s1/beat" -> Reply(204, "")
@@ -89,6 +96,32 @@ class DevicesWiringTest {
     }
 
     private fun connects() = server.seen.filter { it.path == "/api/v1/me/devices/connect" }
+
+    /** The answer to a `start`, as the TV stands. */
+    private fun answerToAStart(looked: Boolean): String {
+        moves = true
+        asks = """"do":"start","itemId":"t1""""
+        val container = AppContainer(ctx, accounts)
+        container.front.resumed = looked
+        container.front.focused = looked
+        container.appIsInFront(true)
+        waitFor("the answer") { server.seen.any { it.path == "/api/v1/me/devices/asks/q1" } }
+        val body = connects().first().body
+        assertTrue(body, """"start"""" in body && """"handover"""" in body)
+        container.appIsInFront(false)
+        return server.seen.first { it.path == "/api/v1/me/devices/asks/q1" }.body
+    }
+
+    @Test
+    fun `where the server moves titles it says start and handover, and starts nothing while it isn't looked at`() {
+        assertEquals("""{"done":false,"reason":"not_now"}""", answerToAStart(looked = false))
+        assertTrue(server.seen.none { it.path == "/api/v1/items/t1" })
+    }
+
+    @Test
+    fun `looked at, it asks whether the account can have the title first`() {
+        assertEquals("""{"done":false,"reason":"title_not_found"}""", answerToAStart(looked = true))
+    }
 
     @Test
     fun `in front it connects as the account chosen and does what is asked, put away it closes`() {
@@ -155,6 +188,25 @@ class DevicesWiringTest {
 
         val body = connects().first().body
         assertTrue(body, """"shown":false""" in body)
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `MainActivity resumed with its window focused is an app that is looked at`() {
+        val app = ctx as ChinoTvApp
+        val container = AppContainer(ctx, accounts)
+        ChinoTvApp::class.java.getDeclaredField("container").apply { isAccessible = true }.set(app, container)
+        val activity = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+
+        activity.get().onWindowFocusChanged(true)
+        assertTrue(container.front.canStart())
+        // Another window over it has the focus.
+        activity.get().onWindowFocusChanged(false)
+        assertFalse(container.front.canStart())
+        activity.get().onWindowFocusChanged(true)
+        activity.pause()
+        assertFalse(container.front.canStart())
+        activity.stop()
     }
 
     @Test

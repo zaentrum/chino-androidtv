@@ -64,7 +64,6 @@ import cloud.nalet.chino.tv.ui.notices.NoticesViewModel
 import cloud.nalet.chino.tv.ui.person.PersonScreen
 import cloud.nalet.chino.tv.ui.person.PersonViewModel
 import cloud.nalet.chino.tv.ui.player.PlayMode
-import cloud.nalet.chino.tv.ui.player.PlayerViewModel
 import cloud.nalet.chino.tv.ui.search.SearchScreen
 import cloud.nalet.chino.tv.ui.search.SearchViewModel
 import cloud.nalet.chino.tv.ui.settings.SettingsScreen
@@ -437,6 +436,13 @@ fun ChinoTvNavHost(
     // top bar of every page, and the full controls over it.
     val remoteFrame = remember { RemoteFrame() }
     val focusMemory = remember { FocusMemory() }
+    // Where a title another device starts is opened (DeviceStarts.kt).
+    val shownReturns = remember { cloud.nalet.chino.tv.ui.theme.ShownReturns() }
+    androidx.compose.runtime.DisposableEffect(navController) {
+        val pages = NavStartPages(navController, container.startOpenings, shownReturns)
+        container.askedPlayers.pages = pages
+        onDispose { if (container.askedPlayers.pages === pages) container.askedPlayers.pages = null }
+    }
     CompositionLocalProvider(
         LocalSignIn provides goToSignIn,
         LocalAddonReads provides addonReads,
@@ -444,6 +450,7 @@ fun ChinoTvNavHost(
         LocalAddonMore provides openMore,
         LocalRemoteFrame provides remoteFrame,
         LocalFocusMemory provides focusMemory,
+        cloud.nalet.chino.tv.ui.theme.LocalShownReturns provides shownReturns,
     ) {
         androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
         // Another account active - chosen, added, or the active one removed -
@@ -842,11 +849,17 @@ fun ChinoTvNavHost(
                 val extraId = backStackEntry.arguments?.getString("extraId").orEmpty()
                 // The full player, in extra mode: what it asks the server for is
                 // the title's detail alone (PlayMode.Extra).
-                val vm: PlayerViewModel = viewModel(
-                    factory = PlayerViewModel.factory(container, PlayMode.Extra(itemId, extraId)),
-                    key = "trailer/$itemId/$extraId",
-                )
-                PlayerRoute(navController, backStackEntry, vm)
+                OpenedPlayerRoute(navController, backStackEntry, container.startOpenings) { opening ->
+                    viewModel(
+                        factory = cloud.nalet.chino.tv.ui.player.PlayerViewModel.factory(
+                            container,
+                            PlayMode.Extra(itemId, extraId),
+                            opening?.order,
+                            opening?.again,
+                        ),
+                        key = "trailer/$itemId/$extraId",
+                    )
+                }
             }
             screen(
                 route = Routes.PERSON,
@@ -891,16 +904,22 @@ fun ChinoTvNavHost(
                 // at the channel-surf playhead, not the saved progress (0 for a
                 // never-watched teaser). >0 wins over the server progress lookup.
                 val resume = backStackEntry.arguments?.getInt("resume") ?: 0
-                val vm: PlayerViewModel = viewModel(
-                    factory = PlayerViewModel.factory(container, PlayMode.Title(itemId, fromStart, fromBinge, resume)),
-                    // Include fromStart + fromBinge in the key so navigating to
-                    // the SAME episode with a different entry mode (Resume → Play
-                    // from start, or manual Next → auto-play-next) rebuilds the
-                    // VM and re-runs prepare() with the new flags instead of
-                    // reusing the cached Ready state.
-                    key = "player/$itemId/fromStart=$fromStart/fromBinge=$fromBinge/resume=$resume",
-                )
-                PlayerRoute(navController, backStackEntry, vm)
+                OpenedPlayerRoute(navController, backStackEntry, container.startOpenings) { opening ->
+                    viewModel(
+                        factory = cloud.nalet.chino.tv.ui.player.PlayerViewModel.factory(
+                            container,
+                            PlayMode.Title(itemId, fromStart, fromBinge, resume),
+                            opening?.order,
+                            opening?.again,
+                        ),
+                        // Include fromStart + fromBinge in the key so navigating
+                        // to the SAME episode with a different entry mode (Resume
+                        // → Play from start, or manual Next → auto-play-next)
+                        // rebuilds the VM and re-runs prepare() with the new flags
+                        // instead of reusing the cached Ready state.
+                        key = "player/$itemId/fromStart=$fromStart/fromBinge=$fromBinge/resume=$resume",
+                    )
+                }
             }
         }
         // Over the frame: the player, a trailer and Zap are this app's own

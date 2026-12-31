@@ -2,6 +2,7 @@ package cloud.nalet.chino.tv.data.devices
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -13,6 +14,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -36,6 +38,8 @@ class DeviceConnectionTest {
         server: FakeDeviceServer,
         spread: Double = 0.0,
         main: CoroutineContext = StandardTestDispatcher(testScheduler),
+        players: AskedPlayers = this@DeviceConnectionTest.players,
+        outlives: CoroutineScope? = null,
     ): Job {
         val connection = DeviceConnection(
             transport = server,
@@ -44,6 +48,7 @@ class DeviceConnectionTest {
             main = main,
             awaitNewBearer = { bearers.receive() },
             spread = { spread },
+            outlives = outlives,
         )
         val job = backgroundScope.launch { connection.run(TV) }
         runCurrent()
@@ -88,7 +93,8 @@ class DeviceConnectionTest {
         server.hear(ask("q1"), this)
 
         assertEquals(TV, server.connects.single().second)
-        assertEquals(DeviceAsk("q1", "Alex's phone", SERVER_TIME + 3_000, "seek", positionSec = 1200), done.single().second)
+        // It holds for three seconds more, by this app's clock too.
+        assertEquals(DeviceAsk("q1", "Alex's phone", SERVER_TIME + 3_000, "seek", positionSec = 1200, endsAtMs = 3_000), done.single().second)
         assertEquals(listOf("q1" to AskAnswer(true, "playing", 1200)), server.answers)
     }
 
@@ -447,5 +453,30 @@ class DeviceConnectionTest {
         runCurrent()
 
         assertEquals(listOf("q1" to AskAnswer(false, reason = "not_now"), "q2" to AskAnswer(true, "paused")), server.answers)
+    }
+
+    /** A `start` takes up to twenty seconds: what comes after it is answered
+     *  meanwhile, and it goes on where the connection is let go of. */
+    @Test
+    fun `a start under way holds up no ask after it, and outlives the connection`() = runTest {
+        val server = server()
+        val starting = AskedPlayers(now = { testScheduler.currentTime }, mayStart = { true })
+        starting.pages = StartPages { _, _, _ -> {} }
+        val job = connection(server, players = starting, outlives = backgroundScope)
+        server.hear(hello(), this)
+        server.hear(ask("q1", """"do":"start","itemId":"t9","subtitle":null""", madeAt = SERVER_TIME + 17_000), this)
+
+        // A subtitle of none is one that is said.
+        assertEquals(true, starting.starting?.wish?.subtitleSaid)
+        server.hear(ask("q2", """"do":"pause""""), this)
+        assertEquals(listOf("q2" to AskAnswer.NOT_NOW), server.answers)
+
+        job.cancel()
+        runCurrent()
+        assertEquals("t9", starting.starting?.wish?.itemId)
+
+        advanceTimeBy(16_100)
+        runCurrent()
+        assertNull(starting.starting)
     }
 }

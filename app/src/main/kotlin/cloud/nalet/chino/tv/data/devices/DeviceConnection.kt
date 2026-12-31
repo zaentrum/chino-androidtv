@@ -12,7 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.serialization.json.JsonObject
 import kotlin.coroutines.CoroutineContext
 
 /** Nothing for this long - the server says something every 20 s - and the
@@ -50,31 +50,6 @@ internal interface DeviceTransport {
     suspend fun answer(askId: String, answer: AskAnswer)
 }
 
-/** Does what another device asks, as the TV's own remote would. */
-fun interface AskedPlayer {
-    /** Called on the main thread. Null where the ask is [late] by the time it
-     *  would be done: then it is neither done nor answered. Whoever waits for
-     *  something before doing it asks [late] again after. */
-    suspend fun obey(ask: DeviceAsk, late: () -> Boolean): AskAnswer?
-}
-
-/** The players on the screen that do what is asked: the one that came last
- *  is the one asked. */
-class AskedPlayers {
-    private val players = CopyOnWriteArrayList<AskedPlayer>()
-
-    fun take(player: AskedPlayer) {
-        players.remove(player)
-        players.add(player)
-    }
-
-    fun leave(player: AskedPlayer) {
-        players.remove(player)
-    }
-
-    val current: AskedPlayer? get() = players.lastOrNull()
-}
-
 private class Waiting(val ask: DeviceAsk, val late: () -> Boolean)
 
 private enum class Ended { Replaced, Renewed, Lost }
@@ -98,6 +73,12 @@ internal class DeviceConnection(
     private val spread: () -> Double = Math::random,
     /** What it says of the person's other devices; told on [main]. */
     private val heard: DevicesHeard = DevicesHeard.NONE,
+    /** Whose connection it is: a start is for this account. */
+    private val account: String = "",
+    /** Where a start runs and is answered: it outlives the connection, which
+     *  is let go of where the app leaves the front. Null: in the connection's
+     *  own. */
+    private val outlives: CoroutineScope? = null,
 ) {
     /** Keeps [body]'s connection until it is cancelled; returns only where the
      *  server said another one took its place: then no other is opened. */
@@ -171,8 +152,9 @@ internal class DeviceConnection(
                         }
                         "device" -> decode(OtherDevice.serializer(), said.data)?.let { tell { device(it) } }
                         "gone" -> decode(DeviceGone.serializer(), said.data)?.let { tell { gone(it.ref) } }
-                        "ask" -> decode(DeviceAsk.serializer(), said.data)?.let { ask ->
-                            asks.trySend(Waiting(ask, lateness(ask.until, ahead)))
+                        "ask" -> decodeAsk(said.data)?.let { ask ->
+                            val ends = ask.until?.let { until -> ahead?.let { until - it } }
+                            asks.trySend(Waiting(ask.copy(endsAtMs = ends), lateness(ask.until, ahead)))
                         }
                     }
                     null -> Unit
@@ -193,32 +175,42 @@ internal class DeviceConnection(
 
     private suspend fun CoroutineScope.obey(waiting: Waiting) {
         if (waiting.late()) return
-        val answer = try {
-            withContext(main) {
-                val player = players.current
-                when {
-                    waiting.late() -> null
-                    player == null -> AskAnswer.NOT_NOW
-                    else -> player.obey(waiting.ask, waiting.late)
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AskAnswer.NOT_NOW
-        } ?: return
+        // A start takes its time, and a stop may end it meanwhile: the asks
+        // that come then don't wait in line behind either.
+        if (waiting.ask.what == "start" || withContext(main) { players.starting != null }) {
+            (outlives ?: this).launch { done(waiting)?.let { answer(waiting.ask, it) } }
+            return
+        }
+        val answer = done(waiting) ?: return
         // The next ask doesn't wait for the answer to be there.
-        launch {
-            withTimeoutOrNull(ANSWER_LIMIT_MS) {
-                try {
-                    transport.answer(waiting.ask.id, answer)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Whoever asked was told there was no answer.
-                }
+        launch { answer(waiting.ask, answer) }
+    }
+
+    /** Does what [waiting] asks: the answer, or null where it gets none. */
+    private suspend fun done(waiting: Waiting): AskAnswer? = try {
+        withContext(main) { players.obey(waiting.ask, account, waiting.late) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        AskAnswer.NOT_NOW
+    }
+
+    private suspend fun answer(ask: DeviceAsk, answer: AskAnswer) {
+        withTimeoutOrNull(ANSWER_LIMIT_MS) {
+            try {
+                transport.answer(ask.id, answer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Whoever asked was told there was no answer.
             }
         }
+    }
+
+    /** The ask [data] says, with whether it names a subtitle at all. */
+    private fun decodeAsk(data: String): DeviceAsk? = decode(DeviceAsk.serializer(), data)?.let { ask ->
+        val named = runCatching { RetrofitFactory.json.parseToJsonElement(data) as? JsonObject }.getOrNull()
+        ask.copy(subtitleSaid = named?.containsKey("subtitle") == true)
     }
 
     private suspend fun tell(what: DevicesHeard.() -> Unit) {

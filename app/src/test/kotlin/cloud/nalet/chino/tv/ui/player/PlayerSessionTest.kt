@@ -84,9 +84,19 @@ class PlayerSessionTest {
                 )
             }
             "postTelemetry" -> sent.add(args[0].toString()).let { }
+            "postProgress" -> {
+                savedPlaces += args[1] as cloud.nalet.chino.tv.data.api.ProgressBody
+                saveFails?.let { throw it }
+                Unit
+            }
             else -> throw IllegalStateException("not answered: $method")
         }
     }
+
+    /** The places saved, and what a save is refused with. */
+    private val savedPlaces = CopyOnWriteArrayList<cloud.nalet.chino.tv.data.api.ProgressBody>()
+
+    @Volatile private var saveFails: Exception? = null
 
     /** The telemetry sent, where a player has somewhere to send it. */
     private val sent = CopyOnWriteArrayList<String>()
@@ -171,6 +181,26 @@ class PlayerSessionTest {
         assertEquals("pass-1", play.masterPass)
         assertEquals("pass-1", play.streamToken)
         assertEquals("pass-1", playInfoPass)
+    }
+
+    @Test
+    fun `a saved place names its session, and one refused as moved ends the player without a word`() {
+        val vm = player()
+        ready(vm)
+        vm.reportProgress(100, 7_200)
+        waitFor("the save") { savedPlaces.size == 1 }
+        assertEquals("s1", savedPlaces.single().session)
+        assertFalse(vm.moved.value)
+
+        saveFails = cloud.nalet.chino.tv.data.play.refusal(410, """{"error":"session_ended","by":"self","moved":true}""")
+        vm.reportProgress(110, 7_200)
+        waitFor("moved") { vm.moved.value }
+        settle()
+        // Nothing of the title after that.
+        assertNull(vm.reportProgress(120, 7_200))
+        store.clear()
+        settle()
+        assertEquals("the server ends it, not this TV", emptyList<String>(), server.ends.toList())
     }
 
     @Test

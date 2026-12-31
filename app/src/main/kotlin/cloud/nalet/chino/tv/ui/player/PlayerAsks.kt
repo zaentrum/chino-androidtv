@@ -13,12 +13,68 @@ import cloud.nalet.chino.tv.data.devices.AskAnswer
 import cloud.nalet.chino.tv.data.devices.AskedPlayer
 import cloud.nalet.chino.tv.data.devices.AskedPlayers
 import cloud.nalet.chino.tv.data.devices.DeviceAsk
+import cloud.nalet.chino.tv.data.devices.SAVE_WAIT_MS
+import cloud.nalet.chino.tv.data.devices.Stands
+import cloud.nalet.chino.tv.data.devices.StartControls
+import cloud.nalet.chino.tv.data.devices.StartedPlayer
+import cloud.nalet.chino.tv.data.play.SessionState
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What a player that is up does of another device's asks, and where it
  *  stands: set for as long as there is one. */
 internal class UpPlayer {
     var obey: (suspend (DeviceAsk, () -> Boolean) -> AskAnswer?)? = null
     var positionSec: () -> Int? = { null }
+
+    /** Where it stands, in milliseconds, and whether it is paused. */
+    var standing: () -> Pair<Long, Boolean>? = { null }
+
+    var pause: () -> Unit = {}
+
+    /** Saves a place of the title's; null where none is saved. */
+    var save: (positionMs: Long) -> Job? = { null }
+
+    /** Its controls as a start works them. */
+    var start: StartControls? = null
+
+    /** It can play, where it stands. */
+    var loaded: () -> Boolean = { false }
+}
+
+/** The player of the screen, as a start works it. */
+internal fun startedPlayer(viewModel: PlayerViewModel, up: UpPlayer) = object : StartedPlayer {
+    override fun failure(): String? = viewModel.startFailure()
+
+    override fun controls() = up.start
+
+    override fun loaded() = up.loaded()
+
+    override fun audioTracks() = (viewModel.state.value as? PlayerUiState.Ready)?.playInfo?.audioTracks.orEmpty()
+
+    override suspend fun moreAudioTracks() = viewModel.surroundAudioTracks()
+
+    override suspend fun save(positionMs: Long) {
+        withTimeoutOrNull(SAVE_WAIT_MS) { up.save(positionMs)?.join() }
+    }
+}
+
+/** Why the title a start opened can't play; null while it may still. */
+private fun PlayerViewModel.startFailure(): String? {
+    val session = playSession
+    val state = state.value
+    return when (session?.state?.value) {
+        is SessionState.Busy -> "too_many_streams"
+        SessionState.Missing -> "title_not_found"
+        is SessionState.Stopped, SessionState.Moved -> "not_now"
+        else -> when {
+            session?.cannotTake == true -> "not_now"
+            state is PlayerUiState.NotAvailable -> "title_not_found"
+            state is PlayerUiState.Error -> if (state.cause == StopCause.Removed) "title_not_found" else "cannot_play"
+            state is PlayerUiState.StreamStopped -> "not_now"
+            else -> null
+        }
+    }
 }
 
 /**
@@ -39,18 +95,45 @@ internal fun TakesAsks(
     val close by rememberUpdatedState(onClose)
     val onTop by rememberUpdatedState(isOnTop)
     DisposableEffect(players, viewModel) {
-        val screen = AskedPlayer { ask, late ->
-            val does = up.obey
-            when {
-                !onTop() -> AskAnswer.NOT_NOW
-                ask.what == "stop" -> close?.let { leave ->
-                    val at = up.positionSec()
-                    leave()
-                    AskAnswer.done(positionSec = at)
-                } ?: AskAnswer.NOT_NOW
-                does != null -> does(ask, late)
-                else -> AskAnswer.refused(viewModel.whyNoPlayer())
+        val screen = object : AskedPlayer {
+            override suspend fun obey(ask: DeviceAsk, late: () -> Boolean): AskAnswer? {
+                val does = up.obey
+                return when {
+                    !onTop() -> AskAnswer.NOT_NOW
+                    ask.what == "stop" -> close?.let { leave ->
+                        val at = up.positionSec()
+                        leave()
+                        AskAnswer.done(positionSec = at)
+                    } ?: AskAnswer.NOT_NOW
+                    does != null -> does(ask, late)
+                    else -> AskAnswer.refused(viewModel.whyNoPlayer())
+                }
             }
+
+            override suspend fun account(): String? = viewModel.accountId()
+
+            override fun stands(): Stands? = up.standing()?.let { (positionMs, paused) ->
+                val (itemId, extraId) = viewModel.titleKey
+                Stands(itemId, extraId, positionMs, paused)
+            }
+
+            override fun ended() = viewModel.state.value is PlayerUiState.StreamStopped
+
+            override suspend fun save(stands: Stands) {
+                withTimeoutOrNull(SAVE_WAIT_MS) { up.save(stands.positionMs)?.join() }
+            }
+
+            override suspend fun giveUp(stands: Stands) {
+                up.pause()
+                save(stands)
+                viewModel.giveUp()
+            }
+
+            override fun leave() {
+                close?.invoke()
+            }
+
+            override fun vacate() = viewModel.leaveSession()
         }
         players.take(screen)
         onDispose { players.leave(screen) }

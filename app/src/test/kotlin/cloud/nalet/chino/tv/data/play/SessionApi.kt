@@ -16,6 +16,12 @@ internal class SessionApi(private val other: (method: String, args: Array<Any?>)
     val beats = CopyOnWriteArrayList<Pair<String, PlayBeat>>()
     val ends = CopyOnWriteArrayList<String>()
 
+    /** The takes: the session taken over and the one that takes it. */
+    val takes = CopyOnWriteArrayList<Pair<String, String>>()
+
+    /** What a take is answered with. */
+    @Volatile var onTake: () -> TookPlaySession = { TookPlaySession(600, "playing") }
+
     /** What the next openings and beats are refused with; answered where
      *  empty. */
     val openRefusals = CopyOnWriteArrayList<Exception>()
@@ -39,7 +45,11 @@ internal class SessionApi(private val other: (method: String, args: Array<Any?>)
                 opens += args[0] as OpenPlaySession
                 (openRefusals.removeFirstOrNull() ?: everyOpen?.invoke())?.let { throw it }
                 opened++
-                OpenedPlaySession(id = "s$opened", stream = "pass-$opened")
+                OpenedPlaySession(id = "s$opened", stream = "pass-$opened", from = (args[0] as OpenPlaySession).from)
+            }
+            "takePlaySession" -> {
+                takes += args[0] as String to (args[1] as TakePlaySession).session
+                onTake()
             }
             "beatPlaySession" -> {
                 beats += args[0] as String to args[1] as PlayBeat

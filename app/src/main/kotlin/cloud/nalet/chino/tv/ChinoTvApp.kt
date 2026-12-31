@@ -1,6 +1,11 @@
 package cloud.nalet.chino.tv
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import cloud.nalet.chino.tv.data.AppContainer
 import cloud.nalet.chino.tv.data.api.readableRetryAfter
 import cloud.nalet.chino.tv.feedback.bugFingerprint
@@ -33,6 +38,7 @@ class ChinoTvApp : Application(), ImageLoaderFactory {
         // round-trip through AndroidKeyStore and can stall multiple seconds
         // on AOSP x86 emulators, ANR'ing process startup.
         container = AppContainer(this)
+        followScreenSaver()
         // Persist-then-rethrow crash reporter, installed right after the
         // container exists so even a crash during the first composition is
         // captured. The handler touches only container.pendingReports (a
@@ -52,6 +58,18 @@ class ChinoTvApp : Application(), ImageLoaderFactory {
         // SimpleCache's first-open disk I/O itself and ANRs. See
         // AppContainer.warmZapCacheOffMainThread.
         container.warmZapCacheOffMainThread()
+    }
+
+    /** The TV's screen saver comes and goes (TvFront): no title is started
+     *  from another device under it. */
+    private fun followScreenSaver() {
+        val follow = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                container.front.dreaming = intent.action == Intent.ACTION_DREAMING_STARTED
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_DREAMING_STARTED).apply { addAction(Intent.ACTION_DREAMING_STOPPED) }
+        ContextCompat.registerReceiver(this, follow, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     /** Persist a crash as a pending bug report, then delegate to the previous

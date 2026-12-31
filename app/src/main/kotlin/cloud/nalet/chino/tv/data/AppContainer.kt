@@ -574,8 +574,40 @@ class AppContainer internal constructor(
         )
     }
 
-    /** The players on the screen that do what another device asks. */
-    val askedPlayers = cloud.nalet.chino.tv.data.devices.AskedPlayers()
+    /** Whether the TV's app can be seen and used just now. */
+    val front = cloud.nalet.chino.tv.data.devices.TvFront {
+        (appCtx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+    }
+
+    /** The players on the screen that do what another device asks, and the
+     *  starts of titles from them. */
+    val askedPlayers = cloud.nalet.chino.tv.data.devices.AskedPlayers(
+        now = android.os.SystemClock::elapsedRealtime,
+        mayStart = ::mayStart,
+        look = { wish -> whyNotToStart(wish) },
+    )
+
+    /** How the players opened for a start were opened. */
+    val startOpenings = cloud.nalet.chino.tv.ui.navigation.StartOpenings()
+
+    /** Whether a title may be started here now for [account]: the server does
+     *  that, the app is in front and asks nothing, and the account is the
+     *  one signed in. */
+    private fun mayStart(account: String): Boolean =
+        serverFeatures.deviceMovesNow() &&
+            front.canStart() &&
+            !cloud.nalet.chino.tv.data.devices.AskingDialogs.up &&
+            accountStore.snapshotBlocking().activeAccount?.id == account
+
+    /** Why the account can't have what is to be started; null where it can. */
+    private suspend fun whyNotToStart(wish: cloud.nalet.chino.tv.data.devices.StartWish): String? = try {
+        val item = chinoApi.getItem(wish.itemId)
+        if (wish.extraId == null || item.extras.any { it.id == wish.extraId }) null else "title_not_found"
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        if ((e as? retrofit2.HttpException)?.code() in listOf(400, 404)) "title_not_found" else "not_now"
+    }
 
     /** Whether the app is in front: its connection stands only then. A player
      *  left behind is paused, so nothing plays while it isn't. */
@@ -629,6 +661,7 @@ class AppContainer internal constructor(
             devices
             remoteDevices.inFront()
         } else {
+            askedPlayers.putAway()
             remoteDevices.putAway()
         }
     }
@@ -648,6 +681,8 @@ class AppContainer internal constructor(
             ),
             players = askedPlayers,
             heard = remoteDevices.heardFor(account),
+            account = account,
+            outlives = appScope,
             now = android.os.SystemClock::elapsedRealtime,
             main = kotlinx.coroutines.Dispatchers.Main.immediate,
             awaitNewBearer = {
@@ -665,7 +700,7 @@ class AppContainer internal constructor(
                 ),
                 client = "chino-androidtv ${BuildConfig.VERSION_NAME}",
                 shown = shown,
-                can = cloud.nalet.chino.tv.data.devices.DEVICE_CAN,
+                can = cloud.nalet.chino.tv.data.devices.deviceCan(moves = serverFeatures.deviceMovesNow()),
             ),
         )
     }

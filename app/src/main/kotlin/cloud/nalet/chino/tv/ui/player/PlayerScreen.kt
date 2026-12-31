@@ -17,6 +17,18 @@ import cloud.nalet.chino.tv.ui.theme.ChoiceRow
 import cloud.nalet.chino.tv.ui.theme.focusFirstOf
 import cloud.nalet.chino.tv.data.devices.AskAnswer
 import cloud.nalet.chino.tv.data.devices.DeviceAsk
+import cloud.nalet.chino.tv.data.devices.StartControls
+import cloud.nalet.chino.tv.data.devices.StartOrder
+import cloud.nalet.chino.tv.data.devices.carryOut
+import cloud.nalet.chino.tv.R
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
@@ -194,8 +206,32 @@ fun PlayerScreen(
         }
     }
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    // Opened for another device's start: the title is loaded and held under
+    // the loader until it may play.
+    val order = viewModel.order
+    var pending by remember(order) { mutableStateOf(order != null && order.over?.done != true) }
+    if (order != null) {
+        val started = remember(order) { startedPlayer(viewModel, up) }
+        LaunchedEffect(order) {
+            carryOut(order, started) { viewModel.playSession }
+            if (order.result().done) pending = false
+        }
+        // Gone before the start was done: somebody here left it.
+        DisposableEffect(order) { onDispose { order.left() } }
+    }
+    // Another device took the title over, as a beat, a place's save or a
+    // request for the stream was told: the player leaves without a word.
+    val moved by viewModel.moved.collectAsState()
+    LaunchedEffect(moved) {
+        if (moved) {
+            up.pause()
+            viewModel.giveUp()
+            onClose?.invoke() ?: dispatcher?.onBackPressed()
+        }
+    }
     // As many streams play as the account may: asked before anything plays.
-    elsewhere?.let { asking ->
+    // Not under a start: whoever asked for it is told.
+    elsewhere?.takeUnless { pending }?.let { asking ->
         PlayingElsewhereDialog(
             elsewhere = asking,
             onStop = viewModel::stopOther,
@@ -206,6 +242,8 @@ fun PlayerScreen(
         )
         return
     }
+    // Under a start nothing of the player is read out, or shown.
+    Box(modifier = if (pending) Modifier.clearAndSetSemantics {} else Modifier) {
     when (val s = state) {
         PlayerUiState.Preparing -> Centered("Preparing…")
         is PlayerUiState.StreamStopped -> StreamStoppedScreen(
@@ -244,6 +282,29 @@ fun PlayerScreen(
             }
         }
     }
+    }
+    if (pending && order != null) StartingHere(order)
+}
+
+/** Over a player that is being started: the loader alone. A key of the remote
+ *  ends the start (AskedPlayers.takesKey); a screen reader says "loading", and
+ *  its select ends it too. */
+@Composable
+private fun StartingHere(order: StartOrder) {
+    val loading = stringResource(R.string.remote_loading)
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black).semantics(mergeDescendants = true) {
+            contentDescription = loading
+            liveRegion = LiveRegionMode.Polite
+            onClick {
+                order.press()
+                true
+            }
+        },
+    ) {
+        BufferingIndicator()
+    }
+    BackHandler { order.press() }
 }
 
 /** The remote's Stop while no player is up: the title is prepared, has
@@ -854,6 +915,8 @@ private fun ExoPlayback(
     LaunchedEffect(player, ready.segments, settings, onPlayNext) {
         while (true) {
             delay(500)
+            // Held for a start, nothing is skipped, marked or counted down.
+            if (viewModel.held) continue
             // Watched-marking: fires regardless of whether the item has
             // segments. Two trigger conditions, whichever lands first per
             // session — entering a credits segment, or crossing the 95 %
@@ -1194,14 +1257,62 @@ private fun ExoPlayback(
         if (!player.playWhenReady) pausedByAsk++
         AskAnswer.done(stateOf(player), (player.currentPosition / 1000L).toInt())
     }
+    // What a start from another device works this player with: the tracks as
+    // they are on the screen now.
+    val knownTracks = tracks.isNotEmpty() || audioTracks.isNotEmpty()
+    val menuNow = subtitleMenu
+    val startControls = object : StartControls {
+        override fun positionMs() = player.currentPosition.coerceAtLeast(0L)
+        override fun durationMs() = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+        override fun play() = player.play()
+        override fun pause() = player.pause()
+        override fun seekTo(ms: Long) = player.seekTo(ms)
+        override fun tracksKnown() = knownTracks
+        override fun audio(track: String): Boolean {
+            val wanted = audioTracks.firstOrNull { audioName(player, it) == track } ?: return false
+            choices.picksAudio(wanted)
+            applyAudioSelection(player, wanted)
+            return true
+        }
+        override fun subtitles(track: String?): Boolean {
+            val entry = track?.let { wanted ->
+                menuNow.all.firstOrNull { entry ->
+                    tracks.firstOrNull { it.id == entry.id }?.let { subtitleName(player, it) } == wanted
+                } ?: return false
+            }
+            viewModel.subtitleSession.viewerPicks(entry?.id)
+            val audioLanguage = audioTracks.firstOrNull { it.selected }?.language
+            selectSubtitle(player, tracks, viewModel.subtitleSession.on(menuNow, audioLanguage))
+            return true
+        }
+        override fun asked(from: String) {
+            askedBy = from
+            noteInteraction()
+        }
+    }
+    SideEffect { up.start = startControls }
     DisposableEffect(player) {
         val does: suspend (DeviceAsk, () -> Boolean) -> AskAnswer? = { ask, late -> obey(ask, late) }
         up.obey = does
         up.positionSec = { (player.currentPosition / 1000L).toInt() }
+        up.standing = {
+            player.currentPosition.coerceAtLeast(0L) to (!player.playWhenReady || player.playbackState == Player.STATE_ENDED)
+        }
+        up.pause = { player.pause() }
+        up.save = { ms ->
+            val dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            viewModel.reportProgress((ms / 1000L).toInt(), (dur / 1000L).toInt())
+        }
+        up.loaded = { player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED }
         onDispose {
             if (up.obey === does) {
                 up.obey = null
                 up.positionSec = { null }
+                up.standing = { null }
+                up.pause = {}
+                up.save = { null }
+                up.start = null
+                up.loaded = { false }
             }
         }
     }

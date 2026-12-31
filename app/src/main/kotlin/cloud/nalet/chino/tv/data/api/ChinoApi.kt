@@ -6,6 +6,8 @@ import cloud.nalet.chino.tv.data.model.ItemsPage
 import cloud.nalet.chino.tv.data.play.OpenPlaySession
 import cloud.nalet.chino.tv.data.play.OpenedPlaySession
 import cloud.nalet.chino.tv.data.play.PlayBeat
+import cloud.nalet.chino.tv.data.play.TakePlaySession
+import cloud.nalet.chino.tv.data.play.TookPlaySession
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
@@ -564,6 +566,15 @@ interface ChinoApi {
         @Path("id") id: String,
         @Tag account: RequestAccount?,
     ): retrofit2.Response<Unit>
+
+    /** The session [body] names, opened to do so, takes [old] over. The server
+     *  asks the device that plays it first, so the answer may take seconds. */
+    @POST("v1/play/sessions/{id}/take")
+    suspend fun takePlaySession(
+        @Path("id") old: String,
+        @Body body: TakePlaySession,
+        @Tag account: RequestAccount?,
+    ): TookPlaySession
 }
 
 /**
@@ -722,6 +733,9 @@ data class ServerConfigResponse(val features: Features = Features()) {
         /** The account's devices know each other (section 14.7): the app
          *  keeps a connection, and its play sessions' beats say more. */
         val devices: Boolean = false,
+        /** A title is started on another of the account's devices, and moved
+         *  there (14.C24). */
+        @SerialName("device_moves") val deviceMoves: Boolean = false,
     )
 }
 
@@ -995,6 +1009,9 @@ data class ProgressBody(
      *  marked watched - chino-api marks a title saved there watched
      *  otherwise. Sent only when true (the app's JSON leaves defaults out). */
     val dismiss: Boolean = false,
+    /** The play session it was played in, where there was one: the server
+     *  writes no place of one another device took over (410, moved). */
+    val session: String? = null,
 )
 
 @Serializable

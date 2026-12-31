@@ -47,6 +47,8 @@ import cloud.nalet.chino.tv.data.api.StreamTokenResponse
 import cloud.nalet.chino.tv.data.api.SubtitlesResponse
 import cloud.nalet.chino.tv.data.auth.ActiveChoice
 import cloud.nalet.chino.tv.data.auth.StreamTokenManager
+import cloud.nalet.chino.tv.data.devices.StartOrder
+import cloud.nalet.chino.tv.data.devices.Stands
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.ItemsPage
 import cloud.nalet.chino.tv.data.play.PlaySessions
@@ -266,7 +268,11 @@ internal class PlayerOnScreen(private val compose: PlayerRule) {
         sessions: PlaySessions? = null,
         mode: PlayMode = PlayMode.Title(itemId),
         account: String = "viewer",
+        order: StartOrder? = null,
+        again: Stands? = null,
     ) = PlayerViewModel(
+        order = order,
+        again = again,
         sessions = sessions,
         api = api,
         streamTokens = tokens,

@@ -22,10 +22,13 @@ data class OpenPlaySession(
     val extraId: String? = null,
     val device: PlayDevice,
     val client: String,
+    /** The session of another device this one is opened to take over. */
+    val from: String? = null,
 )
 
 /** Its 201: [stream] is the session's pass, the `?stream=` of everything
- *  played in it. */
+ *  played in it. [from]: the session it waits to take over; null where there
+ *  is nothing to take. */
 @Serializable
 data class OpenedPlaySession(
     val id: String,
@@ -33,7 +36,18 @@ data class OpenedPlaySession(
     val expiresAt: String? = null,
     val beatSeconds: Int = 30,
     val maxHeight: Int? = null,
+    val from: String? = null,
 )
+
+/** POST /v1/play/sessions/{old}/take: [session] is the one that waits to take
+ *  the old one over. */
+@Serializable
+data class TakePlaySession(val session: String)
+
+/** Its 200: where the title goes on - null where nothing says - and whether
+ *  it stands there. */
+@Serializable
+data class TookPlaySession(val positionSec: Int? = null, val state: String? = null)
 
 /** POST /v1/play/sessions/{id}/beat. [state] is "playing", "paused" or - for
  *  a server with `features.devices`, which alone takes it and everything from
@@ -79,4 +93,6 @@ data class PlayAnswer(
     val by: String? = null,
     /** The admin's name, where the server says it. */
     val name: String? = null,
+    /** With `session_ended`: another device of the person's took it over. */
+    val moved: Boolean = false,
 )

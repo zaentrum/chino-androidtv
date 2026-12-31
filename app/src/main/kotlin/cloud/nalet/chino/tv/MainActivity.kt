@@ -45,6 +45,32 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    // What a start from another device needs to know of the app (TvFront).
+    override fun onResume() {
+        super.onResume()
+        front.resumed = true
+    }
+
+    override fun onPause() {
+        front.resumed = false
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        front.focused = hasFocus
+    }
+
+    private val front get() = (application as ChinoTvApp).container.front
+
+    // A title being started from another device takes the keys first.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        KeyEventBus.dispatch(event) || super.dispatchKeyEvent(event)
+        takenByAStart(event) || KeyEventBus.dispatch(event) || super.dispatchKeyEvent(event)
+
+    private fun takenByAStart(event: KeyEvent): Boolean =
+        (application as ChinoTvApp).container.askedPlayers.takesKey(
+            event.keyCode,
+            down = event.action == KeyEvent.ACTION_DOWN,
+            repeat = event.repeatCount,
+        )
 }

@@ -62,9 +62,15 @@ class PlaySessions(
      *  title's player takes it. */
     private var handed: PlaySession? = null
 
-    /** [hidden]: the player asking is not shown; it opens as it is. */
-    fun play(itemId: String, extraId: String?, hidden: Boolean = false, account: suspend () -> RequestAccount?): PlaySession =
-        session("play", itemId, extraId, account, hidden)
+    /** [hidden]: the player asking is not shown; it opens as it is. [from]:
+     *  the session of another device it is to take over. */
+    fun play(
+        itemId: String,
+        extraId: String?,
+        hidden: Boolean = false,
+        from: String? = null,
+        account: suspend () -> RequestAccount?,
+    ): PlaySession = session("play", itemId, extraId, account, hidden, from)
 
     fun zap(itemId: String, hidden: Boolean = false, account: suspend () -> RequestAccount?): PlaySession =
         session("zap", itemId, null, account, hidden)
@@ -88,6 +94,7 @@ class PlaySessions(
         extraId: String?,
         account: suspend () -> RequestAccount?,
         hidden: Boolean,
+        from: String? = null,
     ) = PlaySession(
         port = AccountSessions(api, account),
         kind = kind,
@@ -104,6 +111,7 @@ class PlaySessions(
         // Zap is not among what the other devices show or steer (14.7): it
         // says what it always did.
         tellsMore = if (kind == "play") devices else { { false } },
+        from = from,
     )
 
     private fun keeps(yes: Boolean) {
@@ -127,6 +135,9 @@ private class AccountSessions(
     override suspend fun beat(id: String, body: PlayBeat) = api.beatPlaySession(id, body, account()).orThrow()
 
     override suspend fun end(id: String) = api.endPlaySession(id, account()).orThrow()
+
+    override suspend fun take(old: String, session: String): TookPlaySession =
+        api.takePlaySession(old, TakePlaySession(session), account())
 
     private fun Response<Unit>.orThrow() {
         if (!isSuccessful) throw HttpException(this)

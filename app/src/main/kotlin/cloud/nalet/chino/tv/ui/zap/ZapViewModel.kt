@@ -247,7 +247,8 @@ class ZapViewModel(
                 }
             }
             is SessionState.Open, SessionState.None, SessionState.Closed -> _playingElsewhere.value = null
-            SessionState.Opening, SessionState.Parked -> Unit
+            // Zap's are never moved.
+            SessionState.Opening, SessionState.Parked, SessionState.Moved -> Unit
         }
     }
 

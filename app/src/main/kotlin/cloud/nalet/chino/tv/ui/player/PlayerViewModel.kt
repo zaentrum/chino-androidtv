@@ -11,6 +11,10 @@ import cloud.nalet.chino.tv.data.PlayCaps
 import cloud.nalet.chino.tv.data.ProgressSaves
 import cloud.nalet.chino.tv.data.SettingsStore
 import cloud.nalet.chino.tv.data.capsMaxHeight
+import cloud.nalet.chino.tv.data.capsQueryWithEac3
+import cloud.nalet.chino.tv.data.devices.StartOrder
+import cloud.nalet.chino.tv.data.devices.Stands
+import cloud.nalet.chino.tv.data.play.playAnswerOf
 import cloud.nalet.chino.tv.data.api.ChinoApi
 import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.api.PlayInfo
@@ -207,9 +211,33 @@ class PlayerViewModel(
     /** The app's play sessions: a title and an extra play in one (the
      *  specification's "A play session"). None in a test that brings none. */
     private val sessions: PlaySessions? = null,
+    /** The start of another device this screen was opened for: until it lets
+     *  the title play, nothing here does, and no place is saved. */
+    internal val order: StartOrder? = null,
+    /** The player this one is again, where a start that came to nothing took
+     *  its place: it stands where that one stood. */
+    again: Stands? = null,
 ) : ViewModel() {
 
     private val itemId: String = mode.itemId
+
+    /** It waits for the start it was opened for to let the title play. */
+    internal val held: Boolean get() = order?.let { !it.going } == true
+
+    /** Another device has the title now: nothing is said or saved of it. */
+    @Volatile
+    private var givenUp = false
+
+    private val _moved = MutableStateFlow(false)
+
+    /** Another device took the title over: the screen leaves without a word. */
+    val moved: StateFlow<Boolean> = _moved.asStateFlow()
+
+    /** The session this screen plays in, for the start to take over with. */
+    internal val playSession: PlaySession? get() = play
+
+    /** The title's place as this screen stands in it: the player's. */
+    internal val titleKey: Pair<String, String?> get() = itemId to (mode as? PlayMode.Extra)?.extraId
 
     /** The account the title plays for, read once as the player opens: its
      *  progress and its watched mark go out under it, with its bearer, also
@@ -387,7 +415,11 @@ class PlayerViewModel(
 
     init {
         viewModelScope.launch { _reportsTaken.value = runCatching { takesReports() }.getOrDefault(false) }
-        prepare(quality = null)
+        prepare(
+            quality = null,
+            atSec = again?.let { (it.positionMs / 1000).toInt() } ?: order?.wish?.positionSec,
+            paused = held || again?.paused == true,
+        )
     }
 
     /**
@@ -420,7 +452,7 @@ class PlayerViewModel(
                             onSession(settled)
                             return@launch
                         }
-                        SessionState.Closed -> return@launch
+                        SessionState.Closed, SessionState.Moved -> return@launch
                         else -> Unit
                     }
                 }
@@ -1007,14 +1039,35 @@ class PlayerViewModel(
      *  Nothing where the mode keeps no progress. The save, counted until it
      *  is answered ([ProgressSaves]); null where none was sent. */
     fun reportProgress(positionSec: Int, durationSec: Int): kotlinx.coroutines.Job? {
-        if (!requests.progress || positionSec <= 0) return null
+        if (!requests.progress || positionSec <= 0 || held || givenUp) return null
+        // Named as the save leaves, not once it goes out: the session may have
+        // ended by then.
+        val session = play
+        val body = ProgressBody(positionSec = positionSec, durationSec = durationSec, session = session?.lastId)
         return progressSaves.send(appScope) {
             runCatching {
                 val account = playsForAccount.account() ?: return@runCatching
-                api.postProgress(itemId, ProgressBody(positionSec = positionSec, durationSec = durationSec), account)
+                api.postProgress(itemId, body, account)
+            }.onFailure { e ->
+                // Refused: another device has taken the title over.
+                if (e is retrofit2.HttpException && e.code() == 410 && playAnswerOf(e)?.moved == true) session?.movedAway()
             }
         }
     }
+
+    /** Another device takes the title over: its session is let go of, not
+     *  ended, and nothing is said or saved of the title after this. */
+    fun giveUp() {
+        givenUp = true
+        play?.drop()
+    }
+
+    /** The account's audio tracks of the title, with those a TV whose output
+     *  takes 5.1 is told of: what a start's track is looked up in. */
+    suspend fun surroundAudioTracks(): List<InfoAudio> = runCatching {
+        val caps = withContext(Dispatchers.IO) { capsQueryWithEac3(playCaps().query) }
+        api.playInfo(itemId, caps = caps.ifEmpty { null }, quality = "high").audioTracks
+    }.getOrDefault(emptyList())
 
     /** Held while a player of this screen is up, closed with its last save:
      *  a page that resumes as the player goes reads the position after it. */
@@ -1029,7 +1082,7 @@ class PlayerViewModel(
      *  PlayerScreen guards against the two paths firing twice in the
      *  same session. Nothing where the mode marks nothing watched. */
     fun reportWatched() {
-        if (!requests.watched) return
+        if (!requests.watched || held || givenUp) return
         // Counted as the saves are: a page resuming reads after it.
         progressSaves.send(appScope) {
             runCatching {
@@ -1156,10 +1209,16 @@ class PlayerViewModel(
         play?.takeIf { it.state.value != SessionState.Closed }?.let { return it }
         val extraId = (mode as? PlayMode.Extra)?.extraId
         val handed = sessions.takeHanded()
-        val taken = handed?.takeIf { it.state.value is SessionState.Open || it.state.value == SessionState.Parked }
+        // One started for another device opens its own: it names what it takes
+        // over.
+        val taken = handed?.takeIf {
+            order == null && (it.state.value is SessionState.Open || it.state.value == SessionState.Parked)
+        }
         if (taken == null) handed?.close()
         val session = taken?.also { it.show(itemId, extraId, atOnce = true) }
-            ?: sessions.play(itemId, extraId, hidden = away) { playsForAccount.account() }
+            ?: sessions.play(itemId, extraId, hidden = away, from = order?.takeIf { it.over == null }?.wish?.session) {
+                playsForAccount.account()
+            }
         play = session
         playWatch?.cancel()
         playWatch = viewModelScope.launch { session.state.collect(::onSession) }
@@ -1193,6 +1252,11 @@ class PlayerViewModel(
             }
             is SessionState.Open, SessionState.Closed -> _playingElsewhere.value = null
             SessionState.Opening, SessionState.Parked -> Unit
+            SessionState.Moved -> {
+                _playingElsewhere.value = null
+                givenUp = true
+                _moved.value = true
+            }
         }
     }
 
@@ -1380,9 +1444,11 @@ class PlayerViewModel(
     }
 
     companion object {
-        fun factory(container: AppContainer, mode: PlayMode) = viewModelFactory {
+        fun factory(container: AppContainer, mode: PlayMode, order: StartOrder? = null, again: Stands? = null) = viewModelFactory {
             initializer {
                 PlayerViewModel(
+                    order = order,
+                    again = again,
                     api = container.chinoApi,
                     streamTokens = container.streamTokenManager,
                     settingsStore = container.settings,

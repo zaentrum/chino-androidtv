@@ -267,6 +267,11 @@ class ServerFeatures(
      *  kept of it on this device. */
     val devicesNow: StateFlow<Boolean> = _devicesNow.asStateFlow()
 
+    /** Whether a title is started on a device, and moved there
+     *  (features.device_moves), as far as is known: as the answer [devices]
+     *  holds says it. */
+    fun deviceMovesNow(): Boolean = features?.let { it.devices && it.deviceMoves } == true
+
     /** Whether the account's devices know each other (features.devices,
      *  section 14.7), held and asked again as [mostWatched] is; null where
      *  the server couldn't be asked at all. */

@@ -1,11 +1,43 @@
 package cloud.nalet.chino.tv.ui.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import cloud.nalet.chino.tv.ui.player.PlayMode
 import cloud.nalet.chino.tv.ui.player.PlayerScreen
 import cloud.nalet.chino.tv.ui.player.PlayerViewModel
+
+/**
+ * The player of [entry] for what [mode] names, opened as it was: for a start
+ * from another device, again after one, or as any other. One whose start is
+ * gone leaves at once.
+ */
+@Composable
+internal fun OpenedPlayerRoute(
+    navController: NavController,
+    entry: NavBackStackEntry,
+    openings: StartOpenings,
+    model: @Composable (PlayerOpening?) -> PlayerViewModel,
+) {
+    val opening = remember(entry.id) { openings.of(entry) }
+    if (opening != null && remember(entry.id) { opening.dead }) {
+        LaunchedEffect(entry.id) {
+            if (navController.currentBackStackEntry?.id == entry.id) navController.popBackStack()
+        }
+        return
+    }
+    val vm = model(opening)
+    // Once done it is a title's player as any: the system may restore it.
+    if (opening != null) {
+        LaunchedEffect(entry.id) {
+            opening.order?.result()?.let { if (!it.done) return@LaunchedEffect }
+            openings.settled(entry)
+        }
+    }
+    PlayerRoute(navController, entry, vm)
+}
 
 /**
  * The full-screen player of [entry], a title's or a trailer's, and where it

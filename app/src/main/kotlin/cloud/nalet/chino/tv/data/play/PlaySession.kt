@@ -52,6 +52,9 @@ internal const val PLAY_REOPEN_MAX_MS = 60_000L
 /** The longest wait a Retry-After is followed for. */
 private const val RETRY_AFTER_MAX_SEC = 10
 
+/** How long a take is waited for: the server is done with it by then. */
+internal const val TAKE_LIMIT_MS = 10_000L
+
 /** How often the beat looks at the clock: one due while the TV slept goes
  *  within this of its waking. */
 private const val TICK_MS = 1_000L
@@ -114,6 +117,24 @@ sealed interface SessionState {
     data object Parked : SessionState
 
     data object Closed : SessionState
+
+    /** Another device of the person's took it over: the player leaves without
+     *  a word, and nothing is opened anew. */
+    data object Moved : SessionState
+}
+
+/** What came of one take. */
+internal sealed interface TakeAnswer {
+    /** Taken over: where the other device stood, and whether it stood. */
+    data class Taken(val positionSec: Int?, val paused: Boolean) : TakeAnswer
+
+    data object NoAnswer : TakeAnswer
+
+    /** A server error, or the waiting session ran out: once more with
+     *  another. */
+    data object Again : TakeAnswer
+
+    data object Refused : TakeAnswer
 }
 
 /** The requests of one account's sessions. A refusal throws
@@ -122,6 +143,9 @@ interface PlaySessionPort {
     suspend fun open(body: OpenPlaySession): OpenedPlaySession
     suspend fun beat(id: String, body: PlayBeat)
     suspend fun end(id: String)
+
+    /** [session], opened to do so, takes [old] over. */
+    suspend fun take(old: String, session: String): TookPlaySession = error("nothing is taken over")
 }
 
 /** The openings of this process, counted per device, so that a session the
@@ -162,11 +186,32 @@ class PlaySession internal constructor(
      *  what the person's other devices show, at each change. An older server
      *  refuses some of it. */
     private val tellsMore: () -> Boolean = { false },
+    /** The session of another device this one is opened to take over
+     *  ([take]). Until then it says nothing and is not opened anew by itself,
+     *  and the limit is not asked about. */
+    from: String? = null,
 ) {
     private data class Title(val itemId: String, val extraId: String?)
 
     private val _state = MutableStateFlow<SessionState>(SessionState.Opening)
     val state: StateFlow<SessionState> = _state.asStateFlow()
+
+    @Volatile
+    private var from: String? = from
+
+    /** It waits to take another device's over: there is one to take. */
+    @Volatile
+    var waits = false
+        private set
+
+    /** It was to take one over, and could not be opened for it. */
+    internal val cannotTake: Boolean get() = from != null && _state.value == SessionState.None
+
+    /** The id of the last session that was open: a place's save names it, so
+     *  the server refuses one of a title that was taken over. */
+    @Volatile
+    var lastId: String? = null
+        private set
 
     /** One opening at a time. */
     private val openLock = Mutex()
@@ -235,8 +280,9 @@ class PlaySession internal constructor(
         while (true) {
             val held = _state.first { it is SessionState.Open || (it == SessionState.None && lost) }
             val open = held is SessionState.Open
-            // A session is asked for again only for a player that plays.
-            val resting = !open && (parked || reported.paused)
+            // A session is asked for again only for a player that plays. One
+            // that waits to take another's over says nothing.
+            val resting = if (open) waits else parked || reported.paused
             // A change is said at once, but not while beats go unanswered.
             val wait = if (changed && unanswered == 0) minOf(PLAY_CHANGE_MS, waitMs) else waitMs
             val due = (if (open) sentAt + wait else reopenAt) - now()
@@ -293,9 +339,71 @@ class PlaySession internal constructor(
         if (held is SessionState.Stopped || held == SessionState.Missing) return
         // At the limit too: a stop under way must open nothing.
         parked = true
+        // One that waits is what a take under way names: it goes once that is
+        // answered, or as the player closes.
+        if (waits) return
         if (held is SessionState.Open && _state.compareAndSet(held, SessionState.Parked)) {
             scope.launch { end(held.id) }
         }
+    }
+
+    /** Another device took it over, as the server said by another way than a
+     *  beat. */
+    fun movedAway() {
+        _state.update { if (it == SessionState.Closed) it else SessionState.Moved }
+    }
+
+    /** Let go of without ending it: another device takes it over, and the
+     *  server ends it. */
+    fun drop() {
+        closed = true
+        _state.value = SessionState.Closed
+        scope.launch { openLock.withLock { beating.cancel() } }
+    }
+
+    /** Takes the other device's session over, once. Run in the session's own
+     *  scope: a player that goes meanwhile cuts it off no more than a beat. */
+    internal suspend fun take(): TakeAnswer = scope.async {
+        openLock.withLock {
+            val old = from
+            val open = _state.value as? SessionState.Open
+            if (closed || !waits || old == null || open == null) return@withLock TakeAnswer.Refused
+            val answer = withTimeoutOrNull(TAKE_LIMIT_MS) { runCatching { port.take(old, open.id) } }
+                ?: return@withLock TakeAnswer.NoAnswer
+            answer.fold(
+                { TakeAnswer.Taken(it.positionSec, it.state == "paused") },
+                { e ->
+                    if (e is CancellationException) throw e
+                    val status = (e as? HttpException)?.code()
+                    when {
+                        status == null -> TakeAnswer.NoAnswer
+                        status == 410 ->
+                            if (playAnswerOf(e as HttpException)?.by == "timeout") TakeAnswer.Again else TakeAnswer.Refused
+                        // 503 is the server saying not now: the other device
+                        // was not asked.
+                        status >= 500 && status != 503 -> TakeAnswer.Again
+                        else -> TakeAnswer.Refused
+                    }
+                },
+            )
+        }
+    }.await()
+
+    /** Another session to take the same one over with; false where none was
+     *  opened. */
+    internal suspend fun openAgain(): Boolean {
+        scope.async { openLock.withLock { if (from != null) openNow() } }.await()
+        return _state.value is SessionState.Open
+    }
+
+    /** It has taken over, or there was nothing to take: an ordinary session
+     *  from here on, and it says at once what plays. */
+    fun tookOver() {
+        if (from == null) return
+        from = null
+        waits = false
+        // Left meanwhile, as a take was out: it goes now.
+        if (parked) park() else scope.launch { beat() }
     }
 
     /** A parked player plays: opens a session again; one that was lost is
@@ -372,7 +480,7 @@ class PlaySession internal constructor(
         if (outcome == null) {
             // Too slow to wait for: ended once it is there.
             scope.launch { attempt.await().onSuccess { late -> end(late.id) } }
-            lose()
+            if (from != null) cannotOpenToTake(gone = false) else lose()
             return
         }
         val opened = outcome.getOrElse { e ->
@@ -394,6 +502,8 @@ class PlaySession internal constructor(
         told = wanted
         val open = SessionState.Open(opened.id, opened.stream, now())
         began = true
+        waits = from != null && opened.from != null
+        lastId = opened.id
         _state.update { if (closed) SessionState.Closed else open }
         // Left between the check and here.
         if (closed) end(opened.id) else if (parked) park()
@@ -405,7 +515,7 @@ class PlaySession internal constructor(
         val screen = device()
         deviceId = screen.id
         opening = openings.next(screen.id)
-        val body = OpenPlaySession(kind, wanted.itemId, wanted.extraId, screen, client)
+        val body = OpenPlaySession(kind, wanted.itemId, wanted.extraId, screen, client, from)
         return try {
             port.open(body)
         } catch (e: HttpException) {
@@ -423,6 +533,9 @@ class PlaySession internal constructor(
         val status = (e as? HttpException)?.code()
         val answer = (e as? HttpException)?.let(::playAnswerOf)
         when {
+            // Whoever wanted it moved is told, and the title plays on there:
+            // neither the limit nor another try is this player's.
+            from != null -> cannotOpenToTake(gone = status == 404 && answer?.error == "title_not_found")
             status == 409 && answer?.error == "too_many_streams" -> {
                 serverKeeps(true)
                 if (began) {
@@ -458,6 +571,12 @@ class PlaySession internal constructor(
         }
     }
 
+    private fun cannotOpenToTake(gone: Boolean) {
+        waits = false
+        lost = false
+        settle(if (gone) SessionState.Missing else SessionState.None)
+    }
+
     /** Plays without a session for now, and asks again after a pause that
      *  grows. */
     private fun lose() {
@@ -473,7 +592,8 @@ class PlaySession internal constructor(
         val settled = _state.updateAndGet {
             when {
                 closed -> SessionState.Closed
-                it is SessionState.Stopped -> it
+                it is SessionState.Stopped || it == SessionState.Moved -> it
+                state == SessionState.Moved -> state
                 parked && state !is SessionState.Stopped && state != SessionState.Missing -> SessionState.Parked
                 else -> state
             }
@@ -484,6 +604,7 @@ class PlaySession internal constructor(
     private suspend fun beat() {
         beatLock.withLock {
             val open = _state.value as? SessionState.Open ?: return
+            if (waits) return
             val playing = title
             // Before the report is read: a change after that is said again.
             changed = false
@@ -503,8 +624,9 @@ class PlaySession internal constructor(
             val answer = if (status == 410) playAnswerOf(failure as HttpException) else null
             // Left, parked or opened anew while it was on its way.
             if (_state.value != open) {
-                // An admin's stop holds all the same.
+                // An admin's stop holds all the same, and a move.
                 if (answer?.by == "admin") _state.compareAndSet(SessionState.Parked, stoppedByAdmin(answer))
+                if (answer?.moved == true) _state.compareAndSet(SessionState.Parked, SessionState.Moved)
                 return
             }
             when {
@@ -568,6 +690,7 @@ class PlaySession internal constructor(
 
     /** Under [openLock]: [open] has ended, and [answer] says who ended it. */
     private suspend fun ended(open: SessionState.Open, answer: PlayAnswer?, paused: Boolean) {
+        if (answer?.moved == true) return settle(SessionState.Moved)
         when (answer?.by) {
             "admin" -> settle(stoppedByAdmin(answer))
             // Replaced by this app's own next one: nothing to say.
