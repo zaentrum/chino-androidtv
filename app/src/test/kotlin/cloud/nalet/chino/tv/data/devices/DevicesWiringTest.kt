@@ -46,11 +46,14 @@ class DevicesWiringTest {
     /** What the connection asks of the TV. */
     @Volatile private var asks = """"do":"pause""""
 
+    /** When it was asked, by the server's clock. */
+    @Volatile private var askMadeAt = SERVER_TIME
+
     private val server = HeaderServer { seen ->
         when {
             seen.path == "/api/config" -> Reply(200, """{"features":{"devices":true,"device_moves":$moves}}""")
             // A stream that says its piece and ends: the app comes again.
-            seen.path == "/api/v1/me/devices/connect" -> Reply(200, hello() + ask("q1", asks))
+            seen.path == "/api/v1/me/devices/connect" -> Reply(200, hello() + ask("q1", asks, askMadeAt))
             seen.path.startsWith("/api/v1/me/devices/asks/") -> Reply(204, "")
             seen.path == "/api/v1/play/sessions" -> Reply(201, """{"id":"s1","stream":"pass-1","beatSeconds":30}""")
             seen.path == "/api/v1/play/sessions/s1/beat" -> Reply(204, "")
@@ -101,6 +104,8 @@ class DevicesWiringTest {
     private fun answerToAStart(looked: Boolean): String {
         moves = true
         asks = """"do":"start","itemId":"t1""""
+        // A start holds 20 seconds, not the 3 of a press.
+        askMadeAt = SERVER_TIME + 17_000
         val container = AppContainer(ctx, accounts)
         container.front.resumed = looked
         container.front.focused = looked
