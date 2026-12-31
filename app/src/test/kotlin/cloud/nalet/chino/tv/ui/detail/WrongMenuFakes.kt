@@ -42,6 +42,16 @@ internal class WrongServer {
     /** features.wrongTitle. */
     var offered = true
 
+    /** How often /api/config was asked; where [configWaits] is set it isn't
+     *  answered before that is done, and while [configFails] not at all. */
+    var configAsks = 0
+    var configWaits: CompletableDeferred<Unit>? = null
+    var configFails = false
+
+    /** Each read of a title, by id; while [showFails] the show's fails. */
+    val itemReads = mutableListOf<String>()
+    var showFails = false
+
     /** Who is signed in, and how often that changed. */
     var active = "ada"
     var changes = 0L
@@ -77,10 +87,22 @@ internal class WrongServer {
         genres = listOf("Drama"), overview = "An orchard keeper counts the trees each spring.",
     )
 
-    val series = Item(
+    var series = Item(
         id = "s1", title = "Paper Station", kind = "series", genres = listOf("Drama"),
         overview = "A signal box at the end of a line.",
     )
+
+    /** A read of [id]: the movie, the show, or one of its episodes. */
+    private fun title(id: String): Item {
+        itemReads += id
+        if (id == series.id && showFails) throw java.io.IOException("the show isn't read")
+        val item = when (id) {
+            movie.id -> movie
+            series.id -> series
+            else -> Item(id = id, title = "Part ${id.drop(1)}", kind = "episode", parentId = series.id)
+        }
+        return item.copy(wrong = word(id))
+    }
 
     /** Six episodes, the third and fourth in one file. */
     private fun episodes(): List<Episode> = (1..6).map { n ->
@@ -96,12 +118,8 @@ internal class WrongServer {
 
     private val reads = java.lang.reflect.Proxy.newProxyInstance(
         ChinoApi::class.java.classLoader, arrayOf(ChinoApi::class.java),
-    ) { _, method, args ->
+    ) { _, method, _ ->
         when (method.name) {
-            "getItem" -> {
-                val item = if (args!![0] == movie.id) movie else series
-                item.copy(wrong = word(item.id))
-            }
             "getProgress" -> ProgressResponse(positionSec = 0)
             "similar" -> ItemsPage()
             "seriesEpisodes" -> SeriesEpisodes(listOf(Season(1, episodes())))
@@ -116,9 +134,14 @@ internal class WrongServer {
     } as ChinoApi
 
     val api: ChinoApi = object : ChinoApi by reads {
-        override suspend fun serverConfig() = ServerConfigResponse(
-            ServerConfigResponse.Features(wrongTitleSaid = JsonPrimitive(offered)),
-        )
+        override suspend fun getItem(id: String) = title(id)
+
+        override suspend fun serverConfig(): ServerConfigResponse {
+            configAsks++
+            configWaits?.await()
+            if (configFails) throw java.io.IOException("no answer")
+            return ServerConfigResponse(ServerConfigResponse.Features(wrongTitleSaid = JsonPrimitive(offered)))
+        }
 
         override suspend fun reportWrong(id: String, account: RequestAccount) =
             press("PUT", id, account, WrongState.Reported)

@@ -169,9 +169,12 @@ class AppContainer internal constructor(
 
     val chinoApi: ChinoApi by lazy { retrofit.create(ChinoApi::class.java) }
 
+    private val wrongTitlesLazy = lazy { WrongTitles(chinoApi, appScope) }
+
     /** What each account said of a title being the wrong one (6.C31), for
-     *  as long as the app runs; a press outlives the screen it was made on. */
-    val wrongTitles: WrongTitles by lazy { WrongTitles(chinoApi, appScope) }
+     *  as long as the app runs and the account is on this TV; a press
+     *  outlives the screen it was made on. */
+    val wrongTitles: WrongTitles by wrongTitlesLazy
 
     /**
      * One stream token, the active account's, for every poster/backdrop/play URL.
@@ -222,6 +225,8 @@ class AppContainer internal constructor(
         if (playbackSettingsLazy.isInitialized()) playbackSettings.forget(accountId, deleted)
         if (accountSettingsLazy.isInitialized()) accountSettings.forget(accountId)
         else lastKnownChoices.forget(accountId)
+        // What it said of titles being the wrong ones.
+        if (wrongTitlesLazy.isInitialized()) wrongTitles.forget(accountId)
         // The reports kept for it.
         appScope.launch { runCatching { pendingReports.forget(accountId) } }
         // Its list of what the addons add, held and kept; where nothing

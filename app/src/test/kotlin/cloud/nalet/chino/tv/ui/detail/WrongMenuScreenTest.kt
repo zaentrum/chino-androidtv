@@ -37,6 +37,7 @@ import cloud.nalet.chino.tv.data.model.WrongState
 import cloud.nalet.chino.tv.ui.library.hungUnder
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
 import cloud.nalet.chino.tv.ui.theme.ShellScreen
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -170,15 +171,43 @@ class WrongMenuScreenTest {
         compose.onNode(hasContentDescription("like") and hasClickAction()).assertIsFocused()
     }
 
+    /** A movie and a show open with nothing focused, and the remote's first
+     *  press puts it on play; an episode's page lands on the episode's row. */
     @Test
     fun `the page opens with the focus where it opens without the button`() {
-        server.offered = false
+        for ((id, opens, first) in listOf(
+            Triple("m1", "", "play"),
+            Triple("s1", "", "play S01E01"),
+            Triple("e2", "Part 2", "Part 3"),
+        )) {
+            for (offered in listOf(false, true)) {
+                server.offered = offered
+                show(id)
+                val say = "$id, ${if (offered) "with" else "without"} the button"
+                assertEquals(say, offered, compose.onAllNodes(anyButton).fetchSemanticsNodes().isNotEmpty())
+                val at = described(focused()).joinToString()
+                if (opens.isEmpty()) assertEquals(say, "", at) else assertTrue("$say: $at", opens in at)
+                press(Key.DirectionDown)
+                val then = described(focused()).joinToString()
+                assertTrue("$say, after the first press: $then", first in then)
+            }
+        }
+    }
+
+    @Test
+    fun `the page does not wait for the server's word, and the button that comes late moves no focus`() {
+        val answered = CompletableDeferred<Unit>()
+        server.configWaits = answered
         show("m1")
-        val without = described(focused())
-        server.offered = true
-        show("m1")
-        compose.onAllNodes(anyButton).assertCountEquals(1)
-        assertEquals(without, described(focused()))
+        compose.onAllNodes(anyButton).assertCountEquals(0)
+        focus(hasContentDescription("like"))
+
+        answered.complete(Unit)
+        settle()
+        button("Quiet Orchard").assertExists()
+        compose.onNode(hasContentDescription("like") and hasClickAction()).assertIsFocused()
+        press(Key.DirectionRight)
+        button("Quiet Orchard").assertIsFocused()
     }
 
     @Test
@@ -397,18 +426,74 @@ class WrongMenuScreenTest {
         item("wrong movie · checked").assertIsFocused()
     }
 
-    @Test
-    fun `a server that offers it since is asked again as the page is next shown`() {
-        server.offered = false
-        show("m1")
-        compose.onAllNodes(anyButton).assertCountEquals(0)
-        server.offered = true
+    /** The page shown again: the first resume is the one it opened with. */
+    private fun comeBack() {
         compose.runOnUiThread {
             vm!!.onScreenResumed()
             vm!!.onScreenResumed()
         }
         settle()
-        button("Quiet Orchard").assertExists()
+    }
+
+    @Test
+    fun `a no holds for the session, an ask that failed is made again`() {
+        server.configFails = true
+        show("s1")
+        compose.onAllNodes(anyButton).assertCountEquals(0)
+
+        server.configFails = false
+        server.offered = false
+        comeBack()
+        assertEquals("asked again after a failure", 2, server.configAsks)
+
+        server.offered = true
+        comeBack()
+        assertEquals("a no is not asked again", 2, server.configAsks)
+        compose.onAllNodes(anyButton).assertCountEquals(0)
+        assertEquals("without the menu the show is not read again", 1, server.itemReads.count { it == "s1" })
+    }
+
+    @Test
+    fun `back on a show the page reads its word again, and nothing else of it`() {
+        server.said["ada/s1"] = WrongState.Reported
+        show("s1")
+        server.said["ada/s1"] = WrongState.Corrected
+        server.series = server.series.copy(title = "Paper Junction")
+        comeBack()
+        assertEquals("Paper Station", (vm!!.state.value as DetailUiState.Ready).item.title)
+        open("Paper Station")
+        item("wrong show · corrected").assertIsFocused()
+        // Not the stale word's take back: a press reports anew.
+        ok()
+        assertEquals(listOf("PUT s1 ada"), server.presses)
+    }
+
+    @Test
+    fun `back on a show the page reads its episodes' words again`() {
+        show("s1")
+        server.said["ada/e1"] = WrongState.Checked
+        comeBack()
+        open("S01E01")
+        item("wrong episode · checked").assertIsFocused()
+    }
+
+    @Test
+    fun `opened on an episode the page takes the show's word too`() {
+        server.said["ada/s1"] = WrongState.Checked
+        show("e2")
+        open("Paper Station")
+        item("wrong show · checked").assertIsFocused()
+    }
+
+    @Test
+    fun `an episode on a page of its own has the button`() {
+        server.showFails = true
+        server.said["ada/e2"] = WrongState.Corrected
+        show("e2")
+        open("Part 2")
+        item("wrong episode · corrected").assertIsFocused()
+        ok()
+        assertEquals(listOf("PUT e2 ada"), server.presses)
     }
 
     private fun bounds(matcher: SemanticsMatcher): Rect = compose.onNode(matcher).fetchSemanticsNode().boundsInRoot

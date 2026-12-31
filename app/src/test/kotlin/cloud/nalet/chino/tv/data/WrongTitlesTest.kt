@@ -281,6 +281,39 @@ class WrongTitlesTest {
         assertEquals(WrongShown(WrongState.Checked), titles.of("ada"))
     }
 
+    @Test
+    fun `an account that leaves takes its state with it, a late answer and all`() = test { titles ->
+        titles.press(ada, "m1")
+        titles.press(ben, "m1")
+        runCurrent()
+        titles.forget("ada")
+        assertEquals(listOf("ben"), titles.shown.value.keys.map { it.accountId })
+        // Its answer comes after it left: nothing of it is kept.
+        server.presses[0].answer.complete(Response.success(WrongAnswer(WrongSaid.Says(WrongState.Reported))))
+        runCurrent()
+        assertEquals(listOf("ben"), titles.shown.value.keys.map { it.accountId })
+        // Signed in again it starts empty, and a press of its own goes out.
+        assertEquals(WrongShown(), titles.of("ada"))
+        titles.press(ada, "m1")
+        runCurrent()
+        assertEquals(listOf("ada", "ben", "ada"), server.presses.map { it.account })
+    }
+
+    @Test
+    fun `an answer for an account that left does not end its next press`() = test { titles ->
+        titles.press(ada, "m1")
+        runCurrent()
+        titles.forget("ada")
+        titles.press(ada, "m1")
+        runCurrent()
+        server.presses[0].answer.complete(Response.success(WrongAnswer(WrongSaid.Says(WrongState.Checked))))
+        runCurrent()
+        assertEquals("the new press still shows what it asks", reported, titles.of("ada"))
+        titles.press(ada, "m1")
+        runCurrent()
+        assertEquals("and is still on its way", 2, server.presses.size)
+    }
+
     private companion object {
         /** Every other request: none is made here. */
         fun unasked(): ChinoApi = java.lang.reflect.Proxy.newProxyInstance(

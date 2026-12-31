@@ -281,6 +281,9 @@ class DetailViewModel(
 
     fun load() {
         _state.value = DetailUiState.Loading
+        // Asked beside the page's reads, and never waited for: where the
+        // answer is late the menu's button comes late, and nothing else.
+        viewModelScope.launch { askWrongOffered() }
         viewModelScope.launch {
             try {
                 // Fetch item + progress in parallel. Once we know the kind we
@@ -339,8 +342,6 @@ class DetailViewModel(
                 val viewingsDef = async { readViewings(item.id) }
                 // With them, for mark again to be there at once.
                 val datedDef = async { askDatedViewings() }
-                // And the menu's button.
-                val wrongDef = async { askWrongOffered() }
                 val seasons = seasonsDef.await()
                 val continueWatching = continueWatchingDef.await()
                 val episodeResume = continueWatching?.let(::episodeResumeOf).orEmpty()
@@ -356,7 +357,6 @@ class DetailViewModel(
                 withTimeoutOrNull(VIEWINGS_WAIT_MS) {
                     viewingsDef.await()
                     datedDef.await()
-                    wrongDef.await()
                 }
                 _state.value = DetailUiState.Ready(
                     item = item,
@@ -466,6 +466,10 @@ class DetailViewModel(
             // A play since may have added a viewing, and the watch history
             // may have moved or deleted one.
             launch { readViewings(seriesId) }
+            // A show's own word may have been answered since: read for that
+            // alone, the page keeps the show it has. A movie's comes with the
+            // read below, the episodes' with theirs.
+            if (isSeries && _wrongOffered.value) launch { runCatching { readItem(seriesId) } }
             val entry = entryEpisode
             val wantsSeriesPlay = isSeries && entry == null
             val fresh = coroutineScope {

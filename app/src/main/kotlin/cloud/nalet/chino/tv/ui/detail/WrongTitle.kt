@@ -106,8 +106,17 @@ internal fun WrongMenuButton(
     }
 }
 
+/** The menu's one item: what [shown] says of a title of [kind], a check where
+ *  the word stands as reported and a flag everywhere else. */
+internal fun wrongAction(kind: WrongKind, shown: WrongShown, onClick: () -> Unit): CardAction = CardAction(
+    icon = if (shown.state == WrongState.Reported) Lucide.Check else Lucide.Flag,
+    label = wrongItemText(kind, shown),
+    keepsOpen = true,
+    onClick = onClick,
+)
+
 /** The menu of [target], while there is one: the app's action menu, hanging
- *  under the button, its one item what [shown] says of the title. */
+ *  under the button, its one item ([wrongAction]). */
 @Composable
 internal fun WrongMenu(
     target: WrongMenuTarget?,
@@ -119,14 +128,7 @@ internal fun WrongMenu(
         request = target?.let { at ->
             CardMenuRequest(
                 title = null,
-                actions = listOf(
-                    CardAction(
-                        icon = if (shown.state == WrongState.Reported) Lucide.Check else Lucide.Flag,
-                        label = wrongItemText(at.kind, shown),
-                        keepsOpen = true,
-                        onClick = { onPress(at.itemId) },
-                    ),
-                ),
+                actions = listOf(wrongAction(at.kind, shown) { onPress(at.itemId) }),
                 opener = at.button,
                 name = moreForName(at.name),
                 under = at.bounds,

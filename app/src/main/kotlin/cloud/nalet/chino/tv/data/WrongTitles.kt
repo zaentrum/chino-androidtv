@@ -85,8 +85,10 @@ class WrongTitles(
         val key = WrongKey(account.accountId, itemId)
         val before: WrongState?
         val report: Boolean
+        val pressed: Title
         synchronized(titles) {
             val title = titles.getOrPut(key) { Title() }
+            pressed = title
             if (title.pressing) return
             before = of(key).state
             report = before != WrongState.Reported
@@ -97,7 +99,9 @@ class WrongTitles(
         scope.launch {
             val answer = send(account, itemId, report)
             synchronized(titles) {
-                val title = titles.getValue(key)
+                // The account has left meanwhile ([forget]): nothing to keep.
+                if (titles[key] !== pressed) return@synchronized
+                val title = pressed
                 title.pressing = false
                 if (answer == null) {
                     // A read meanwhile that says another state has the
@@ -108,6 +112,15 @@ class WrongTitles(
                     show(key, WrongShown(answer.state))
                 }
             }
+        }
+    }
+
+    /** [accountId] has left this TV: what it said of any title goes with it,
+     *  and so does the answer of a press still on its way. */
+    fun forget(accountId: String) {
+        synchronized(titles) {
+            titles.keys.removeAll { it.accountId == accountId }
+            _shown.value = _shown.value.filterKeys { it.accountId != accountId }
         }
     }
 
