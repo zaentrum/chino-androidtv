@@ -263,7 +263,9 @@ class DeviceStartScreenTest {
 
     @Test
     fun `while the title is held no part of it is counted down or skipped`() {
-        screen.segments = listOf(Segment("intro", 0, 7_200_000))
+        // Credits all through: outside a start the next title is made ready
+        // at once.
+        screen.segments = listOf(Segment("credits", 0, 7_200_000))
         open()
         start()
         val player = screen.player()
@@ -272,7 +274,8 @@ class DeviceStartScreenTest {
         compose.mainClock.advanceTimeBy(8_000)
         compose.waitForIdle()
 
-        compose.onNodeWithText("Skipping intro", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Up next in", substring = true).assertDoesNotExist()
+        assertEquals("no next title is looked for", 0, screen.nextAsked)
         assertEquals(at, compose.runOnIdle { player.currentPosition })
     }
 
