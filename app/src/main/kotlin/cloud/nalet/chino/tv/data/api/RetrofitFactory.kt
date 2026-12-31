@@ -4,6 +4,7 @@ import cloud.nalet.chino.tv.data.play.redactAddresses
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
 import okhttp3.Authenticator
+import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -167,6 +168,14 @@ object RetrofitFactory {
                         .build()
                 }
             })
-            .addInterceptor(logging)
+            .addInterceptor(logging.butForPresses())
+    }
+
+    /** [this] for every request but a press on wrong movie, wrong show or
+     *  wrong episode: nothing is logged of one, neither the title nor what
+     *  became of it (6.C31). */
+    private fun Interceptor.butForPresses() = Interceptor { chain ->
+        if (chain.request().url.pathSegments.lastOrNull() == "wrong") chain.proceed(chain.request())
+        else intercept(chain)
     }
 }

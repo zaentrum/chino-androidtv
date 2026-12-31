@@ -84,6 +84,9 @@ data class Item(
     /** On an episode a search found only: its series. No screen shows an
      *  episode hit yet (ui/search/CatalogSearch.kt, SEARCH_TYPES). */
     val series: SearchSeries? = null,
+    /** What this account said of the title (6.C31): on GET v1/items/{id}
+     *  only, where the server takes such a word. */
+    val wrong: WrongSaid = WrongSaid.Unsaid,
 ) : FileMember
 
 /**

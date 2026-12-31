@@ -239,6 +239,15 @@ class ServerFeatures(
     suspend fun historyMostWatched(): Boolean =
         yesHolds({ it.historyMostWatched }) { it.copy(historyMostWatched = true) }
 
+    /** Whether the server takes a person's word that a title is the wrong one
+     *  (features.wrongTitle, change 6.C31): asked once a session, as
+     *  [feedback] is, a yes and a no alike; an ask that fails is none for
+     *  now, and is made again. */
+    suspend fun wrongTitle(): Boolean = features()?.wrongTitle ?: false
+
+    /** [wrongTitle] as far as is known now, asking nothing. */
+    fun wrongTitleNow(): Boolean = features?.wrongTitle == true
+
     /** A feature whose yes holds for the session and whose no is asked again:
      *  [said] reads it from an answer, [keepYes] adds a later yes to the
      *  session's first answer. */
