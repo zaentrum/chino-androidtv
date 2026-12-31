@@ -856,6 +856,7 @@ fun ChinoTvNavHost(
                             PlayMode.Extra(itemId, extraId),
                             opening?.order,
                             opening?.again,
+                            opening?.paused == true,
                         ),
                         key = "trailer/$itemId/$extraId",
                     )
@@ -911,6 +912,7 @@ fun ChinoTvNavHost(
                             PlayMode.Title(itemId, fromStart, fromBinge, resume),
                             opening?.order,
                             opening?.again,
+                            opening?.paused == true,
                         ),
                         // Include fromStart + fromBinge in the key so navigating
                         // to the SAME episode with a different entry mode (Resume

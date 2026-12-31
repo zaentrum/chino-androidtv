@@ -29,10 +29,12 @@ class PlayerOpening internal constructor(
     /** The player it is again, as that one stood when a start took its
      *  place. */
     internal val again: Stands? = null,
+    /** It is built paused, wherever it takes its place from. */
+    internal val paused: Boolean = false,
 ) {
     /** The start it was opened for came to nothing, or went with an earlier
      *  process: nothing is started by it. */
-    internal val dead: Boolean get() = order?.over?.done == false || (order == null && again == null)
+    internal val dead: Boolean get() = order?.over?.done == false || (order == null && again == null && !paused)
 }
 
 /** The openings of this process. The screen keeps its number alone: one that
@@ -92,9 +94,12 @@ internal class NavStartPages(
                     nav.popBackStack()
                 } else {
                     // One that was still loading had no place yet: it is
-                    // opened as it was.
+                    // opened as it was. Where the app was put away it stands:
+                    // nothing plays by itself as the person comes back.
                     val again = stands ?: formerOpening?.again
-                    go(formerRoute, again?.let { PlayerOpening(again = it) }, over = nav.currentDestination?.route)
+                    val paused = order.away || formerOpening?.paused == true
+                    val opening = PlayerOpening(again = again, paused = paused).takeIf { again != null || paused }
+                    go(formerRoute, opening, over = nav.currentDestination?.route)
                 }
             }
         }

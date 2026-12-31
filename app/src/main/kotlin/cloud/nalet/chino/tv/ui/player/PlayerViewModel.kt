@@ -217,6 +217,8 @@ class PlayerViewModel(
     /** The player this one is again, where a start that came to nothing took
      *  its place: it stands where that one stood. */
     again: Stands? = null,
+    /** It is built paused: nothing plays until the person says so. */
+    startsPaused: Boolean = false,
 ) : ViewModel() {
 
     private val itemId: String = mode.itemId
@@ -418,7 +420,7 @@ class PlayerViewModel(
         prepare(
             quality = null,
             atSec = again?.let { (it.positionMs / 1000).toInt() } ?: order?.wish?.positionSec,
-            paused = held || again?.paused == true,
+            paused = held || startsPaused || again?.paused == true,
         )
     }
 
@@ -1444,11 +1446,18 @@ class PlayerViewModel(
     }
 
     companion object {
-        fun factory(container: AppContainer, mode: PlayMode, order: StartOrder? = null, again: Stands? = null) = viewModelFactory {
+        fun factory(
+            container: AppContainer,
+            mode: PlayMode,
+            order: StartOrder? = null,
+            again: Stands? = null,
+            startsPaused: Boolean = false,
+        ) = viewModelFactory {
             initializer {
                 PlayerViewModel(
                     order = order,
                     again = again,
+                    startsPaused = startsPaused,
                     api = container.chinoApi,
                     streamTokens = container.streamTokenManager,
                     settingsStore = container.settings,
