@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -30,11 +32,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -44,9 +51,14 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import cloud.nalet.chino.tv.R
+import cloud.nalet.chino.tv.data.devices.ListCase
 import cloud.nalet.chino.tv.data.devices.OtherDevice
 import cloud.nalet.chino.tv.data.devices.RemoteState
+import cloud.nalet.chino.tv.data.devices.RowMeans
 import cloud.nalet.chino.tv.data.devices.listed
+import cloud.nalet.chino.tv.data.devices.rowMeans
+import cloud.nalet.chino.tv.ui.player.LocalMenuBottom
+import cloud.nalet.chino.tv.ui.player.LocalMenuCorner
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoFocus
 import cloud.nalet.chino.tv.ui.theme.ChinoFg
@@ -76,6 +88,7 @@ internal fun statusLine(name: String?, connected: Boolean, state: String?): Stri
             !connected -> R.string.remote_no_connection_to
             state == "paused" -> R.string.remote_paused_on
             state == "loading" -> R.string.remote_loading_on
+            state == "ready" -> R.string.remote_ready_on
             else -> R.string.remote_playing_on
         },
         who,
@@ -104,41 +117,78 @@ private fun iconOf(kind: String?): ImageVector = when (kind) {
     else -> Lucide.MonitorSmartphone
 }
 
+/** This TV's row among the rows' keys: no device's ref is empty. */
+private const val THIS_TV = ""
+
+/** Where the focus goes in a list whose rows have the keys [keys], of which
+ *  [focusable] take it: the row it is [on], else - gone, or a row to read by
+ *  now - the next that takes it from where it was, [at], else the last
+ *  before. Null where none does. */
+internal fun focusAfter(keys: List<String>, focusable: List<String>, on: String?, at: Int): String? {
+    if (on == null) return focusable.firstOrNull()
+    if (on in focusable) return on
+    val from = keys.indexOf(on).takeIf { it >= 0 } ?: at
+    return focusable.firstOrNull { keys.indexOf(it) >= from } ?: focusable.lastOrNull()
+}
+
 /**
  * The devices, a panel at the right of the screen as this app's menus are:
- * this TV, the device the controls are about, the others by name. OK on a
- * device that plays something turns the controls to it; this TV and devices
- * that play nothing are rows to read. A list longer than the panel is
- * scrolled past its last and first row that takes the focus, to its end.
+ * this TV, the device the list is [about], the others by name. A row that does
+ * something takes the focus ([rowMeans]), the others are to read; OK does what
+ * the row meant when pressed. It opens on the first row that does something,
+ * and a list that changes keeps the focus on the same device, or on the next
+ * row. A list longer than the panel is scrolled past its last and first row
+ * that takes the focus, to its end. [inPlayer]: the title that would move is
+ * the one that plays on this TV.
  */
 @Composable
-internal fun DeviceList(state: RemoteState, onChoose: (ref: String) -> Unit) {
-    val devices = state.listed()
-    val focusable = devices.filter { it.playing != null }.map { it.ref }
+internal fun DeviceList(state: RemoteState, about: String?, inPlayer: Boolean, onPick: (RowMeans) -> Unit) {
+    val devices = state.listed(about)
+    val case = ListCase(about?.let { state.devices[it]?.device }, state.chosen, inPlayer)
+    val thisRow = rowMeans(null, case, state.moves)
+    val means = devices.associate { it.ref to rowMeans(it, case, state.moves) }
+    val keys = listOf(THIS_TV) + devices.map { it.ref }
+    val focusable = keys.filter { if (it == THIS_TV) thisRow != null else means[it] != null }
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val step = with(LocalDensity.current) { 64.dp.toPx() }
-    var on by remember { mutableStateOf(state.controls) }
-    val first = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    var on by remember { mutableStateOf<String?>(null) }
+    var at by remember { mutableStateOf(0) }
+    val requesters = remember { HashMap<String, FocusRequester>() }
+    fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
+    // Holds the focus where no row takes it, so that BACK closes the list.
+    val holder = remember { FocusRequester() }
+    SideEffect { on?.let { keys.indexOf(it) }?.takeIf { it >= 0 }?.let { at = it } }
+    LaunchedEffect(keys, focusable) {
+        val to = focusAfter(keys, focusable, on, at)
+        runCatching { if (to == null) holder.requestFocus() else requester(to).requestFocus() }
+    }
 
     fun past(down: Boolean): Boolean {
         val end = if (down) focusable.lastOrNull() else focusable.firstOrNull()
         val more = if (down) scroll.value < scroll.maxValue else scroll.value > 0
-        if (on != end || !more) return false
+        if ((focusable.isNotEmpty() && on != end) || !more) return false
         scope.launch { scroll.animateScrollBy(if (down) step else -step) }
         return true
     }
 
-    // Under its button, down to the safe area's foot at most.
-    Box(modifier = Modifier.fillMaxSize().padding(SafeArea.Insets).padding(top = tvDp(46f)), contentAlignment = Alignment.TopEnd) {
+    // Under its button, down to the safe area's foot at most; in a player it
+    // stands where the player's menus do, over the control bar.
+    val corner = LocalMenuCorner.current
+    DisposableEffect(corner) { onDispose { corner(null) } }
+    val place = if (inPlayer) {
+        Modifier.fillMaxSize().padding(bottom = LocalMenuBottom.current)
+    } else {
+        Modifier.fillMaxSize().padding(SafeArea.Insets).padding(top = tvDp(46f))
+    }
+    Box(modifier = place, contentAlignment = if (inPlayer) Alignment.BottomEnd else Alignment.TopEnd) {
         ChoiceMenu(
             header = stringResource(R.string.remote_devices),
             minWidth = 320.dp,
             maxWidth = 360.dp,
             maxHeight = tvDp(430f),
             scroll = scroll,
-            modifier = Modifier.onPreviewKeyEvent { e ->
+            modifier = Modifier.onGloballyPositioned { corner(it.boundsInWindow().topLeft) }.onPreviewKeyEvent { e ->
                 when {
                     e.type != KeyEventType.KeyDown -> false
                     e.key == Key.DirectionDown -> past(down = true)
@@ -147,7 +197,14 @@ internal fun DeviceList(state: RemoteState, onChoose: (ref: String) -> Unit) {
                 }
             },
         ) {
-            DeviceRow(icon = Lucide.Tv, name = stringResource(R.string.remote_this_tv))
+            if (focusable.isEmpty()) Box(Modifier.size(1.dp).focusRequester(holder).focusable())
+            DeviceRow(
+                icon = Lucide.Tv,
+                name = stringResource(R.string.remote_this_tv),
+                focusRequester = requester(THIS_TV),
+                onFocus = { on = THIS_TV },
+                onPress = thisRow?.let { row -> { onPick(row) } },
+            )
             devices.forEach { device ->
                 key(device.ref) {
                     val playing = device.playing
@@ -158,10 +215,10 @@ internal fun DeviceList(state: RemoteState, onChoose: (ref: String) -> Unit) {
                             playing.code?.let { stringResource(R.string.remote_title_code, title, it) } ?: title
                         },
                         state = stateWord(device),
-                        selected = device.ref == state.controls,
-                        focusRequester = first.takeIf { device.ref == state.controls },
+                        selected = device.ref == about,
+                        focusRequester = requester(device.ref),
                         onFocus = { on = device.ref },
-                        onPress = if (playing != null) ({ onChoose(device.ref) }) else null,
+                        onPress = means[device.ref]?.let { row -> { onPick(row) } },
                     )
                 }
             }
@@ -183,6 +240,8 @@ private fun DeviceRow(
     onPress: (() -> Unit)? = null,
 ) {
     val focus = rememberItemFocus()
+    // What the row did as OK went down, until it is let go.
+    val held = remember { arrayOfNulls<() -> Unit>(1) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -190,16 +249,30 @@ private fun DeviceRow(
                 if (onPress != null) {
                     Modifier
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                        .onFocusChanged { if (it.isFocused) onFocus() }
+                        .onFocusChanged {
+                            if (it.isFocused) onFocus() else held[0] = null
+                        }
                         .focusStyle(focus, FocusKind.Row, surface = Color.Transparent)
-                        .onOk(onPress)
+                        // As OK is let go: a press closes the list, and what
+                        // has the focus next - a tv Button presses as the key
+                        // comes up - gets none of this one.
+                        .onKeyEvent { e ->
+                            if (e.nativeKeyEvent.keyCode !in OK_KEYS) return@onKeyEvent false
+                            if (e.type == KeyEventType.KeyDown) {
+                                if (e.nativeKeyEvent.repeatCount == 0) held[0] = onPress
+                            } else {
+                                held[0].also { held[0] = null }?.takeUnless { e.nativeKeyEvent.isCanceled }?.invoke()
+                            }
+                            true
+                        }
                         .focusable()
                         .semantics(mergeDescendants = true) {
                             this.selected = selected
+                            role = Role.Button
                             onClick { onPress(); true }
                         }
                 } else {
-                    Modifier.semantics(mergeDescendants = true) {}
+                    Modifier.semantics(mergeDescendants = true) { this.selected = selected }
                 },
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),

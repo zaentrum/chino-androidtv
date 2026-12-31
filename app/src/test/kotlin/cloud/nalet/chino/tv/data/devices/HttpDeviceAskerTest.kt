@@ -108,6 +108,45 @@ class HttpDeviceAskerTest {
     }
 
     @Test
+    fun `a start's body says what it knows, and no subtitles is written`() {
+        fun body(wish: StartWish, by: String? = "d") = startBody(by, wish).toString()
+        assertEquals("""{"do":"start","itemId":"e1","paused":false}""", body(StartWish("e1"), by = null))
+        assertEquals(
+            """{"do":"start","by":"d","itemId":"e1","extraId":"x","positionSec":0,"audio":"a1","subtitle":"s1","paused":true,"session":"s"}""",
+            body(StartWish("e1", "x", 0, "a1", "s1", subtitleSaid = true, paused = true, session = "s")),
+        )
+        // Off is written; unknown is left out, and the device takes its own.
+        assertEquals("""{"do":"start","by":"d","itemId":"e1","subtitle":null,"paused":false}""", body(StartWish("e1", subtitleSaid = true)))
+    }
+
+    @Test
+    fun `what each answer of a start says`() {
+        fun trouble(status: Int, reason: String? = null) = startReply(status, reason?.let { """{"reason":"$it"}""" }).trouble
+        assertEquals(null, trouble(200))
+        assertEquals(Trouble.NeedsClick, trouble(409, "needs_click"))
+        assertEquals(Trouble.TooManyStreams, trouble(409, "too_many_streams"))
+        assertEquals(Trouble.CannotPlay, trouble(409, "cannot_play"))
+        assertEquals(Trouble.CannotPlay, trouble(409, "title_not_found"))
+        assertEquals(Trouble.NoAnswer, trouble(409, "not_now"))
+        assertEquals(Trouble.NoAnswer, trouble(409))
+        for (status in listOf(401, 404, 429, 500, 503, 504)) assertEquals("$status", Trouble.NoAnswer, trouble(status))
+    }
+
+    /** The server holds a start longer than an ask (casting.md 14.7.3). */
+    @Test
+    fun `a start is waited for longer than any other ask`() = runBlocking {
+        withTimeout(20_000) {
+            val hasty = client.newBuilder().readTimeout(java.time.Duration.ofMillis(300)).build()
+            val asked = async(Dispatchers.IO) { HttpDeviceAsker(hasty, server.base).start("viewer", "d", "d_own", StartWish("e1")) }
+            val request = withContext(Dispatchers.IO) { server.next() }
+            withContext(Dispatchers.IO) { Thread.sleep(900) }
+            request.answer(200, "{}")
+            assertEquals(StartReply(), asked.await())
+            assertEquals("POST /api/v1/me/devices/d/ask", "${request.method} ${request.path}")
+        }
+    }
+
+    @Test
     fun `what each answer says`() {
         fun outcome(status: Int, body: String? = null) = askReply(status, body).outcome
         assertEquals(Outcome.Done, outcome(200, "not json"))

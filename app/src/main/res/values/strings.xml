@@ -87,6 +87,9 @@
     <string name="remote_no_answer">%1$s doesn\'t answer.</string>
     <string name="remote_cannot_play">%1$s can\'t play this title.</string>
     <string name="remote_needs_click">%1$s needs a click first.</string>
+    <string name="remote_too_many">This account already plays on as many devices as it may.</string>
+    <string name="remote_this_tv_start">This TV</string>
+    <string name="remote_ready_on">ready on %1$s</string>
     <!-- A title with its episode's code, and a code with the episode's name. -->
     <string name="remote_title_code">%1$s — %2$s</string>
     <string name="remote_code_name">%1$s · %2$s</string>

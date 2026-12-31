@@ -52,8 +52,9 @@ import com.composables.icons.lucide.MonitorSmartphone
  */
 
 /** What the button says: the title as told, with its code, and what it does
- *  and where. Without a title told, that line alone. */
-internal data class ElsewhereLine(val ref: String, val title: String?, val status: String)
+ *  and where. Without a title told, that line alone. [list]: it opens the list,
+ *  not a device's controls. */
+internal data class ElsewhereLine(val ref: String, val title: String?, val status: String, val list: Boolean = false)
 
 /** What the top bar of every page takes the button from. */
 @Stable
@@ -75,6 +76,10 @@ internal class RemoteFrame {
 
     /** Whether the button has the focus. */
     var buttonFocused = false
+
+    /** Whether the controls or the list, opened from the button, are over the
+     *  page. */
+    var over = false
 }
 
 internal val LocalRemoteFrame = staticCompositionLocalOf<RemoteFrame?> { null }

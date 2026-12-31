@@ -98,7 +98,7 @@ internal data class Answered(
 )
 
 /** Why an ask did not do what it asked, where there is a sentence for it. */
-internal enum class Trouble { NoAnswer, CannotPlay, NeedsClick }
+internal enum class Trouble { NoAnswer, CannotPlay, NeedsClick, TooManyStreams }
 
 /** A [trouble] to say of [ref], until it is heard of again: [word] is its
  *  last one as the press was made. */
@@ -129,13 +129,24 @@ internal data class RemoteState(
     val downAtMs: Long? = null,
     /** There has been none for ten seconds. */
     val unreachable: Boolean = false,
-    /** The device the person chose in the list, until it stops. */
+    /** The device the person chose: in the list, or by moving a title there.
+     *  Until it leaves, another choice, another account or the app's closing. */
     val chosen: String? = null,
     /** The device the full controls are about; null while they are closed. */
     val controls: String? = null,
     val answered: Map<String, Answered> = emptyMap(),
     val pending: Map<String, Pending> = emptyMap(),
     val notice: Notice? = null,
+    /** The server starts titles on devices and moves them there. */
+    val moves: Boolean = false,
+    /** The start that is out. */
+    val starting: Starting? = null,
+    /** What is to be said of a press no controls of its own say anything of. */
+    val said: Failed? = null,
+    /** The press on a title's page that waits for the chosen device. */
+    val waiting: PagePress? = null,
+    /** [waiting] still waits for the server's list, not yet for the device. */
+    val awaitingList: Boolean = false,
 )
 
 /** The device the frame's button is about: the chosen one while it plays,
@@ -148,14 +159,38 @@ internal fun RemoteState.elsewhere(): Known? {
         ?: playing.maxWithOrNull(compareBy<Known> { began(it) }.thenBy { it.device.ref })
 }
 
+/** What the frame's button says of its device. */
+internal enum class About {
+    /** A title is on its way to it. */
+    Loading,
+
+    /** It plays. */
+    Plays,
+
+    /** It is chosen, and nothing plays elsewhere. */
+    Ready,
+}
+
+internal data class Button(val ref: String, val about: About)
+
+/** The button in the frame: none while the list is not the server's, or while
+ *  there is nothing to say. */
+internal fun RemoteState.button(): Button? {
+    if (!told || unreachable) return null
+    starting?.let { return Button(it.ref, About.Loading) }
+    elsewhere()?.let { return Button(it.device.ref, About.Plays) }
+    val ready = chosen?.takeIf { moves && it in devices } ?: return null
+    return Button(ready, About.Ready)
+}
+
 private fun began(known: Known): Long =
     known.device.playing?.startedAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() } ?: 0L
 
-/** The other devices in the list's order: the one the controls are about
- *  first, the others by name. */
-internal fun RemoteState.listed(): List<OtherDevice> =
+/** The other devices in the list's order: the one the list is [about] first,
+ *  the others by name. */
+internal fun RemoteState.listed(about: String? = controls): List<OtherDevice> =
     devices.values.map { it.device }.sortedWith(
-        compareByDescending<OtherDevice> { it.ref == controls }
+        compareByDescending<OtherDevice> { it.ref == about }
             .thenBy { it.name.orEmpty().lowercase() }
             .thenBy { it.name.orEmpty() }
             .thenBy { it.ref },
@@ -197,6 +232,11 @@ internal fun RemoteState.shown(ref: String, nowMs: Long): Shown? {
         muted = ask?.muted ?: answer?.muted ?: playing.muted,
     )
 }
+
+/** What is to be said of a press that came to nothing: a device that didn't
+ *  answer and is heard of again takes that away. */
+internal fun RemoteState.failed(): Failed? =
+    said?.takeIf { it.trouble != Trouble.NoAnswer || devices[it.ref]?.word == it.word }
 
 /** The sentence to say under the controls, where nothing newer than its press
  *  has been heard of the device. */

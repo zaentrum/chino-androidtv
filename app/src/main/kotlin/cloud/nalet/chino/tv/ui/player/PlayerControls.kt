@@ -57,6 +57,7 @@ import com.composables.icons.lucide.Gauge
 import com.composables.icons.lucide.House
 import com.composables.icons.lucide.Info
 import com.composables.icons.lucide.Lucide
+import com.composables.icons.lucide.MonitorSmartphone
 import com.composables.icons.lucide.Pause
 import com.composables.icons.lucide.Play
 import com.composables.icons.lucide.Settings2
@@ -64,6 +65,7 @@ import com.composables.icons.lucide.Volume2
 import com.composables.icons.lucide.VolumeX
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.withFrameNanos
 import cloud.nalet.chino.tv.ui.theme.focusFirstOf
@@ -84,6 +86,9 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -120,7 +125,7 @@ internal data class ControlVisualState(val focused: Boolean, val enabled: Boolea
 
 /** The player's menus, each opened by its button in the control bar - or
  *  the remote's own subtitles or audio key. */
-internal enum class PlayerMenu { Audio, Subtitles, Speed, Quality }
+internal enum class PlayerMenu { Audio, Subtitles, Speed, Quality, Devices }
 
 /**
  * Where the focus goes in the player's control bar: to play/pause as the
@@ -212,6 +217,10 @@ internal fun PlayerBottomChrome(
     menuButton: ((PlayerMenu) -> FocusRequester)? = null,
     /** A scrub preview's picture was refused as its session's end. */
     onPreviewRefused: () -> Unit = {},
+    /** The list of devices; null while no other device can start a title. */
+    onDevices: (() -> Unit)? = null,
+    /** The list of devices is open. */
+    devicesActive: Boolean = false,
 ) {
     val opens: (PlayerMenu) -> Modifier = { m -> menuButton?.let { Modifier.focusRequester(it(m)) } ?: Modifier }
     Column(
@@ -313,6 +322,21 @@ internal fun PlayerBottomChrome(
                     onClick = { onUserInteraction(); onNextEpisode() },
                 )
             }
+            // Gone with the focus on it, the last device with it: the focus
+            // goes to play/pause, not to nowhere.
+            var onList by remember { mutableStateOf(false) }
+            val taken = onDevices == null
+            val lost = remember(taken) { taken && onList }
+            LaunchedEffect(lost) { if (lost) focusFirstOf(listOf(playPauseFocusRequester), frames = 4) }
+            if (onDevices != null) {
+                ControlIconButton(
+                    icon = Lucide.MonitorSmartphone,
+                    contentDescription = stringResource(R.string.remote_devices),
+                    modifier = opens(PlayerMenu.Devices).onFocusChanged { onList = it.hasFocus },
+                    accent = devicesActive,
+                    onClick = { onUserInteraction(); onDevices() },
+                )
+            }
             ControlIconButton(
                 icon = Lucide.Info,
                 contentDescription = "Playback info",
@@ -335,6 +359,9 @@ internal fun PlayerTopChrome(
     // figure 14.20); null where it wasn't another device, blank where it
     // gave no name.
     from: String? = null,
+    // "loading on …" while this title is on its way to another device, in
+    // [from]'s place; a screen reader says it as it appears.
+    loadingOn: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -375,8 +402,25 @@ internal fun PlayerTopChrome(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        if (loadingOn != null) {
+            Row(
+                modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Lucide.MonitorSmartphone, contentDescription = null, tint = ChinoFg, modifier = Modifier.size(18.dp))
+                Text(
+                    text = loadingOn,
+                    color = ChinoFg,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 320.dp),
+                )
+            }
+        }
         // The phone stands close to its line, not a control's gap apart.
-        if (from != null) {
+        if (from != null && loadingOn == null) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

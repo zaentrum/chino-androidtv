@@ -32,6 +32,8 @@ data class StartWish(
     val paused: Boolean = false,
     /** The play session to take over. */
     val session: String? = null,
+    /** Chosen on this TV: nobody else asked. */
+    val local: Boolean = false,
 )
 
 /** The wish of an ask; null where it names no title. */
@@ -99,6 +101,11 @@ class StartOrder internal constructor(
     internal var stopped = false
         private set
 
+    /** A title chosen on this TV, whose person did something else before it
+     *  was there: nothing is to be said of it. */
+    internal var endedHere = false
+        private set
+
     /** The end, once there is one. */
     var over: AskAnswer? = null
         private set
@@ -133,25 +140,30 @@ class StartOrder internal constructor(
 
     internal fun fail(reason: String) = finish(AskAnswer.refused(reason))
 
+    private fun endHere() {
+        if (over == null && wish.local) endedHere = true
+        fail("not_now")
+    }
+
     /** The person here pressed a key. */
     fun press() {
-        if (!sent) fail("not_now")
+        if (!sent) endHere()
     }
 
     /** Another device's stop. */
     internal fun stop() {
         if (over == null) stopped = true
-        fail("not_now")
+        endHere()
     }
 
     /** The app left the front. */
     fun putAway() {
         away = true
-        if (!sent) fail("not_now")
+        if (!sent) endHere()
     }
 
     /** Its player went before the end: somebody here left it. */
-    fun left() = fail("not_now")
+    fun left() = endHere()
 
     suspend fun result(): AskAnswer = ended.await()
 }
@@ -352,6 +364,7 @@ internal suspend fun carryOut(order: StartOrder, player: StartedPlayer, session:
         paused = true
     }
     if (order.over != null) return
-    controls.asked(order.from)
+    // Nobody else asked for a title chosen here.
+    if (!wish.local) controls.asked(order.from)
     order.finish(AskAnswer.done(if (paused) "paused" else "playing", (at / 1000).toInt()))
 }

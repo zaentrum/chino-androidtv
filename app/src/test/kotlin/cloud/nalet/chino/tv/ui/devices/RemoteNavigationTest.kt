@@ -12,6 +12,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isNotEnabled
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onRoot
@@ -43,11 +45,14 @@ import cloud.nalet.chino.tv.data.addons.HeaderServer
 import cloud.nalet.chino.tv.data.addons.Reply
 import cloud.nalet.chino.tv.data.auth.Account
 import cloud.nalet.chino.tv.data.auth.AccountStore
+import cloud.nalet.chino.tv.data.devices.DeviceAsk
 import cloud.nalet.chino.tv.data.devices.DevicePlaying
 import cloud.nalet.chino.tv.data.devices.OtherDevice
 import cloud.nalet.chino.tv.ui.navigation.ChinoTvNavHost
 import cloud.nalet.chino.tv.ui.navigation.Routes
 import cloud.nalet.chino.tv.ui.theme.ChinoTvTheme
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -60,6 +65,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The button in the frame and the full controls in the app's own navigation
@@ -87,10 +94,26 @@ class RemoteNavigationTest {
         """{"id":"e$it","title":"Part $it","season_number":1,"episode_number":$it,"parent_id":"p1"}"""
     }
 
+    /** The server starts titles on devices and moves them there. */
+    private var moves = false
+
+    /** What a start waits for; null while it doesn't. */
+    @Volatile
+    private var startHeld: CountDownLatch? = null
+
+    /** What the movie's player waits for; null while it doesn't. */
+    @Volatile
+    private var movieHeld: CountDownLatch? = null
+
     private val server = HeaderServer { seen ->
         val path = seen.path.substringBefore('?')
+        if (path.endsWith("/ask") && "\"do\":\"start\"" in seen.body) startHeld?.await(20, TimeUnit.SECONDS)
+        if (path == "/api/v1/items/m1/play/info") movieHeld?.await(20, TimeUnit.SECONDS)
         when {
-            path == "/api/config" -> Reply(200, """{"features":{}}""")
+            path == "/api/config" ->
+                Reply(200, if (moves) """{"features":{"devices":true,"device_moves":true}}""" else """{"features":{}}""")
+            path == "/api/v1/items/m1" -> Reply(200, """{"id":"m1","title":"Quiet Orchard","type":"movie","year":2021,"duration_ms":5400000}""")
+            path == "/api/v1/items/m1/progress" -> Reply(200, """{"position_sec":600}""")
             path == "/api/v1/items" -> Reply(200, """{"items":[{"id":"m1","title":"Quiet Orchard","type":"movie","year":2021}]}""")
             path == "/api/v1/me/stream-token" -> Reply(200, """{"stream_token":"t"}""")
             path.endsWith("/ask") -> Reply(200, """{"state":"$answersWith","positionSec":100}""")
@@ -219,6 +242,7 @@ class RemoteNavigationTest {
             )
         }
         container = AppContainer(ctx, accounts)
+        if (moves) runBlocking { container.serverFeatures.devices() }
         compose.mainClock.autoAdvance = false
         compose.setContent {
             ChinoTvTheme {
@@ -503,15 +527,16 @@ class RemoteNavigationTest {
         opened(bedroom, kitchen, OtherDevice(ref = "d_idle", name = "Attic"))
         take("devices")
         press(Key.DirectionCenter)
-        focused("the controls' device", hasText("Bedroom") and clickable)
+        // The first row that does something; the controls' own is to read.
+        focused("the other", hasText("Kitchen") and clickable)
         assertEquals(1, count(hasText("this TV")))
+        assertEquals("this TV has nothing to do", 0, count(hasText("this TV") and clickable))
         assertEquals("a row to read", 0, count(hasText("Attic") and clickable))
+        assertEquals("the controls' own, said so", 1, count(hasText("Bedroom") and isSelected() and !clickable))
         back()
         focused("devices", devicesButton)
 
         press(Key.DirectionCenter)
-        focused("the controls' device", hasText("Bedroom") and clickable)
-        press(Key.DirectionDown)
         focused("the other", hasText("Kitchen") and clickable)
         press(Key.DirectionCenter)
         focused("pause", pause)
@@ -522,12 +547,18 @@ class RemoteNavigationTest {
     }
 
     @Test
-    fun `OK on the controls' own device closes the list`() {
+    fun `a list with nothing to choose keeps the focus, and BACK closes it`() {
         opened()
         take("devices")
         press(Key.DirectionCenter)
-        focused("the controls' device", hasText("Bedroom") and clickable)
-        press(Key.DirectionCenter)
+        assertEquals(1, count(hasText("this TV")))
+        assertEquals(0, count((hasText("this TV") or hasText("Bedroom")) and isSelected() and clickable))
+        for (key in listOf(Key.DirectionUp, Key.DirectionDown, Key.DirectionLeft, Key.DirectionRight, Key.DirectionCenter)) {
+            press(key)
+            assertEquals("$key: the list stays", 1, count(hasText("this TV")))
+            assertEquals("$key: nothing under it has the focus", 0, count(pause and isFocused()))
+        }
+        back()
         assertEquals(0, count(hasText("this TV")))
         focused("devices", devicesButton)
     }
@@ -538,11 +569,9 @@ class RemoteNavigationTest {
         opened(bedroom, *many)
         take("devices")
         press(Key.DirectionCenter)
-        focused("the controls' device", hasText("Bedroom") and clickable)
         compose.onNode(hasText("Room 30")).assertIsNotDisplayed()
         repeat(30) { press(Key.DirectionDown) }
         compose.onNode(hasText("Room 30")).assertIsDisplayed()
-        focused("the controls' device", hasText("Bedroom") and clickable)
         repeat(30) { press(Key.DirectionUp) }
         compose.onNode(hasText("this TV")).assertIsDisplayed()
     }
@@ -716,6 +745,172 @@ class RemoteNavigationTest {
         fun infos() = server.seen.filter { it.path.substringBefore('?') == "/api/v1/items/x1/play/info" }
         waitFor("play info") { infos().isNotEmpty() }
         assertTrue(infos().all { "eac3" in it.path })
+    }
+
+    @Test
+    fun `a list that changes keeps the focus on the same device, else on the next row`() {
+        val hall = kitchen.copy(ref = "d_hal", name = "Loft")
+        opened(bedroom, kitchen, hall)
+        take("devices")
+        press(Key.DirectionCenter)
+        focused("the kitchen", hasText("Kitchen") and clickable)
+        // Another row goes, or changes: the focus stays.
+        says(bedroom, kitchen.copy(playing = kitchen.playing!!.copy(state = "paused")), hall)
+        focused("the kitchen still", hasText("Kitchen") and clickable)
+        says(bedroom, hall)
+        focused("the next row", hasText("Loft") and clickable)
+        // Only to read by now: nothing is left to take the focus, and BACK
+        // still closes the list.
+        says(bedroom, hall.copy(playing = null))
+        back()
+        assertEquals(0, count(hasText("this TV")))
+    }
+
+    private val attic = OtherDevice(ref = "d_att", name = "Attic", kind = "tv", can = listOf("play", "pause", "stop", "start"))
+
+    /** Attic chosen: the button says "ready on Attic". */
+    private fun chosen() {
+        moves = true
+        start()
+        says(attic)
+        compose.runOnUiThread { container.remoteDevices.choose(attic.ref) }
+        says(attic)
+    }
+
+    private val readyOn = hasText("ready on Attic")
+
+    @Test
+    fun `the button says ready on the chosen device and opens the list, whose own row ends it`() {
+        chosen()
+        click("the button", readyOn)
+        waitFor("the list") { count(hasText("this TV") and clickable) == 1 }
+        assertEquals("the controls of a device that plays nothing", 0, count(pause))
+        assertEquals("the chosen one again is nothing", 0, count(hasText("Attic") and isSelected() and clickable))
+        focused("this TV", hasText("this TV") and clickable)
+        press(Key.DirectionCenter)
+        waitFor("no choice") { count(readyOn) == 0 }
+        assertNull(container.remoteDevices.state.value.chosen)
+        assertEquals(emptyList<String>(), asks())
+    }
+
+    @Test
+    fun `a title's page starts on the chosen device, and says so under its buttons`() {
+        chosen()
+        click("the rail's movies", hasContentDescription("Movies"))
+        click("the card", hasText("Quiet Orchard"))
+        waitFor("the page") { count(hasText("start over") and clickable) == 1 }
+        val line = readyOn and !clickable
+        waitFor("the line") { count(line) == 1 }
+
+        startHeld = CountDownLatch(1)
+        click("start over", hasText("start over"))
+        waitFor("the ask") { asks().size == 1 }
+        for (part in listOf("\"do\":\"start\"", "\"itemId\":\"m1\"", "\"positionSec\":0")) {
+            assertTrue("$part in ${asks().single()}", part in asks().single())
+        }
+        waitFor("loading") { count(hasText("loading on Attic") and !clickable) >= 1 }
+        // A second press does nothing until the first is answered.
+        click("resume", hasText("resume", substring = true))
+        assertEquals(1, asks().size)
+
+        startHeld!!.countDown()
+        waitFor("answered") { count(hasText("loading on Attic")) == 0 }
+        assertEquals("still the page", Routes.DETAIL, nav.currentBackStackEntry?.destination?.route)
+        assertEquals(attic.ref, container.remoteDevices.state.value.chosen)
+        assertEquals(1, count(line))
+    }
+
+    /** This TV's app as the player's screen finds it. */
+    private fun asTheApp() {
+        ChinoTvApp::class.java.getDeclaredField("container").apply { isAccessible = true }
+            .set(ctx as ChinoTvApp, container)
+    }
+
+    private val resume = hasText("resume", substring = true) and clickable
+
+    private fun route() = nav.currentBackStackEntry?.destination?.route
+
+    /** Attic chosen, the movie's page open, the focus on resume - and the app
+     *  just back, the list not told anew yet. */
+    private fun backOnThePage() {
+        chosen()
+        click("the rail's movies", hasContentDescription("Movies"))
+        click("the card", hasText("Quiet Orchard"))
+        waitFor("the page") { count(hasText("start over") and clickable) == 1 }
+        intoThePage("resume", resume)
+        compose.runOnUiThread {
+            container.remoteDevices.putAway()
+            container.remoteDevices.inFront()
+        }
+        settle()
+    }
+
+    private fun awaiting() = container.remoteDevices.state.value.awaitingList
+
+    @Test
+    fun `just after the app is back play waits for the list, and back or another press ends that`() {
+        backOnThePage()
+        press(Key.DirectionCenter)
+        waitFor("waiting") { awaiting() }
+        back()
+        assertEquals("back ends the waiting and no more", Routes.DETAIL, route())
+        assertEquals(false, awaiting())
+        assertNull(container.remoteDevices.state.value.waiting)
+
+        press(Key.DirectionCenter)
+        waitFor("waiting again") { awaiting() }
+        press(Key.DirectionRight)
+        assertEquals("another press ends it", false, awaiting())
+
+        intoThePage("resume", resume)
+        press(Key.DirectionCenter)
+        waitFor("waiting a third time") { awaiting() }
+        says(attic)
+        waitFor("the ask") { asks().size == 1 }
+        assertEquals(Routes.DETAIL, route())
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `without a list in two seconds the title starts here`() {
+        backOnThePage()
+        asTheApp()
+        press(Key.DirectionCenter)
+        waitFor("waiting") { awaiting() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_500))
+        settle()
+        assertEquals(Routes.DETAIL, route())
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        waitFor("the player") { route() == Routes.PLAYER }
+        assertEquals(emptyList<String>(), asks())
+    }
+
+    @Test
+    @Config(application = ChinoTvApp::class)
+    fun `after a start from another device, back is on the button the list was opened from`() {
+        chosen()
+        asTheApp()
+        press(Key.DirectionUp)
+        focused("the button", readyOn and clickable)
+        press(Key.DirectionCenter)
+        waitFor("the list") { count(hasText("this TV") and clickable) == 1 }
+        compose.onNode(hasText("this TV") and clickable)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+
+        container.front.resumed = true
+        container.front.focused = true
+        val ask = DeviceAsk(
+            id = "a1", from = "Attic", what = "start", itemId = "m1",
+            endsAtMs = android.os.SystemClock.elapsedRealtime() + 20_000,
+        )
+        // The start takes its time: the page has left the screen under it.
+        val movie = CountDownLatch(1).also { movieHeld = it }
+        compose.runOnUiThread { MainScope().launch { container.askedPlayers.obey(ask, "anna") { false } } }
+        waitFor("the player") { route() == Routes.PLAYER && count(hasContentDescription("Movies")) == 0 }
+        compose.runOnUiThread { container.askedPlayers.takesKey(NativeKeyEvent.KEYCODE_BACK, down = true, repeat = 0) }
+        movie.countDown()
+        waitFor("the page again") { route() == Routes.LIBRARY }
+        focused("the button", readyOn and clickable)
     }
 
     @Test

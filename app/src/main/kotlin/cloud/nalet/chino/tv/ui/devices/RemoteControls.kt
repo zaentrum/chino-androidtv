@@ -53,8 +53,12 @@ import cloud.nalet.chino.tv.R
 import cloud.nalet.chino.tv.data.devices.Ask
 import cloud.nalet.chino.tv.data.devices.Control
 import cloud.nalet.chino.tv.data.devices.OtherDevice
+import cloud.nalet.chino.tv.data.devices.Failed
 import cloud.nalet.chino.tv.data.devices.RemoteState
+import cloud.nalet.chino.tv.data.devices.RowDoes
+import cloud.nalet.chino.tv.data.devices.RowMeans
 import cloud.nalet.chino.tv.data.devices.Trouble
+import cloud.nalet.chino.tv.data.devices.failed
 import cloud.nalet.chino.tv.data.devices.trouble
 import cloud.nalet.chino.tv.ui.theme.ChinoAccent
 import cloud.nalet.chino.tv.ui.theme.ChinoBg
@@ -104,7 +108,7 @@ internal fun RemoteControls(
     nowMs: Long,
     onAsk: (Ask) -> Unit,
     onClose: () -> Unit,
-    onChoose: (ref: String) -> Unit,
+    onPick: (RowMeans) -> Unit,
 ) {
     val view = controlsView(state, device, title, nowMs, blank)
     var menu by remember(view.ref) { mutableStateOf(false) }
@@ -309,15 +313,19 @@ internal fun RemoteControls(
         if (list) {
             DeviceList(
                 state = state,
-                onChoose = { ref ->
+                about = view.ref,
+                inPlayer = false,
+                onPick = { meant ->
                     list = false
-                    if (ref == view.ref) {
-                        backTo = Spot.Devices
-                    } else {
+                    // Turned to another device, its controls; else back to
+                    // the button that opened the list.
+                    if (meant.does == RowDoes.Turn) {
                         spot = Spot.Toggle
                         backTo = Spot.Toggle
-                        onChoose(ref)
+                    } else {
+                        backTo = Spot.Devices
                     }
+                    onPick(meant)
                 },
             )
         }
@@ -502,23 +510,33 @@ private fun VolumeRow(view: ControlsView, onAsk: (Ask) -> Unit, at: (Spot) -> Mo
     }
 }
 
+/** Why the device [name] did not do what was asked, as a sentence says it;
+ *  [thisTv]: it is this TV's own reason. */
+@Composable
+internal fun troubleSentence(trouble: Trouble, name: String?, thisTv: Boolean = false): String {
+    val who = when {
+        thisTv -> stringResource(R.string.remote_this_tv_start)
+        else -> name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.remote_the_device_start)
+    }
+    return when (trouble) {
+        Trouble.NoAnswer -> stringResource(R.string.remote_no_answer, who)
+        Trouble.CannotPlay -> stringResource(R.string.remote_cannot_play, who)
+        Trouble.NeedsClick -> stringResource(R.string.remote_needs_click, who)
+        Trouble.TooManyStreams -> stringResource(R.string.remote_too_many)
+    }
+}
+
+@Composable
+internal fun failedSentence(failed: Failed): String = troubleSentence(failed.trouble, failed.name, failed.thisTv)
+
 /** At the foot of the controls, over none of their buttons: why the last
  *  press did nothing, or that the server is not there. */
 @Composable
 private fun Banner(state: RemoteState, device: OtherDevice) {
     val said = when {
         state.unreachable -> stringResource(R.string.load_error_body)
-        else -> state.trouble()?.let { trouble ->
-            val who = device.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.remote_the_device_start)
-            stringResource(
-                when (trouble) {
-                    Trouble.NoAnswer -> R.string.remote_no_answer
-                    Trouble.CannotPlay -> R.string.remote_cannot_play
-                    Trouble.NeedsClick -> R.string.remote_needs_click
-                },
-                who,
-            )
-        }
+        // A press on these controls, else one that was made elsewhere.
+        else -> state.trouble()?.let { troubleSentence(it, device.name) } ?: state.failed()?.let { failedSentence(it) }
     } ?: return
     Text(
         text = said,

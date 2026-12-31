@@ -125,11 +125,15 @@ class ControlsViewTest {
     @Test
     fun `14_C22 on a device that has seek alone each press steps from the place that is on its way`() = runTest {
         val sent = mutableListOf<Int?>()
-        val remote = RemoteDevices(backgroundScope, { testScheduler.currentTime }) { _, _, _, ask ->
-            sent += ask.positionSec
-            delay(200)
-            AskReply(Outcome.Done)
-        }
+        val remote = RemoteDevices(
+            backgroundScope,
+            { testScheduler.currentTime },
+            asker = { _, _, _, ask ->
+                sent += ask.positionSec
+                delay(200)
+                AskReply(Outcome.Done)
+            },
+        )
         val device = OtherDevice(ref = "d", can = listOf("seek"), playing = playing.copy(state = "paused"))
         remote.account("a")
         remote.inFront()

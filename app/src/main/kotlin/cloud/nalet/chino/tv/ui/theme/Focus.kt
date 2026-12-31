@@ -636,11 +636,15 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
             }
         }
 
+    /** The frame's devices button, which is none of the screen's items. */
+    internal var button: FocusRequester? = null
+
     /** Something comes over the screen that none of its items opened - a
      *  title another device starts here: the focus is to come back to where
-     *  it is. */
-    fun covered() {
-        focusedNow?.let(::opens)
+     *  it is; [fromButton]: to the frame's button, where it was there or what
+     *  opened from there was over the screen. */
+    fun covered(fromButton: Boolean = false) {
+        focusedNow?.let(::opens) ?: run { if (fromButton) opens(FROM_BUTTON + lastFocused.orEmpty()) }
     }
 
     /** The screen comes back from what one of its items opened, the focus
@@ -680,14 +684,25 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
      *  is on nothing, and asking it takes nothing: false, so the screen
      *  gives the focus elsewhere. */
     suspend fun restore(): Boolean {
-        val key = opened.value ?: return false
+        var key = opened.value ?: return false
         val held = held
         if (held != null && !held.mayGive()) {
             forget()
             return false
         }
         opened.value = null
-        val item = items.getOrPut(key) { FocusRequester() }
+        if (key.startsWith(FROM_BUTTON)) {
+            // The frame's button where it is still there, else the screen's
+            // own item from before it.
+            if (button?.let { give(it) } == true) return true
+            key = key.removePrefix(FROM_BUTTON)
+            if (key.isEmpty()) return false
+        }
+        return give(items.getOrPut(key) { FocusRequester() })
+    }
+
+    private suspend fun give(item: FocusRequester): Boolean {
+        val held = held
         if (held != null) return held.put(item, RESTORE_FRAMES)
         repeat(RESTORE_FRAMES) {
             if (runCatching { item.requestFocus(FocusDirection.Enter) }.getOrDefault(false)) return true
@@ -700,12 +715,15 @@ class ReturnFocus internal constructor(private val opened: MutableState<String?>
 /** Frames [ReturnFocus.restore] gives an item to be placed. */
 private const val RESTORE_FRAMES = 4
 
+/** A saved place that is the frame's button, the screen's last item after it. */
+private const val FROM_BUTTON = "frame button:"
+
 /** A screen's [ReturnFocus], saved with the screen. */
 @Composable
 fun rememberReturnFocus(): ReturnFocus {
     val opened = rememberSaveable { mutableStateOf<String?>(null) }
-    val back = remember(opened) { ReturnFocus(opened) }
     val shown = LocalShownReturns.current
+    val back = remember(opened) { ReturnFocus(opened).also { it.button = shown?.button } }
     DisposableEffect(shown, back) {
         shown?.add(back)
         onDispose { shown?.remove(back) }
@@ -725,8 +743,11 @@ class ShownReturns {
         shown -= back
     }
 
+    /** The frame's devices button, for the screens drawn from now on. */
+    internal var button: FocusRequester? = null
+
     /** Something comes over what shows ([ReturnFocus.covered]). */
-    fun covered() = shown.forEach { it.covered() }
+    fun covered(fromButton: Boolean = false) = shown.forEach { it.covered(fromButton) }
 }
 
 /** Null where nothing comes over a screen by itself. */

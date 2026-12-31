@@ -585,6 +585,7 @@ class AppContainer internal constructor(
         now = android.os.SystemClock::elapsedRealtime,
         mayStart = ::mayStart,
         look = { wish -> whyNotToStart(wish) },
+        handedOver = { remoteDevices.handedOver(it) },
     )
 
     /** How the players opened for a start were opened. */
@@ -626,11 +627,23 @@ class AppContainer internal constructor(
         cloud.nalet.chino.tv.data.devices.RemoteDevices(
             scope = mainScope,
             now = android.os.SystemClock::elapsedRealtime,
-            asker = { account, ref, by, ask ->
-                cloud.nalet.chino.tv.data.devices.HttpDeviceAsker(retrofit.callFactory() as okhttp3.OkHttpClient, baseUrl)
-                    .ask(account, ref, by, ask)
+            asker = { account, ref, by, ask -> deviceAsks().ask(account, ref, by, ask) },
+            moving = { serverFeatures.deviceMovesNow() },
+            starter = { account, ref, by, wish -> deviceAsks().start(account, ref, by, wish) },
+            // A title moved to this TV on it: null where the person ended it.
+            here = { wish ->
+                val account = accountStore.snapshotBlocking().activeAccount?.id
+                if (account == null) cloud.nalet.chino.tv.data.devices.AskAnswer.NOT_NOW else askedPlayers.startHere(wish, account)
             },
         )
+    }
+
+    private fun deviceAsks() =
+        cloud.nalet.chino.tv.data.devices.HttpDeviceAsker(retrofit.callFactory() as okhttp3.OkHttpClient, baseUrl)
+
+    /** The app's activity is closed for good. On the main thread. */
+    fun appIsClosing() {
+        remoteDevices.closing()
     }
 
     /** The app's one connection to the person's other devices, started the

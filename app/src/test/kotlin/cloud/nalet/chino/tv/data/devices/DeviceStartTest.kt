@@ -7,6 +7,7 @@ import cloud.nalet.chino.tv.data.api.InfoAudio
 import cloud.nalet.chino.tv.data.play.OpenedPlaySession
 import cloud.nalet.chino.tv.data.play.TookPlaySession
 import cloud.nalet.chino.tv.data.play.refusal
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -40,6 +41,48 @@ class DeviceStartTest {
         assertTrue("the other device plays on", server.other.plays)
         assertEquals(emptyList<String>(), server.saves.filter { it.startsWith("tv item-1 ") })
         assertEquals(emptyList<TvPlayer>(), screens.filter { it.order != null })
+    }
+
+    /** The title moved here by the person, on this TV. */
+    private fun TestScope.movedHere(stage: Stage, account: String = "anna") =
+        backgroundScope.async(start = CoroutineStart.UNDISPATCHED) {
+            stage.players.startHere(StartWish("item-1", session = "old"), account)
+        }
+
+    @Test
+    fun `a title moved here on this TV starts as another device's does, and names no sender`() = stage { stage ->
+        val answer = stage.outcome(movedHere(stage))
+
+        assertEquals(AskAnswer.done("playing", 601), answer)
+        assertTrue(stage.top.plays)
+        assertFalse(stage.server.other.plays)
+        assertEquals(listOf("open item-1 from old", "take old s1"), stage.server.calls.take(2))
+        assertEquals(emptyList<String>(), stage.top.did.filter { it.startsWith("from") })
+    }
+
+    @Test
+    fun `a move here the person ends says nothing, one that fails says why`() = stage { _ ->
+        val ended = Stage(this)
+        val first = movedHere(ended)
+        ended.pass(500)
+        assertTrue(ended.players.takesKey(KeyEvent.KEYCODE_DPAD_CENTER, down = true, repeat = 0))
+        assertNull(ended.outcome(first))
+        ended.stayedThere()
+
+        val missing = Stage(this)
+        missing.why = "title_not_found"
+        assertEquals("title_not_found", missing.outcome(movedHere(missing))?.reason)
+
+        val behind = Stage(this)
+        behind.inFront = false
+        assertEquals(notNow, behind.outcome(movedHere(behind)))
+        behind.stayedThere()
+
+        val busy = Stage(this)
+        busy.loadsInMs = null
+        busy.start()
+        busy.pass(500)
+        assertEquals("one at a time", notNow, busy.outcome(movedHere(busy)))
     }
 
     @Test
