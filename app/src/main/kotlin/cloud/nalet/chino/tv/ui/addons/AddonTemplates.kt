@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.key
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -106,6 +107,10 @@ typealias OnHold = (item: ListItem, row: FocusRequester?) -> Unit
 fun factValue(fact: Fact, now: Long, zone: TimeZone = TimeZone.getDefault()): String =
     fact.text.ifEmpty { dayText(fact.time, now, zone) }
 
+/** The time the templates' ages and days count from, where a caller gives
+ *  none: the TV's clock, or a test's. */
+internal val LocalAddonNow = staticCompositionLocalOf<() -> Long> { System::currentTimeMillis }
+
 /** `cards`: one line of up to 20 cards, scrolling sideways, under the
  *  heading that names the addon - a group in search, a section on a title's
  *  page - drawn as [line] says ([AddonCardLine]). */
@@ -170,7 +175,7 @@ fun FactsTemplate(
     facts: List<Fact>,
     modifier: Modifier = Modifier,
     headingStyle: TextStyle = MaterialTheme.typography.titleLarge,
-    now: Long = System.currentTimeMillis(),
+    now: Long = LocalAddonNow.current(),
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         AddonHeading(addonTitle, title, style = headingStyle)
@@ -421,7 +426,7 @@ fun ListTemplate(
     onHold: OnHold?,
     modifier: Modifier = Modifier,
     first: FocusRequester? = null,
-    now: Long = System.currentTimeMillis(),
+    now: Long = LocalAddonNow.current(),
     back: ReturnFocus? = null,
     rowKeys: List<String> = followRows(null, items).keys,
 ) {
@@ -527,7 +532,7 @@ fun DetailTemplate(
     busy: Busy? = null,
     actionFocus: ((ContentAction) -> FocusRequester)? = null,
     end: Dp = 0.dp,
-    now: Long = System.currentTimeMillis(),
+    now: Long = LocalAddonNow.current(),
     back: ReturnFocus? = null,
     runOn: Dp = 0.dp,
 ) {

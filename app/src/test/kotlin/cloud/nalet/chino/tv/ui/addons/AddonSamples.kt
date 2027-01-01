@@ -44,6 +44,11 @@ internal const val PICTURES = "/api/portal/contributions/chino/requests/pictures
 /** The moment the tests' "how long ago" is told from: noon, 2 November. */
 internal val NOW: Long = rfc3339Millis("2026-11-02T12:00:00Z")!!
 
+/** The day the goldens of the whole pages were recorded on: a page draws by
+ *  the TV's clock, so their tests hand it this one, and [ITEMS]' times are
+ *  said as their days, without a year. */
+internal val PAGES_NOW: Long = rfc3339Millis("2026-12-13T12:00:00Z")!!
+
 /** A picture's sealed path; its colours are [painted]'s. */
 internal fun picture(name: String) = "${PICTURES}s1.$name"
 

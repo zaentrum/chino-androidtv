@@ -96,6 +96,7 @@ class AddonActionsScreenTest {
                 LocalAddonPictures provides pictures,
                 coil.compose.LocalImageLoader provides pictures,
                 LocalAddonReads provides reads,
+                LocalAddonNow provides { PAGES_NOW },
                 LocalAddonGo provides RecordedGo(pages = true) { leads -> stack += leads },
                 LocalPageTimers provides clock,
             ) {
