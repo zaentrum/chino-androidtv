@@ -12,8 +12,11 @@ import cloud.nalet.chino.tv.data.auth.StreamTokenManager
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.telemetry.Telemetry
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +124,9 @@ class BrowseViewModel(
     openedFor: () -> String?,
     /** What the server offers: the sorts by how often watched among it. */
     private val features: ServerFeatures = ServerFeatures(kept = null, keep = {}) { api.serverConfig().features },
+    /** Where a mark is sent from: the app's scope, so leaving the screen right
+     *  after a press never drops the mark still queued behind another. */
+    private val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ViewModel() {
 
     /** The account the screen was opened for, read once off the main thread:
@@ -128,7 +134,7 @@ class BrowseViewModel(
      *  it is sent after another account was chosen (change P.C16 of the
      *  specification); where it could not be read then, the account active
      *  as the mark is made. */
-    private val writesUnder = cloud.nalet.chino.tv.data.api.OpenedFor(viewModelScope, openedFor)
+    private val writesUnder = cloud.nalet.chino.tv.data.api.OpenedFor(appScope, openedFor)
     private val _state = MutableStateFlow<BrowseUiState>(BrowseUiState.Loading)
     val state: StateFlow<BrowseUiState> = _state.asStateFlow()
 
@@ -271,26 +277,38 @@ class BrowseViewModel(
                 if (it.id == itemId) it.copy(watchedAt = to) else it
             },
         )
-        viewModelScope.launch {
-            val written = try {
-                writeOrder.withLock {
+        // On the app's scope, and started at once: a mark pressed and then the
+        // screen left still goes out, in the order pressed (the lock keeps the
+        // queue; the screen's scope would cancel the marks still waiting in it).
+        appScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            writeOrder.withLock {
+                val written = try {
                     val account = writesUnder.account()
                         ?: throw IllegalStateException("no account to write under")
                     if (markWatched) api.postWatched(itemId, account) else api.deleteWatched(itemId, account)
+                    true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
                 }
-                true
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                false
+                // Settled on the main thread, and still under the lock, so the
+                // next queued mark starts only after this one is on the grid.
+                withContext(Dispatchers.Main.immediate) { settleMark(itemId, writes, to, written) }
             }
-            if (written) writes.confirmed = to
-            if (--writes.pending > 0) return@launch
-            cardWrites.remove(itemId)
-            if (written) return@launch
-            val now = _state.value as? BrowseUiState.Ready ?: return@launch
-            _state.value = now.copy(items = now.items.map { if (it.id == itemId) it.copy(watchedAt = writes.confirmed) else it })
         }
+    }
+
+    /** A mark's answer, on the main thread: a written mark is kept as the card's
+     *  confirmed state; once the card's last mark is answered, a failed one puts
+     *  the card's mark back as the server had it. */
+    private fun settleMark(itemId: String, writes: CardWrites, to: String?, written: Boolean) {
+        if (written) writes.confirmed = to
+        if (--writes.pending > 0) return
+        cardWrites.remove(itemId)
+        if (written) return
+        val now = _state.value as? BrowseUiState.Ready ?: return
+        _state.value = now.copy(items = now.items.map { if (it.id == itemId) it.copy(watchedAt = writes.confirmed) else it })
     }
 
     fun loadMore() {
@@ -333,6 +351,7 @@ class BrowseViewModel(
                     type = type,
                     openedFor = { container.accountStore.snapshotBlocking().activeAccount?.id },
                     features = container.serverFeatures,
+                    appScope = container.appScope,
                 ) as T
         }
     }
