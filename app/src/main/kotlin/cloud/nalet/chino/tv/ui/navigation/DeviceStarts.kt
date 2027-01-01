@@ -119,6 +119,7 @@ internal class NavStartPages(
             fromStart = args.getBoolean("fromStart"),
             fromBinge = args.getBoolean("fromBinge"),
             resumeSec = args.getInt("resume"),
+            fromZap = args.getBoolean("zap"),
         )
     }
 }
