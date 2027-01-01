@@ -181,6 +181,7 @@ class AddonPagesScreenTest {
                 LocalAddonPictures provides pictures,
                 coil.compose.LocalImageLoader provides pictures,
                 LocalAddonReads provides reads,
+                LocalAddonNow provides { PAGES_NOW },
                 LocalAddonGo provides go,
                 LocalAddonMore provides { moreOpened++ },
                 LocalPageTimers provides clock,
