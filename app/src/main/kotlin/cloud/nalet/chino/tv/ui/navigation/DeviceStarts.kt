@@ -71,6 +71,8 @@ internal class NavStartPages(
     /** The page's controls: BACK from the started player finds the focus
      *  where it was. */
     private val shown: ShownReturns? = null,
+    /** Whether the focus is on the frame's button, or on what opened from it. */
+    private val fromButton: () -> Boolean = { false },
 ) : StartPages {
     override fun open(order: StartOrder, stands: Stands?, ended: Boolean): (() -> Unit)? {
         val entry = nav.currentBackStackEntry ?: return null
@@ -81,7 +83,7 @@ internal class NavStartPages(
         val formerRoute = former?.let { routeOf(entry) }
         val formerOpening = openings.of(entry)
         val wish = order.wish
-        shown?.covered()
+        shown?.covered(fromButton())
         go(
             wish.extraId?.let { Routes.trailer(wish.itemId, it) } ?: detailStartRoute(wish.itemId, wish.positionSec),
             PlayerOpening(order),

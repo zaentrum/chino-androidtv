@@ -45,6 +45,12 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    // Closed for good, not only put away: what was chosen ends with it.
+    override fun onDestroy() {
+        if (isFinishing) (application as ChinoTvApp).container.appIsClosing()
+        super.onDestroy()
+    }
+
     // What a start from another device needs to know of the app (TvFront).
     override fun onResume() {
         super.onResume()

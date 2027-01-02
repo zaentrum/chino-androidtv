@@ -147,7 +147,9 @@ internal data class MenuLanguages(
 /** A track's name as a device takes one. */
 private val TRACK_NAME = Regex("[A-Za-z0-9._:/-]{1,64}")
 
-private fun fitting(name: String?): String? = name?.takeIf { TRACK_NAME.matches(it) }
+internal fun fitsAsTrack(name: String): Boolean = TRACK_NAME.matches(name)
+
+private fun fitting(name: String?): String? = name?.takeIf(::fitsAsTrack)
 
 /** A track's name to the players, for the menu's id of it: a sidecar's own,
  *  or `emb:` and the stream's index. */

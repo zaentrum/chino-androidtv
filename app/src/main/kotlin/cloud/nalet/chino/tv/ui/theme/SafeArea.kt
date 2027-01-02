@@ -99,9 +99,9 @@ object SafeArea {
  * the whole screen.
  */
 @Composable
-fun ChinoPage(content: @Composable BoxScope.() -> Unit) {
+fun ChinoPage(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        Box(modifier = Modifier.fillMaxSize(), content = content)
+        Box(modifier = modifier.fillMaxSize(), content = content)
     }
 }
 

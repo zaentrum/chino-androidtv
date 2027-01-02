@@ -44,11 +44,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -63,6 +65,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
@@ -84,6 +87,9 @@ import cloud.nalet.chino.tv.data.model.CastMember
 import cloud.nalet.chino.tv.data.model.Item
 import cloud.nalet.chino.tv.data.model.episodeCode
 import cloud.nalet.chino.tv.data.model.fileEntries
+import cloud.nalet.chino.tv.data.devices.PagePress
+import cloud.nalet.chino.tv.data.devices.VOLUME_KEYS
+import cloud.nalet.chino.tv.ui.player.PreparingSpinner
 import cloud.nalet.chino.tv.ui.player.languageOrLabel
 import cloud.nalet.chino.tv.ui.player.saysForced
 import cloud.nalet.chino.tv.ui.theme.AsksSomething
@@ -165,6 +171,9 @@ fun DetailScreen(
     onPersonSelected: (String) -> Unit = {},
     /** Where the title is gone: back to where it was opened from. */
     onBack: () -> Unit = {},
+    /** The device the person chose: play, resume and start over, of the title
+     *  or an episode, are its where it can take them. */
+    devices: PageDevices = PageDevices(),
 ) {
     val state by viewModel.state.collectAsState()
     // The Watchlist alone: what the bookmark of add to list shows and toggles.
@@ -221,14 +230,56 @@ fun DetailScreen(
     // when opened from the action-row caret, or one EPISODE id when opened
     // from an episode row's "+" affordance. BACK closes it.
     var listPickerTarget by remember { mutableStateOf<String?>(null) }
+    // Nothing is started late once another screen is on its way.
+    val onScreen = { lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) }
     // The play target is worked out on load (a series' episode included), so
     // Play navigates at once; launchSingleTop on the route absorbs a doubled
     // DPAD_CENTER. Resume goes on at the second its label names, as chino-web's
     // Resume does: the player looks up nothing.
     val play: (Boolean) -> Unit = { resume ->
-        onPlay(viewModel.playTarget(), if (resume) viewModel.resumeSecond() else 0)
+        val id = viewModel.playTarget()
+        val at = if (resume) viewModel.resumeSecond() else 0
+        val ready = state as? DetailUiState.Ready
+        val series = ready?.seriesPlay?.takeIf { ready.item.kind == "series" }
+        // Start over is the button beside a resume.
+        val over = !resume && ready != null && (series?.resumes ?: (ready.resumeSec > 30))
+        val press = PagePress(
+            button = if (over) PAGE_START_OVER else PAGE_PLAY,
+            itemId = id,
+            title = ready?.item?.title,
+            over = over,
+            positionSec = at.takeIf { it > 0 },
+            code = series?.code,
+        )
+        if (!devices.start(press) { if (onScreen()) onPlay(id, at) }) onPlay(id, at)
     }
-    ChinoPage {
+    val playEpisode: (String) -> Unit = { id ->
+        val ready = state as? DetailUiState.Ready
+        val episode = ready?.seasons?.flatMap { it.episodes }?.firstOrNull { it.id == id }
+        val press = PagePress(
+            button = PAGE_EPISODE,
+            itemId = id,
+            title = ready?.item?.title,
+            over = false,
+            positionSec = ready?.episodeResume?.get(id)?.positionSec,
+            code = episode?.let { episodeCode(it.seasonNumber ?: 0, it.episodeNumber).takeIf(String::isNotEmpty) },
+        )
+        if (!devices.start(press) { if (onScreen()) onPlayEpisode(id) }) onPlayEpisode(id)
+    }
+    // A press that waits for the server's list ends with the page, too.
+    val stopWaiting by rememberUpdatedState(devices.stopWaiting)
+    DisposableEffect(Unit) { onDispose { stopWaiting() } }
+    // Any other press ends it; back has its own handler below.
+    val anyPress = Modifier.onPreviewKeyEvent { e ->
+        val key = e.nativeKeyEvent
+        if (devices.awaitingList && e.type == KeyEventType.KeyDown && key.repeatCount == 0 &&
+            key.keyCode != android.view.KeyEvent.KEYCODE_BACK && key.keyCode !in VOLUME_KEYS
+        ) {
+            stopWaiting()
+        }
+        false
+    }
+    ChinoPage(anyPress) {
         when (val s = state) {
             DetailUiState.Loading -> Centered("Loading…")
             // The screen's way on: try again, focused first; back where the
@@ -262,9 +313,15 @@ fun DetailScreen(
                 onTrailerLaunch = { viewModel.reportTrailerLaunch() },
                 // The rendered title's: the series' for an episode entry.
                 onPlayTrailer = { extraId -> onPlayTrailer(s.item.id, extraId) },
-                onPlayEpisode = onPlayEpisode,
+                onPlayEpisode = playEpisode,
                 onSimilarSelected = onSimilarSelected,
                 onPersonSelected = onPersonSelected,
+                // This page's own press, not another's.
+                devices = devices.copy(
+                    waiting = devices.waiting?.takeIf { press ->
+                        press.itemId == viewModel.playTarget() || s.seasons.any { season -> season.episodes.any { it.id == press.itemId } }
+                    },
+                ),
             )
         }
         // "When did you watch it?": Today marks as it always did.
@@ -298,6 +355,7 @@ fun DetailScreen(
                 onDismiss = { listPickerTarget = null },
             )
         }
+        BackHandler(enabled = devices.awaitingList) { stopWaiting() }
     }
 }
 
@@ -325,6 +383,7 @@ private fun DetailContent(
     onPlayEpisode: (String) -> Unit,
     onSimilarSelected: (String) -> Unit,
     onPersonSelected: (String) -> Unit,
+    devices: PageDevices = PageDevices(),
 ) {
     val backdropUrl = "${s.baseUrl}/v1/items/${s.item.id}/backdrop?stream=${s.streamToken}"
     // A series plays the episode the viewer is in (resume S02E03) or the next
@@ -513,7 +572,9 @@ private fun DetailContent(
                     onPlayTrailer = onPlayTrailer,
                     playFocus = playFocus,
                     back = back,
+                    waiting = devices.waiting,
                 )
+                devices.line?.let { DeviceLine(it) }
                 }
                 // How often this account watched it; for a show, its
                 // full run-throughs.
@@ -580,6 +641,7 @@ private fun DetailContent(
                     episodeViewings = viewings?.episodes.orEmpty(),
                     episodesAllAccounts = viewings?.episodesAllAccounts.orEmpty(),
                     onPlayEpisode = onPlayEpisode,
+                    waitingFor = devices.waiting?.takeIf { it.button == PAGE_EPISODE }?.itemId,
                     onToggleEpisodeWatched = onToggleEpisodeWatched,
                     onMarkEpisodeAgain = onMarkEpisodeAgain,
                     onAddEpisodeToList = onAddEpisodeToList,
@@ -691,6 +753,8 @@ internal fun DetailActions(
     playFocus: FocusRequester? = null,
     /** The page's return focus: these controls are among its items. */
     back: ReturnFocus? = null,
+    /** The press that waits for the chosen device: the loader in its button. */
+    waiting: PagePress? = null,
 ) {
     val watched = item.watchedAt != null
     val trailer = trailerChoice(item)
@@ -727,6 +791,7 @@ internal fun DetailActions(
             label = primaryLabel,
             onClick = { onPlay(canResume) },
             modifier = Modifier.inWrappingRow(order, "play").height(TitleActionLook.Size),
+            waiting = waiting?.button == PAGE_PLAY,
         )
         // "Start over" — secondary CTA shown only when there's a saved position
         // (so the primary reads "Resume"; for a series, the episode it
@@ -740,7 +805,11 @@ internal fun DetailActions(
                 container = TitleActionLook.OffFill,
                 content = TitleActionLook.OffContent,
             ) {
-                Icon(Lucide.Play, contentDescription = null, modifier = Modifier.size(20.dp))
+                if (waiting?.button == PAGE_START_OVER) {
+                    PreparingSpinner(diameter = 20.dp, thickness = 3.dp)
+                } else {
+                    Icon(Lucide.Play, contentDescription = null, modifier = Modifier.size(20.dp))
+                }
                 Spacer(Modifier.width(8.dp))
                 Text(text = "start over")
             }
@@ -792,7 +861,13 @@ internal fun DetailActions(
 /** The detail's emphasized action, Play or Resume: a filled button, its fill
  *  kept on focus, its label in the page's colour. */
 @Composable
-internal fun PlayButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, focus: ItemFocus = rememberItemFocus()) {
+internal fun PlayButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    focus: ItemFocus = rememberItemFocus(),
+    waiting: Boolean = false,
+) {
     ChinoButton(
         onClick = onClick,
         modifier = modifier,
@@ -801,7 +876,11 @@ internal fun PlayButton(label: String, onClick: () -> Unit, modifier: Modifier =
         filled = true,
         focus = focus,
     ) {
-        Icon(Lucide.Play, contentDescription = null, modifier = Modifier.size(20.dp))
+        if (waiting) {
+            PreparingSpinner(diameter = 20.dp, thickness = 3.dp, color = MaterialTheme.colorScheme.onPrimary)
+        } else {
+            Icon(Lucide.Play, contentDescription = null, modifier = Modifier.size(20.dp))
+        }
         Spacer(Modifier.width(8.dp))
         Text(text = label, fontWeight = FontWeight.SemiBold)
     }
@@ -1022,6 +1101,8 @@ private fun EpisodesBlock(
     /** The focus lands on [focusEpisodeId]'s row - not where the page comes
      *  back from what a card opened, the focus going back to that card. */
     landOnEpisode: Boolean = true,
+    /** The episode being started on the chosen device. */
+    waitingFor: String? = null,
 ) {
     // Vertical accordion matching chino-web's EpisodesList: an "Episodes"
     // heading, then one collapsible season card per season expanding into a
@@ -1064,6 +1145,7 @@ private fun EpisodesBlock(
                 onAddEpisodeToList = onAddEpisodeToList,
                 watchlist = watchlist,
                 onToggleEpisodeWatchlist = onToggleEpisodeWatchlist,
+                waitingFor = waitingFor,
             )
         }
     }
@@ -1086,6 +1168,7 @@ private fun SeasonSection(
     onAddEpisodeToList: (String) -> Unit,
     watchlist: Set<String>,
     onToggleEpisodeWatchlist: (String) -> Unit,
+    waitingFor: String? = null,
 ) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     val headerFocus = rememberItemFocus()
@@ -1160,6 +1243,7 @@ private fun SeasonSection(
                     allAccounts = entry.ids.mapNotNull { episodesAllAccounts[it] }.maxOrNull(),
                     selected = isTarget,
                     focusRequester = targetRowFocus.takeIf { isTarget },
+                    waiting = waitingFor != null && waitingFor in entry.ids,
                     onClick = { onPlayEpisode(ep.id) },
                     // Watched is the file's: any of its episodes marked means
                     // the file is, and a press marks or un-marks them all.
@@ -1219,6 +1303,8 @@ internal fun EpisodeRow(
     selected: Boolean = false,
     focusRequester: FocusRequester? = null,
     focus: ItemFocus = rememberItemFocus(),
+    /** It is being started on the chosen device: the loader on its still. */
+    waiting: Boolean = false,
 ) {
     val focused = focus.focused
     val several = held.size > 1
@@ -1280,6 +1366,7 @@ internal fun EpisodeRow(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (waiting) Box(Modifier.align(Alignment.Center)) { PreparingSpinner(diameter = 32.dp) }
                 // In-progress marker: accent bar along the thumbnail's bottom edge
                 // over a full-width track. Canonical cross-client spec: height
                 // 4dp, ChinoBorder track, ChinoAccent fill, fraction coerced 0..1.

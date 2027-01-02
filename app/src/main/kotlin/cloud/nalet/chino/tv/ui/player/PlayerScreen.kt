@@ -17,9 +17,14 @@ import cloud.nalet.chino.tv.ui.theme.ChoiceRow
 import cloud.nalet.chino.tv.ui.theme.focusFirstOf
 import cloud.nalet.chino.tv.data.devices.AskAnswer
 import cloud.nalet.chino.tv.data.devices.DeviceAsk
+import cloud.nalet.chino.tv.data.devices.Leaving
 import cloud.nalet.chino.tv.data.devices.StartControls
 import cloud.nalet.chino.tv.data.devices.StartOrder
+import cloud.nalet.chino.tv.data.devices.StartWish
 import cloud.nalet.chino.tv.data.devices.carryOut
+import cloud.nalet.chino.tv.data.play.SessionState
+import cloud.nalet.chino.tv.ui.devices.DeviceList
+import cloud.nalet.chino.tv.ui.devices.statusLine
 import cloud.nalet.chino.tv.R
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.res.stringResource
@@ -544,6 +549,13 @@ private fun ExoPlayback(
     var showQualityPanel by remember { mutableStateOf(false) }
     var showInfoOverlay by remember { mutableStateOf(false) }
     var showSpeedPanel by remember { mutableStateOf(false) }
+    // The other devices, and the list that moves this title to one.
+    var showDevicesPanel by remember { mutableStateOf(false) }
+    val remoteDevices = remember(appContainer) { appContainer.remoteDevices }
+    val (itemKey, extraKey) = viewModel.titleKey
+    val devicesShown = playerDevices(remoteDevices.state, remoteDevices.state.value, itemKey, extraKey)
+    val devicesOpen = showDevicesPanel && devicesShown.offered
+    LaunchedEffect(devicesShown.offered) { if (!devicesShown.offered) showDevicesPanel = false }
     // The speed, the app's own volume (independent of the remote's) and the
     // mute are the view model's (PlayChoices): a rebuild takes this screen
     // with it, and the player it builds is given them again here.
@@ -1106,6 +1118,7 @@ private fun ExoPlayback(
     BackHandler(enabled = showQualityPanel) { showQualityPanel = false }
     BackHandler(enabled = showInfoOverlay) { showInfoOverlay = false }
     BackHandler(enabled = showSpeedPanel) { showSpeedPanel = false }
+    BackHandler(enabled = devicesOpen) { showDevicesPanel = false }
     // BACK while the "Skipped intro" pill is up undoes the pre-skip: seek back
     // to 0 and dismiss. Higher priority than the activity's exit-player BACK
     // because this is a transient, scoped affordance — the user's first BACK
@@ -1115,7 +1128,7 @@ private fun ExoPlayback(
     // A menu or the info open: BACK closes that first.
     BackHandler(
         enabled = skippedIntroPill &&
-            !(showSubtitlePanel || showAudioPanel || showQualityPanel || showSpeedPanel || showInfoOverlay),
+            !(showSubtitlePanel || showAudioPanel || showQualityPanel || showSpeedPanel || showInfoOverlay || devicesOpen),
     ) {
         skippedIntroPill = false
         player.seekTo(0L)
@@ -1257,6 +1270,26 @@ private fun ExoPlayback(
         if (!player.playWhenReady) pausedByAsk++
         AskAnswer.done(stateOf(player), (player.currentPosition / 1000L).toInt())
     }
+    // This title as it stands, to be started on another device; null without
+    // a play session to take it over out of.
+    fun leavingWish(): StartWish? {
+        val session = (viewModel.playSession?.state?.value as? SessionState.Open)?.id ?: return null
+        // The listed subtitle that is on; one no other player would know by
+        // name is left out, so the device takes the person's own choice.
+        val listed = tracks.firstOrNull { track -> track.selected && subtitleMenu.all.any { it.id == track.id } }
+        val subtitle = listed?.let { subtitleName(player, it) }
+        val known = tracks.isNotEmpty() || audioTracks.isNotEmpty()
+        return StartWish(
+            itemId = itemKey,
+            extraId = extraKey,
+            positionSec = (player.currentPosition / 1000L).toInt(),
+            audio = audioTracks.firstOrNull { it.selected }?.let { audioName(player, it) },
+            subtitle = subtitle,
+            subtitleSaid = known && (listed == null || subtitle != null),
+            paused = stateOf(player) == "paused",
+            session = session,
+        )
+    }
     // What a start from another device works this player with: the tracks as
     // they are on the screen now.
     val knownTracks = tracks.isNotEmpty() || audioTracks.isNotEmpty()
@@ -1373,6 +1406,7 @@ private fun ExoPlayback(
                         showSubtitlePanel = subtitlesOffered && !showSubtitlePanel
                         if (showSubtitlePanel) {
                             // One menu at a time.
+                            showDevicesPanel = false
                             showAudioPanel = false
                             showQualityPanel = false
                             showSpeedPanel = false
@@ -1383,6 +1417,7 @@ private fun ExoPlayback(
                     android.view.KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK -> {
                         showAudioPanel = !showAudioPanel
                         if (showAudioPanel) {
+                            showDevicesPanel = false
                             showSubtitlePanel = false
                             showQualityPanel = false
                             showSpeedPanel = false
@@ -1395,7 +1430,7 @@ private fun ExoPlayback(
                 // (web-equivalent "click on video"). When chrome is visible
                 // we let the focused button consume the event - and the
                 // focused row of an open menu, chrome or not: OK there picks.
-                val menuShown = showSubtitlePanel || showAudioPanel || showQualityPanel || showSpeedPanel
+                val menuShown = showSubtitlePanel || showAudioPanel || showQualityPanel || showSpeedPanel || showDevicesPanel
                 if (!controllerVisible && !menuShown) {
                     when (e.keyCode) {
                         android.view.KeyEvent.KEYCODE_DPAD_CENTER,
@@ -1452,10 +1487,11 @@ private fun ExoPlayback(
     // declared earlier (above the key-event handler that needs them).
     // An open menu keeps it: the menu stands above the control bar, and its
     // rows have the remote's keys.
-    val menuOpen = showSubtitlePanel || showAudioPanel || showQualityPanel || showSpeedPanel
-    LaunchedEffect(lastInteractionTs, isPlaying, menuOpen) {
+    val menuOpen = showSubtitlePanel || showAudioPanel || showQualityPanel || showSpeedPanel || devicesOpen
+    LaunchedEffect(lastInteractionTs, isPlaying, menuOpen, devicesShown.moving) {
         controllerVisible = true
-        if (menuOpen) return@LaunchedEffect
+        // Kept while the title is on its way, too.
+        if (menuOpen || devicesShown.moving) return@LaunchedEffect
         val gracePeriod = if (isPlaying) 4_000L else 8_000L
         delay(gracePeriod)
         controllerVisible = false
@@ -1477,6 +1513,7 @@ private fun ExoPlayback(
         showAudioPanel -> PlayerMenu.Audio
         showQualityPanel -> PlayerMenu.Quality
         showSpeedPanel -> PlayerMenu.Speed
+        devicesOpen -> PlayerMenu.Devices
         else -> null
     }
     ControlBarFocusEffect(controlsVisible = controllerVisible, openMenu = openMenu, focus = barFocus)
@@ -1636,6 +1673,7 @@ private fun ExoPlayback(
                     onHome = onHome,
                     onUserInteraction = noteInteraction,
                     from = askedBy,
+                    loadingOn = devicesShown.loadingOn?.let { statusLine(it, connected = true, state = "loading") },
                 )
             },
             bottom = {
@@ -1690,6 +1728,16 @@ private fun ExoPlayback(
                     playPauseFocusRequester = playPauseFocusRequester,
                     onUserInteraction = noteInteraction,
                     menuButton = barFocus::button,
+                    onDevices = if (devicesShown.offered) {
+                        {
+                            showDevicesPanel = true
+                            showAudioPanel = false
+                            showSubtitlePanel = false
+                            showQualityPanel = false
+                            showSpeedPanel = false
+                        }
+                    } else null,
+                    devicesActive = devicesOpen,
                 )
             },
         ) {
@@ -1760,6 +1808,31 @@ private fun ExoPlayback(
                     viewModel.reportTelemetry("speed_select", mapOf("rate" to rate.toString()))
                 },
                 onDismiss = { showSpeedPanel = false },
+            )
+        }
+        if (devicesOpen) {
+            val moveScope = chromeCoroutineScope
+            val all by remoteDevices.state.collectAsState()
+            DeviceList(
+                state = all,
+                about = null,
+                inPlayer = true,
+                onPick = { meant ->
+                    showDevicesPanel = false
+                    noteInteraction()
+                    // As it stands at the press.
+                    val wish = leavingWish()
+                    moveScope.launch {
+                        val there = remoteDevices.moveFromPlayer(meant, Leaving(itemKey, extraKey, ready.title, null)) { wish }
+                        // It plays there: this player is done, whether or not
+                        // the server's ask to hand over was heard.
+                        if (there) {
+                            up.pause()
+                            viewModel.giveUp()
+                            onClose?.invoke() ?: backDispatcher?.onBackPressedDispatcher?.onBackPressed()
+                        }
+                    }
+                },
             )
         }
         // The pills in the corner - a countdown, skip, next episode, skipped
@@ -2674,7 +2747,7 @@ internal fun BufferingIndicator() {
 }
 
 @Composable
-internal fun PreparingSpinner(diameter: Dp = 56.dp, thickness: Dp = 5.dp) {
+internal fun PreparingSpinner(diameter: Dp = 56.dp, thickness: Dp = 5.dp, color: Color = ChinoAccent) {
     val infinite = rememberInfiniteTransition(label = "spinner")
     val rotation by infinite.animateFloat(
         initialValue = 0f,
@@ -2697,7 +2770,7 @@ internal fun PreparingSpinner(diameter: Dp = 56.dp, thickness: Dp = 5.dp) {
         // Foreground arc — 270° wedge that rotates. The leading 1/4 of the
         // ring is transparent which produces the chasing-comet look.
         drawArc(
-            color = ChinoAccent,
+            color = color,
             startAngle = rotation,
             sweepAngle = 270f,
             useCenter = false,

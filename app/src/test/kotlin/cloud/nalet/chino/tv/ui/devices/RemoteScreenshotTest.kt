@@ -138,7 +138,7 @@ class RemoteScreenshotTest {
             nowMs = 0,
             onAsk = {},
             onClose = {},
-            onChoose = {},
+            onPick = {},
         )
     }
 

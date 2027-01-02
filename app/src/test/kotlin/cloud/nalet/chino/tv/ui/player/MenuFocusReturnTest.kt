@@ -132,7 +132,8 @@ class MenuFocusReturnTest {
                                     onDismiss = { open = null },
                                 )
                                 PlayerMenu.Audio -> AudioPanel(tracks = emptyList(), onSelect = { open = null }, onDismiss = { open = null })
-                                null -> Unit
+                                // Its list is PlayerDevicesTest's.
+                                PlayerMenu.Devices, null -> Unit
                             }
                         }
                     }

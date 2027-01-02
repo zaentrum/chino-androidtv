@@ -56,6 +56,7 @@ import cloud.nalet.chino.tv.ui.auth.AuthViewModel
 import cloud.nalet.chino.tv.ui.auth.DeviceCodeScreen
 import cloud.nalet.chino.tv.ui.detail.DetailScreen
 import cloud.nalet.chino.tv.ui.detail.DetailViewModel
+import cloud.nalet.chino.tv.ui.detail.pageDevices
 import cloud.nalet.chino.tv.ui.library.LibraryScreen
 import cloud.nalet.chino.tv.ui.library.LibraryViewModel
 import cloud.nalet.chino.tv.ui.notices.NoticesBell
@@ -437,9 +438,11 @@ fun ChinoTvNavHost(
     val remoteFrame = remember { RemoteFrame() }
     val focusMemory = remember { FocusMemory() }
     // Where a title another device starts is opened (DeviceStarts.kt).
-    val shownReturns = remember { cloud.nalet.chino.tv.ui.theme.ShownReturns() }
+    val shownReturns = remember { cloud.nalet.chino.tv.ui.theme.ShownReturns().also { it.button = remoteFrame.button } }
     androidx.compose.runtime.DisposableEffect(navController) {
-        val pages = NavStartPages(navController, container.startOpenings, shownReturns)
+        val pages = NavStartPages(navController, container.startOpenings, shownReturns) {
+            remoteFrame.over || remoteFrame.buttonFocused
+        }
         container.askedPlayers.pages = pages
         onDispose { if (container.askedPlayers.pages === pages) container.askedPlayers.pages = null }
     }
@@ -836,6 +839,7 @@ fun ChinoTvNavHost(
                     onSimilarSelected = { id -> navController.navigate(Routes.detail(id)) },
                     onPersonSelected = { personId -> navController.navigate(Routes.person(personId)) },
                     onBack = { navController.popBackStack() },
+                    devices = pageDevices(container, activeAccount?.id),
                 )
             }
             composable(

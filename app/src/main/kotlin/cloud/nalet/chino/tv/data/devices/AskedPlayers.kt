@@ -10,7 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 internal const val TITLE_LOOK_MS = 5_000L
 
 /** The keys that change how loud the TV is: a start under way leaves them be. */
-private val VOLUME_KEYS = setOf(
+internal val VOLUME_KEYS = setOf(
     KeyEvent.KEYCODE_VOLUME_UP,
     KeyEvent.KEYCODE_VOLUME_DOWN,
     KeyEvent.KEYCODE_VOLUME_MUTE,
@@ -63,6 +63,9 @@ internal fun interface StartPages {
     fun open(order: StartOrder, stands: Stands?, ended: Boolean): (() -> Unit)?
 }
 
+/** How long a title chosen on this TV may take to start. */
+internal const val LOCAL_START_MS = 20_000L
+
 /**
  * The players on the screen, and the start of a title under way: where the asks
  * of the person's other devices are done. The player that came last is the one
@@ -77,6 +80,8 @@ class AskedPlayers(
     private val now: () -> Long = { SystemClock.elapsedRealtime() },
     private val mayStart: (account: String) -> Boolean = { false },
     private val look: suspend (StartWish) -> String? = { null },
+    /** This TV's player has handed the title over, and closes. */
+    private val handedOver: (itemId: String) -> Unit = {},
 ) {
     private val players = CopyOnWriteArrayList<AskedPlayer>()
 
@@ -164,6 +169,7 @@ class AskedPlayers(
         if (ask.itemId != stands.itemId || ask.extraId != stands.extraId) return AskAnswer.NOT_NOW
         player.giveUp(stands)
         leave(player)
+        handedOver(stands.itemId)
         player.leave()
         return AskAnswer.done(if (stands.paused) "paused" else "playing", (stands.positionMs / 1000).toInt())
     }
@@ -176,6 +182,17 @@ class AskedPlayers(
         val wish = startWish(ask) ?: return AskAnswer.refused("cannot_play")
         val until = ask.endsAtMs ?: return null
         val from = ask.from?.takeIf { it.isNotBlank() }.orEmpty()
+        return carry(wish, account, from, until)
+    }
+
+    /** A title the person moves to this TV on the TV itself: as another
+     *  device's start. Null where they ended it themself. */
+    internal suspend fun startHere(wish: StartWish, account: String): AskAnswer? {
+        if (starting != null || !mayStart(account)) return AskAnswer.NOT_NOW
+        return carry(wish.copy(local = true), account, "", now() + LOCAL_START_MS)
+    }
+
+    private suspend fun carry(wish: StartWish, account: String, from: String, until: Long): AskAnswer? {
         return coroutineScope {
             val order = StartOrder(wish, from, until, now, this) { mayStart(account) }
             starting = order
@@ -190,7 +207,7 @@ class AskedPlayers(
                 if (back == null) order.fail("not_now") else here?.vacate()
                 val answer = order.result()
                 if (!answer.done) back?.invoke()
-                answer
+                answer.takeUnless { order.endedHere }
             } finally {
                 order.fail("not_now")
                 starting = null
